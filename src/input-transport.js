@@ -256,7 +256,8 @@ export class InputTransport {
     if (args.host) {
       if (s.active || s.switching || s.returning) throw Error('请先结束当前键鼠控制再绑定蓝牙目标');
       const bound = new Set(Object.keys(this.records).map(key => this.record(key).host).filter(Boolean));
-      const unbound = [...this.hosts].filter(([key, host]) => !bound.has(key) && host.reportSubscribed);
+      const claimed = new Set([...this.claims].filter(([other, entry]) => other !== target && s.currentPeer(entry.peer)).map(([, entry]) => entry.host));
+      const unbound = [...this.hosts].filter(([key, host]) => !bound.has(key) && !claimed.has(key) && host.reportSubscribed);
       const claim = this.claims.get(target);
       const proven = args.systemPairing && claim?.host === binding && claim.role === this.role() && s.currentPeer(claim.peer);
       if (!proven && !bound.has(binding) && (unbound.length !== 1 || unbound[0][0] !== binding))

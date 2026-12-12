@@ -368,6 +368,8 @@ public class MainActivity extends Activity {
     ui.gap(box, 18);
     LinearLayout card = ui.card();
     box.addView(card);
+    ui.gap(box, 18);
+    box.addView(otherDeviceCard());
     card.addView(ui.title(Language.t("其他设备加入本组"), 18));
     card.addView(ui.text(Language.t("让另一台设备扫码，或输入下方八位数字；双方已有分组会一并合并"), 12, Ui.MUTED));
     ImageView qr = new ImageView(this);
@@ -1912,11 +1914,23 @@ public class MainActivity extends Activity {
     if (service != null) peers.addAll(service.peers.values());
     peers.sort(Comparator.comparing(p -> p.info.optString("name", "")));
     JSONObject known = service == null ? new JSONObject() : service.knownDevices();
-    if (!selected.equals("local")
-        && !known.has(selected)
+    JSONObject externals = service == null ? new JSONObject() : service.externals.list();
+    // Offline members and disconnected Bluetooth devices are shelved behind one trailing entry.
+    ArrayList<String> offline = new ArrayList<>();
+    for (Iterator<String> it = known.keys(); it.hasNext();) {
+      String id = it.next();
+      if (service == null || !service.peers.containsKey(id)) offline.add(id);
+    }
+    for (Iterator<String> it = externals.keys(); it.hasNext();) {
+      String id = it.next();
+      if (!externals.optJSONObject(id).optBoolean("connected")) offline.add(id);
+    }
+    Collections.sort(offline);
+    if (selected.equals("offline") ? offline.isEmpty() : !selected.equals("local")
+        && !known.has(selected) && !externals.has(selected)
         && (service == null || !service.peers.containsKey(selected))) selected = "local";
     boolean notReady = !localInputReady(service);
-    StringBuilder sig = new StringBuilder(selected).append(notReady).append(known.toString());
+    StringBuilder sig = new StringBuilder(selected).append(notReady).append(known.toString()).append(externals.toString());
     for (Wire p : peers) sig.append(p.id).append(p.info.toString()).append(p.fastPath != null && p.fastPath.connected).append(service.peerAccess.get(p.id));
     if (sig.toString().equals(signature)) return;
     signature = sig.toString();
@@ -1929,25 +1943,18 @@ public class MainActivity extends Activity {
           p.info.optString("name", Language.t("已配对设备")),
           platformIcon(p.info.optString("platform")),
           "● " + PeerAccess.status(service.peerAccess.get(p.id),p.info.optString("platform")), false);
-    ArrayList<String> offline = new ArrayList<>();
-    Iterator<String> ids = known.keys();
-    while (ids.hasNext()) {
-      String id = ids.next();
-      if (service == null || !service.peers.containsKey(id)) offline.add(id);
+    for (Iterator<String> it = externals.keys(); it.hasNext();) {
+      String id = it.next(); JSONObject device = externals.optJSONObject(id);
+      if (device.optBoolean("connected"))
+        bubble(id, device.optString("name", Language.t("蓝牙设备")), "bluetooth", "● " + Language.t("蓝牙") + " · " + device.optString("hostName"), false);
     }
-    Collections.sort(offline);
-    for (String id : offline) {
-      JSONObject device = known.optJSONObject(id);
-      if (device != null)
-        bubble(
-            id,
-            device.optString("name", Language.t("已配对设备")),
-            platformIcon(device.optString("platform")),
-            Language.t("● 离线"), false);
-    }
+    if (!offline.isEmpty())
+      bubble("offline", Language.t("不在线设备"), "layers", offline.size() + Language.t(" 台 · 点击管理"), false);
 
     LinearLayout card = ui.card();
     detail.addView(card);
+    if (selected.equals("offline")) { offlineDevicesCard(card, known, externals, offline); return; }
+    if (externals.has(selected)) { externalDeviceCard(card, selected, externals.optJSONObject(selected)); return; }
     Wire peer = service == null ? null : service.peers.get(selected);
     if (peer == null && !selected.equals("local")) {
       JSONObject device = known.optJSONObject(selected);
@@ -2154,6 +2161,208 @@ public class MainActivity extends Activity {
     }
   }
 
+  private View otherDeviceCard() {
+    LinearLayout card = ui.card();
+    LinearLayout head = ui.row();
+    head.setGravity(Gravity.CENTER_VERTICAL);
+    head.addView(ui.icon("bluetooth", Ui.PURPLE), new LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)));
+    LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(0, -2, 1);
+    titleSize.setMargins(ui.dp(10), 0, 0, 0);
+    head.addView(ui.title(Language.t("其他设备"), 18), titleSize);
+    card.addView(head);
+    ui.gap(card, 8);
+    card.addView(ui.text(Language.t("没有安装 LanLink 的平板、手机或电脑，可以把主设备当作蓝牙键盘和鼠标连接。添加后会显示在设备列表和布局中。"), 12, Ui.MUTED));
+    ui.gap(card, 14);
+    Button add = ui.button(Language.t("添加其他设备"), false, this::startExternalAdd);
+    add.setTag("addOtherDevice");
+    card.addView(add);
+    return card;
+  }
+
+  private boolean externalAddStarting;
+
+  private void startExternalAdd() {
+    if (externalAddStarting) return;
+    externalAddStarting = true;
+    actions.execute(() -> {
+      JSONObject started = null; String failure = null;
+      try { started = link().externals.addStart(); } catch (Exception error) { failure = error.getMessage(); }
+      final JSONObject request = started; final String message = failure;
+      main.post(() -> {
+        externalAddStarting = false;
+        if (!alive || isFinishing()) { if (request != null) cancelExternalAdd(request); return; }
+        if (request == null) showOperationError(message); else showExternalAddGuide(request);
+      });
+    });
+  }
+
+  private void cancelExternalAdd(JSONObject request) {
+    actions.execute(() -> {
+      LinkService service = LinkService.instance;
+      if (service != null) service.externals.addCancel(request.optString("host"), request.optString("requestId"));
+    });
+  }
+
+  private void guideStep(LinearLayout box, int number, View body) {
+    LinearLayout row = ui.row();
+    row.setGravity(Gravity.TOP);
+    TextView index = ui.title(String.valueOf(number), 12);
+    index.setTextColor(Ui.PURPLE);
+    index.setGravity(Gravity.CENTER);
+    index.setBackground(ui.shape(Ui.LILAC, 12));
+    row.addView(index, new LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)));
+    LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+    size.setMargins(ui.dp(12), ui.dp(2), 0, 0);
+    row.addView(body, size);
+    box.addView(row);
+    ui.gap(box, 14);
+  }
+
+  /** The device being added has no LanLink; the user pairs it from its own Bluetooth settings. */
+  private void showExternalAddGuide(JSONObject request) {
+    final String host = request.optString("host"), requestId = request.optString("requestId");
+    LinearLayout box = sheet(Language.t("添加其他设备"));
+    Dialog dialog = (Dialog) box.getTag();
+    box.addView(ui.text(Language.t("主设备「") + request.optString("hostName") + Language.t("」已作为蓝牙键盘和鼠标等待连接。"), 13, Ui.MUTED));
+    ui.gap(box, 18);
+    guideStep(box, 1, ui.text(Language.t("在要添加的设备上打开系统设置里的蓝牙。"), 14, Ui.INK));
+    LinearLayout second = ui.column();
+    second.addView(ui.text(Language.t("在可连接的设备中选择下面这个名称并配对："), 14, Ui.INK));
+    ui.gap(second, 8);
+    TextView bluetoothName = ui.title(request.optString("name"), 17);
+    bluetoothName.setTextColor(Ui.PURPLE);
+    bluetoothName.setTextIsSelectable(true);
+    bluetoothName.setTag("externalBluetoothName");
+    bluetoothName.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+    bluetoothName.setBackground(ui.shape(Ui.LILAC, 10));
+    second.addView(bluetoothName, new LinearLayout.LayoutParams(-2, -2));
+    guideStep(box, 2, second);
+    guideStep(box, 3, ui.text(Language.t("如果主设备或该设备弹出配对请求，请在两边都选择允许。"), 14, Ui.INK));
+    LinearLayout fourth = ui.column();
+    fourth.addView(ui.text(Language.t("连接成功后给它起个名字，再点击完成添加。"), 14, Ui.INK));
+    ui.gap(fourth, 8);
+    EditText name = ui.edit(Language.t("蓝牙设备名称"));
+    name.setText(Language.t("蓝牙设备"));
+    name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+    fourth.addView(name);
+    guideStep(box, 4, fourth);
+    TextView status = ui.text(Language.t("正在等待设备连接…"), 13, Ui.AMBER);
+    status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    box.addView(status);
+    ui.gap(box, 16);
+    boolean[] state = {false, false, false}; // detected, finished, busy
+    Button[] finish = new Button[1];
+    finish[0] = ui.button(Language.t("完成添加"), true, () -> {
+      if (state[2] || !state[0]) return;
+      state[2] = true; finish[0].setEnabled(false);
+      final String label = name.getText().toString();
+      actions.execute(() -> {
+        JSONObject added = null; String failure = null;
+        try { added = link().externals.addFinish(host, requestId, label); } catch (Exception error) { failure = error.getMessage(); }
+        final JSONObject result = added; final String message = failure;
+        main.post(() -> {
+          state[2] = false;
+          if (result == null) { status.setTextColor(Ui.RED); status.setText(Language.t(displayError(message))); finish[0].setEnabled(state[0]); finish[0].setAlpha(state[0] ? 1f : .45f); return; }
+          state[1] = true; dialog.dismiss();
+          if (pairDialog != null && !pairJoining) pairDialog.dismiss();
+          signature = ""; update();
+          toast(Language.t("已添加蓝牙设备 ") + result.optString("name"));
+        });
+      });
+    });
+    finish[0].setEnabled(false); finish[0].setAlpha(.45f);
+    box.addView(finish[0]);
+    Runnable[] poll = new Runnable[1];
+    poll[0] = () -> {
+      if (state[1] || !dialog.isShowing()) return;
+      actions.execute(() -> {
+        JSONObject result = null; String failure = null;
+        try { result = link().externals.addStatus(host, requestId); } catch (Exception error) { failure = error.getMessage(); }
+        final JSONObject found = result; final String message = failure;
+        main.post(() -> {
+          if (state[1] || !dialog.isShowing()) return;
+          if (found == null) { state[0] = false; status.setTextColor(Ui.RED); status.setText(Language.t(displayError(message))); }
+          else {
+            state[0] = found.optBoolean("detected"); int count = found.optInt("count");
+            status.setTextColor(state[0] ? Ui.GREEN : count > 1 ? Ui.RED : Ui.AMBER);
+            status.setText(Language.t(state[0] ? "已检测到新的蓝牙连接，可以完成添加。" : count > 1 ? "检测到多个尚未绑定的蓝牙连接，请只保留要添加的设备。" : count == 1 ? "设备已连接，正在等待键鼠通道就绪…" : "正在等待设备连接…"));
+          }
+          if (!state[2]) { finish[0].setEnabled(state[0]); finish[0].setAlpha(state[0] ? 1f : .45f); }
+          if (found != null) main.postDelayed(poll[0], 1500);
+        });
+      });
+    };
+    dialog.setOnDismissListener(ignored -> {
+      sheets.remove(dialog);
+      main.removeCallbacks(poll[0]);
+      if (!state[1]) cancelExternalAdd(request);
+    });
+    main.postDelayed(poll[0], 1200);
+  }
+
+  private void offlineDevicesCard(LinearLayout card, JSONObject known, JSONObject externals, List<String> offline) {
+    card.addView(ui.title(Language.t("不在线设备"), 22));
+    ui.gap(card, 8);
+    card.addView(ui.text(Language.t("不在线的设备收纳在这里，重新上线后会自动回到设备列表。"), 13, Ui.MUTED));
+    ui.gap(card, 10);
+    for (String id : offline) {
+      JSONObject external = externals.optJSONObject(id), device = external != null ? external : known.optJSONObject(id);
+      if (device == null) continue;
+      ui.line(card, 4);
+      String name = device.optString("name", Language.t("已配对设备"));
+      String state = external != null ? Language.t("蓝牙设备") + " · " + ExternalDevices.status(external)
+          : platformName(device.optString("platform")) + " · " + Language.t("离线");
+      View row = ui.item(external != null ? "bluetooth" : platformIcon(device.optString("platform")), name, state,
+          Language.t(external != null ? "移除" : "移出"), () -> { if (external != null) removeExternal(id, name); else removeDevice(id); });
+      row.setContentDescription(name + "，" + state);
+      row.setTag("offlineDevice-" + id);
+      card.addView(row);
+    }
+  }
+
+  private void externalDeviceCard(LinearLayout card, String id, JSONObject device) {
+    String name = device.optString("name", Language.t("蓝牙设备"));
+    boolean connected = device.optBoolean("connected");
+    card.addView(ui.title(name, 22));
+    ui.gap(card, 8);
+    card.addView(ui.text(Language.t("蓝牙设备") + " · " + ExternalDevices.status(device), 13, connected ? Ui.GREEN : Ui.MUTED));
+    ui.gap(card, 8);
+    card.addView(ui.text(Language.t("通过它所连接电脑的蓝牙键鼠控制；那台电脑不在线时无法操控。"), 12, Ui.MUTED));
+    FrameLayout picture = new FrameLayout(this);
+    picture.addView(ui.icon("bluetooth", Ui.PURPLE), new FrameLayout.LayoutParams(ui.dp(84), ui.dp(84), Gravity.CENTER));
+    if (!phoneLandscape) card.addView(picture, new LinearLayout.LayoutParams(-1, ui.dp(124)));
+    else ui.gap(card, 14);
+    Button pad = ui.button(Language.t("触控板控制"), true, () -> openExternalTouchpad(id));
+    pad.setEnabled(connected); pad.setAlpha(connected ? 1f : .45f);
+    card.addView(pad);
+    ui.line(card);
+    card.addView(ui.button(Language.t("移除蓝牙设备"), false, () -> removeExternal(id, name)));
+  }
+
+  private void openExternalTouchpad(String id) {
+    LinkService service = LinkService.instance;
+    JSONObject device = service == null ? null : service.externals.list().optJSONObject(id);
+    Wire host = device == null ? null : service.peers.get(device.optString("host"));
+    if (host == null || !host.connected) { showOperationError("蓝牙设备所连接的电脑不在线，暂时无法操控"); return; }
+    if (viewer != null) viewer.dismiss();
+    TouchpadDialog session = new TouchpadDialog(this, service, host, this::openTouchpad, id, device.optString("name"));
+    viewer = session;
+    session.setOnDismissListener(ignored -> { if (viewer == session) viewer = null; });
+    session.show();
+  }
+
+  private void removeExternal(String id, String name) {
+    new AlertDialog.Builder(this)
+        .setTitle(Language.t("移除蓝牙设备"))
+        .setMessage(Language.t("将「") + name + Language.t("」从本组移除？移除后可在该设备的蓝牙设置中忽略这台电脑。"))
+        .setNegativeButton(Language.t("取消"), null)
+        .setPositiveButton(Language.t("移除"), (d, w) -> run(() -> {
+          link().externals.remove(id);
+          main.post(() -> { if (selected.equals(id)) selected = "local"; signature = ""; update(); toast(Language.t("蓝牙设备已移除")); });
+        }))
+        .show();
+  }
+
   private void removeDevice(String id) {
     new AlertDialog.Builder(this)
         .setTitle(Language.t("移出设备？"))
@@ -2245,8 +2454,9 @@ public class MainActivity extends Activity {
     heading(Language.t("文件暂存区"),Language.t("发送进度与接收文件 · 支持取消和重试"));LinkService s=LinkService.instance;org.json.JSONArray list=s==null||s.staging==null?new org.json.JSONArray():s.staging.list();
     renderOutgoing(s);
     if(list.length()==0){LinearLayout empty=ui.card();empty.addView(ui.item("files",Language.t("暂存区是空的"),Language.t("其他设备发送的文件会出现在这里"),null,null));layout.addView(empty);return;}
-    for(int i=0;i<list.length();i++){if(i>0)ui.gap(layout,16);org.json.JSONObject r=list.optJSONObject(i);String id=r.optString("id"),state=r.optString("state");LinearLayout card=ui.card();String label=state.equals("ready")?Language.t("已接收"):state.equals("receiving")?Language.t("传输中 · ")+(r.optLong("received")*100/Math.max(1,r.optLong("size")))+"%":state.equals("pending")?Language.t("待传输"):state.equals("queued")?Language.t("等待传输"):state.equals("cancelled")?Language.t("已取消"):state.equals("stopping")?Language.t("正在取消…"):Language.t("传输失败");
+    for(int i=0;i<list.length();i++){if(i>0)ui.gap(layout,16);org.json.JSONObject r=list.optJSONObject(i);String id=r.optString("id"),state=r.optString("state");LinearLayout card=ui.card();String label=state.equals("ready")?Language.t("已接收"):state.equals("receiving")?Language.t("传输中 · ")+stagePercent(r)+"%":state.equals("pending")?Language.t("待传输"):state.equals("queued")?Language.t("等待传输"):state.equals("cancelled")?Language.t("已取消"):state.equals("stopping")?Language.t("正在取消…"):Language.t("传输失败");
       card.addView(ui.item("files",r.optString("name"),r.optString("sourceName")+" · "+fileSize(r.optLong("size"))+" · "+new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.ROOT).format(new java.util.Date(r.optLong("created"))),label,null));
+      if(state.equals("receiving"))addStageProgress(card,r);
       if(!r.optString("error").isEmpty()){ui.gap(card,8);card.addView(ui.text(displayError(r.optString("error")),12,Ui.RED));}LinearLayout actions=ui.row();
       if(state.equals("ready")){actions.addView(ui.button(Language.t("查看"),false,()->openStage(r)),new LinearLayout.LayoutParams(0,-2,1));View save=ui.button(Language.t("保存到…"),true,()->saveStage(r));LinearLayout.LayoutParams next=new LinearLayout.LayoutParams(0,-2,1);next.setMargins(ui.dp(10),0,0,0);actions.addView(save,next);}
       else if(!state.equals("receiving")&&!state.equals("queued")&&!state.equals("stopping"))actions.addView(ui.button(state.equals("pending")?Language.t("开始传输"):Language.t("重新传输"),true,()->run(()->{link().staging.start(id);main.post(()->toast(Language.t("接收请求已提交")));})),new LinearLayout.LayoutParams(0,-2,1));
@@ -2267,11 +2477,21 @@ public class MainActivity extends Activity {
         .setMessage(Language.t("接收方将无法继续下载「")+row.optString("name")+Language.t("」。需要时可从原应用重新分享；原文件不会被删除。"))
         .setNegativeButton(Language.t("保留记录"),null).setPositiveButton(Language.t("结束分享"),(dialog,which)->remove.run()).show();
   }
+  private int stagePercent(JSONObject row) {
+    return (int)Math.min(100, 100.0 * row.optLong("received") / Math.max(1, row.optLong("size")));
+  }
+  private void addStageProgress(LinearLayout card, JSONObject row) {
+    ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+    bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.PURPLE));
+    bar.setProgress(stagePercent(row));
+    card.addView(bar);
+  }
   private void renderOutgoing(LinkService service){
     if(service==null||service.staging==null)return;JSONArray outgoing=service.staging.outgoingList();
     for(int i=0;i<outgoing.length();i++){JSONObject row=outgoing.optJSONObject(i);String id=row.optString("id"),state=row.optString("state");boolean active=state.equals("queued")||state.equals("sending")||state.equals("preparing");
-      String label=state.equals("completed")?Language.t("对方已接收"):state.equals("cancelled")?Language.t("已取消"):state.equals("failed")?Language.t("发送失败"):state.equals("preparing")?Language.t("准备发送"):state.equals("sending")?row.optLong("received")>=row.optLong("size")?Language.t("等待对方确认完成"):Language.t("发送中 · ")+(row.optLong("received")*100/Math.max(1,row.optLong("size")))+"%":Language.t("等待对方接收");
+      String label=state.equals("completed")?Language.t("对方已接收"):state.equals("cancelled")?Language.t("已取消"):state.equals("failed")?Language.t("发送失败"):state.equals("preparing")?Language.t("准备发送"):state.equals("sending")?row.optLong("received")>=row.optLong("size")?Language.t("等待对方确认完成"):Language.t("发送中 · ")+stagePercent(row)+"%":Language.t("等待对方接收");
       LinearLayout card=ui.card();card.setTag("outgoing-"+id);card.addView(ui.item("files",row.optString("name"),Language.t("发送到 ")+row.optString("targetName")+" · "+fileSize(row.optLong("size")),label,null));
+      if(state.equals("sending"))addStageProgress(card,row);
       if(!row.optString("error").isEmpty()){ui.gap(card,8);card.addView(ui.text(displayError(row.optString("error")),12,Ui.RED));}LinearLayout buttons=ui.row();
       if(active)buttons.addView(ui.button(Language.t("取消发送"),false,()->run(()->{link().staging.cancelOutgoing(id);main.post(this::refreshCenter);})),new LinearLayout.LayoutParams(0,-2,1));
       else {if(!state.equals("completed"))buttons.addView(ui.button(Language.t("重新发送"),true,()->run(()->{link().staging.retryOutgoing(id);main.post(this::refreshCenter);})),new LinearLayout.LayoutParams(0,-2,1));buttons.addView(ui.button(Language.t("清除记录"),false,()->clearOutgoingStage(row)),new LinearLayout.LayoutParams(0,-2,1));}

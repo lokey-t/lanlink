@@ -6,10 +6,13 @@ import java.lang.reflect.Method;
 import java.io.IOException;
 import org.json.JSONObject;
 
-// Only loaded by the authenticated ADB/Root helper, never by the app UID.
+// Clipboard Binder calls are attributed to the com.android.shell package.
 final class ShellClipboard {
   private static Object service;
   private static Object call(String operation, ClipData data) throws Exception {
+    // Android may clear the current clip when getPrimaryClip finds a UID/package mismatch.
+    if (!ShellIdentity.clipboardUid(android.os.Process.myUid()))
+      throw new IOException("系统剪贴板助手需要 Shell 身份");
     if(service==null){IBinder binder=(IBinder)Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"clipboard");service=Class.forName("android.content.IClipboard$Stub").getMethod("asInterface",IBinder.class).invoke(null,binder);}
     Exception last=null;
     for(Method method:service.getClass().getMethods())if(method.getName().equals(operation)){

@@ -35,7 +35,7 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
   synchronized boolean running() { return !closed; }
 
   private void updateRate() {
-    int minimum = 8_000_000;
+    int minimum = AdaptiveVideo.MAX_RATE;
     for (int value : viewers.values()) minimum = Math.min(minimum, value);
     if (viewers.isEmpty()) minimum = 4_000_000;
     if (minimum == bitrate) return;
@@ -86,7 +86,7 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
     public void setBitrate(int rate) {
       synchronized (SharedVideoSource.this) {
         if (closed || !viewers.containsKey(this)) return;
-        viewers.put(this, Math.max(500_000, Math.min(8_000_000, rate)));
+        viewers.put(this, Math.max(AdaptiveVideo.MIN_RATE, Math.min(AdaptiveVideo.MAX_RATE, rate)));
         updateRate();
       }
     }

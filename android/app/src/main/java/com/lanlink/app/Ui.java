@@ -315,6 +315,13 @@ final class Ui {
           line(c, 4, 17, 2, 20);
           line(c, 20, 17, 22, 20);
           break;
+        case "bluetooth":
+          line(c, 5, 6, 18, 17);
+          line(c, 18, 17, 12, 22);
+          line(c, 12, 22, 12, 2);
+          line(c, 12, 2, 18, 7);
+          line(c, 18, 7, 5, 18);
+          break;
         case "monitor":
           rect(c, 2, 3, 22, 17, 1.8f);
           line(c, 12, 17, 12, 21);

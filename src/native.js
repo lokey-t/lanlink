@@ -4,9 +4,13 @@ import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
 import { stopChild } from './child-lifecycle.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const windowsHid = path.join(root, 'runtime', 'hid', 'LanLinkHid.exe');
+// Input capture and injection must keep running while a game saturates the CPU.
+// Raising priority can be refused (macOS needs root for it); that is not an error.
+function prioritize(pid) { try { os.setPriority(pid, os.constants.priority.PRIORITY_ABOVE_NORMAL); } catch {} }
 export class NativeBridge extends EventEmitter {
   constructor({ disabled = false } = {}) { super(); this.disabled = disabled; this.pending = new Map(); this.seq = 0; this.capabilities = {}; }
   async start() {
@@ -16,6 +20,7 @@ export class NativeBridge extends EventEmitter {
     else if (process.platform === 'darwin') { command = path.join(root, 'native/macos/LanLinkBridge'); args = []; }
     else throw new Error('此版本桌面端支持 Windows 和 macOS');
     this.child = spawn(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child.once('spawn', () => { prioritize(this.child.pid); prioritize(process.pid); });
     this.child.on('error', e => this.fail(e)); this.child.on('exit', () => this.fail(new Error('原生控制模块已退出')));
     this.child.stdin.on('error', e => this.fail(e));
     this.child.stderr.on('data', d => this.emit('diagnostic', String(d).slice(0, 1000)));
@@ -63,6 +68,7 @@ export class NativeBridge extends EventEmitter {
     if (!this.hidChild && method !== 'hid-start') return Promise.reject(new Error('Windows 蓝牙键鼠组件不可用'));
     if (!this.hidChild) {
       const child = spawn(windowsHid, [], { windowsHide:true, stdio:['pipe','pipe','ignore'] });
+      child.once('spawn', () => prioritize(child.pid));
       const pending = this.hidPending = new Map();
       this.hidChild = child;
       const fail = () => {

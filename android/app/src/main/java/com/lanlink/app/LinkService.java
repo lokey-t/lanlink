@@ -43,6 +43,9 @@ public class LinkService extends Service implements Wire.Listener {
   BackgroundRecovery backgroundRecovery;
   GroupKeys group;
   final GroupLayout groupLayout = new GroupLayout(this);
+  final ExternalDevices externals = new ExternalDevices(this);
+  /** The Bluetooth device being driven through the computer in {@link #active}; null otherwise. */
+  public volatile String relayExternal;
   private EdgeGlow edgeGlow;
   private long inboundGeneration;
   private final Map<Wire,String> preparedInbound = new WeakHashMap<>();
@@ -1058,6 +1061,10 @@ public class LinkService extends Service implements Wire.Listener {
         else groupLayout.applyMaster(m.optJSONObject("choice"));
         return;
       }
+      if (type.equals("externals")) {
+        externals.receive(p, m.optJSONArray("devices"));
+        return;
+      }
       if (type.equals("group-removed")) {
         join(Wire.token(), null);
         status = "本设备已移出组，需要重新配对";
@@ -1098,6 +1105,7 @@ public class LinkService extends Service implements Wire.Listener {
           group.publish();
         }
         // Consent is requested for an operation, never simply for joining the group.
+        if (m.has("externals")) externals.receive(p, m.optJSONArray("externals"));
         groupLayout.receive(m);
         return;
       }
@@ -1316,7 +1324,7 @@ public class LinkService extends Service implements Wire.Listener {
       VideoHost stream = null;
       try {
         // RTC negotiation may take seconds; never hold the input/screen service monitor here.
-        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1, a == null ? 30 : a.optInt("maxFps",30));
+        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1, a == null ? 30 : a.optInt("maxFps",30), a == null ? 0 : a.optLong("maxBitrate", 0));
         synchronized (this) {
           if (openingVideoHosts.get(p.id) != ticket || peers.get(p.id) != p)
             throw new IOException("CONTROL_ENDED: 屏幕请求已取消或设备连接已改变");
@@ -1712,12 +1720,80 @@ public class LinkService extends Service implements Wire.Listener {
     }
   }
 
+  /** Drives a Bluetooth device through the computer that holds its link. */
+  public void controlExternal(String externalId) throws Exception {
+    JSONObject device = externals.list().optJSONObject(externalId);
+    if (device == null) throw new IOException("蓝牙设备不存在或已被移除");
+    final String host = device.optString("host");
+    Wire target = peers.get(host);
+    if (target == null || !target.connected) throw new IOException("蓝牙设备所连接的电脑不在线，暂时无法操控");
+    if (!device.optBoolean("connected")) throw new IOException("BLUETOOTH_NOT_READY: 蓝牙设备尚未连接到电脑的蓝牙");
+    final String session = UUID.randomUUID().toString();
+    synchronized (this) {
+      requireOutgoingDirection();
+      if (outgoingPending != null || outgoingReleasing)
+        throw new IOException("CONTROL_CONFLICT: 上次控制请求尚未结束，请稍后重试");
+      if (active != null) {
+        if (host.equals(active) && externalId.equals(relayExternal)) return;
+        throw new IOException("CONTROL_CONFLICT: 请先结束当前控制");
+      }
+      outgoingPending = host;
+      outgoingSession = session;
+      outgoingCancelled = false;
+    }
+    boolean acquired = false;
+    try {
+      target.request("external-acquire", obj("id", externalId, "session", session));
+      acquired = true;
+      synchronized (this) {
+        if (outgoingCancelled || peers.get(host) != target)
+          throw new IOException("CONTROL_ENDED: 控制请求已取消");
+        relayExternal = externalId;
+        active = host;
+      }
+    } finally {
+      boolean cancel;
+      synchronized (this) {
+        cancel = acquired && !(host.equals(active) && externalId.equals(relayExternal));
+      }
+      if (cancel)
+        try {
+          target.request("external-release", obj("id", externalId, "session", session));
+        } catch (Exception ignored) {
+        }
+      synchronized (this) {
+        outgoingPending = null;
+        outgoingCancelled = false;
+        if (active == null) outgoingSession = null;
+      }
+    }
+  }
+
+  /** Types text on a Bluetooth device as key presses; characters without a key are skipped. */
+  public void typeExternal(String target, String text) throws Exception {
+    for (int i = 0; i < text.length(); i++) {
+      String[] key = ExternalDevices.key(text.charAt(i));
+      if (key == null) continue;
+      boolean shift = !key[1].isEmpty();
+      if (shift) remoteInput(target, obj("kind", "key", "code", "ShiftLeft", "down", true));
+      try {
+        remoteInput(target, obj("kind", "key", "code", key[0], "down", true));
+        remoteInput(target, obj("kind", "key", "code", key[0], "down", false));
+      } finally {
+        if (shift) remoteInput(target, obj("kind", "key", "code", "ShiftLeft", "down", false));
+      }
+    }
+  }
+
   public void releaseControl() {
     final Wire target;
     final String session;
+    final String external;
     synchronized (this) {
       String id = active;
       target = id == null ? null : peers.get(id);
+      external = relayExternal;
+      relayExternal = null;
       active = null;
       session = outgoingSession;
       if (outgoingPending != null) outgoingCancelled = true;
@@ -1728,7 +1804,8 @@ public class LinkService extends Service implements Wire.Listener {
       jobs.execute(
           () -> {
             try {
-              target.request("release", session == null ? obj() : obj("edgeSession", session));
+              if (external != null) target.request("external-release", obj("id", external, "session", session == null ? "" : session));
+              else target.request("release", session == null ? obj() : obj("edgeSession", session));
             } catch (Exception ignored) {
             } finally {
               synchronized (LinkService.this) {
@@ -1755,6 +1832,22 @@ public class LinkService extends Service implements Wire.Listener {
   public void remoteInput(String target, JSONObject a) throws Exception {
     if (target == null || !target.equals(active)) throw new IOException("等待电脑同意控制；已同意时请点击重新请求");
     Wire destination = peer(target);
+    final String external = relayExternal;
+    if (external != null) {
+      String kind = a.optString("kind");
+      JSONObject input = a;
+      if (kind.equals("relative")) input = obj("kind", "move", "dx", a.optDouble("dx"), "dy", a.optDouble("dy"));
+      else if (!kind.equals("key") && !kind.equals("button") && !kind.equals("wheel")) return;
+      final String session;
+      synchronized (this) { session = outgoingSession; }
+      try {
+        destination.request("external-input", obj("id", external, "session", session, "input", input));
+      } catch (Exception error) {
+        if (target.equals(active)) releaseControl();
+        throw error;
+      }
+      return;
+    }
     JSONObject caps = destination.info.optJSONObject("capabilities");
     if (a.optString("kind").equals("relative")
         && (caps == null || !caps.optBoolean("relativeInput")))
@@ -1780,7 +1873,9 @@ public class LinkService extends Service implements Wire.Listener {
       session = outgoingSession;
     }
     try {
-      peer(id).request("keepControl", obj());
+      final String external = relayExternal;
+      if (external != null) peer(id).request("external-keep", obj("id", external, "session", session));
+      else peer(id).request("keepControl", obj());
     } catch (Exception error) {
       synchronized (this) {
         if (id.equals(active) && Objects.equals(session, outgoingSession) && !QuicNative.isBusy(error))
@@ -1846,11 +1941,10 @@ public class LinkService extends Service implements Wire.Listener {
       JSONObject f = files.getJSONObject(i);
       safeName(f.getString("name"));
       long size = f.getLong("size");
-      if (size < 0 || size > 2147483648L || f.getString("id").length() > 64)
+      if (size < 0 || f.getString("id").length() > 64)
         throw new IOException("文件大小无效");
-      total += size;
+      total = Math.addExact(total, size);
     }
-    if (total > 2147483648L) throw new IOException("单次最多传输 2 GB");
   }
 
   public static String safeName(String s) throws IOException {
@@ -1863,11 +1957,11 @@ public class LinkService extends Service implements Wire.Listener {
     return s;
   }
 
-  public JSONObject snapshotClipboard() throws Exception {
+  JSONObject snapshotLocalClipboard() throws Exception {
     return onMain(
         () -> {
           ClipData c = clipboard.getPrimaryClip();
-          if(c==null){if(shell!=null && shell.ready()){JSONObject read=shell.request(obj("method","clipboard-get"));if(read.optBoolean("exists"))return obj("id",UUID.randomUUID().toString(),"text",read.optString("text"),"files",new JSONArray(),"source",deviceId);}throw new IOException("暂时无法读取剪贴板，请打开 LanLink 或恢复 ADB / Root 助手");}
+          if (c == null) return null;
           JSONArray files = new JSONArray();
           Map<String, Uri> uris = new HashMap<>();
           String text = "";
@@ -1911,12 +2005,24 @@ public class LinkService extends Service implements Wire.Listener {
         });
   }
 
+  public JSONObject snapshotClipboard() throws Exception {
+    JSONObject local = snapshotLocalClipboard();
+    if (local != null) return local;
+    if (shell != null && shell.clipboardReady()) {
+      JSONObject read = shell.request(obj("method", "clipboard-get"));
+      if (read.optBoolean("exists"))
+        return obj("id", UUID.randomUUID().toString(), "text", read.optString("text"),
+            "files", new JSONArray(), "source", deviceId);
+    }
+    throw new IOException("暂时无法读取剪贴板，请打开 LanLink 后重试");
+  }
+
   boolean clipboardOfferAvailable(String id){return offers.containsKey(id)&&offerExpiry.getOrDefault(id,0L)>System.currentTimeMillis();}
   public void publishClipboard() throws Exception {publishClipboard(true);}
   public void publishClipboard(boolean manual) throws Exception {allow("clipboard");groupClipboard.publish(snapshotClipboard(),manual);}
   void writeClipboardText(String text)throws Exception{
     groupClipboard.applied(text);
-    if(shell!=null && shell.ready())try{shell.request(obj("method","clipboard-set","text",text));return;}catch(Exception ignored){}
+    if(shell!=null && shell.clipboardReady())try{shell.request(obj("method","clipboard-set","text",text));return;}catch(Exception ignored){}
     onMain(()->{settingClipboard=true;try{clipboard.setPrimaryClip(ClipData.newPlainText("LanLink",text));}finally{main.postDelayed(()->settingClipboard=false,300);}return true;});
   }
   public void publishText(String text) throws Exception {
@@ -2134,7 +2240,7 @@ public class LinkService extends Service implements Wire.Listener {
 
   private void resizeCapture(int width, int height) {
     if (width < 1 || height < 1) return;
-    float scale = Math.min(1f, 1280f / Math.max(width, height));
+    float scale = Math.min(1f, 1920f / Math.max(width, height));
     int w = Math.max(2, Math.round(width * scale / 2) * 2),
         h = Math.max(2, Math.round(height * scale / 2) * 2);
     if (reader != null && w == screenWidth && h == screenHeight) return;

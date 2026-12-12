@@ -9,6 +9,31 @@ This file preserves the original release notes in Chinese, with same-version add
 Historical entries describe their version at the time. For current behavior, permission defaults, build instructions, and validation scope, use the READMEs and the latest validation reports.
 
 
+## 未发布 / Unreleased
+
+- 「添加设备」新增「其他设备」：未安装 LanLink 的设备可连接主设备的蓝牙键鼠，添加后显示在设备列表和布局中，并标明所连接的电脑；非宿主通过局域网经宿主中继控制，切换主设备前有提示。详见 [蓝牙设备、离线设备与游戏模式](docs/BLUETOOTH-DEVICES.md)。
+- 设备列表末尾新增「不在线设备」入口，离线设备收纳其中并可管理。
+- 布局画布支持拖动空白处移动视角。
+- 新增游戏模式（锁定目标、相对位移、1 ms 移动间隔），控制续期容忍一次超时，提升输入进程优先级。
+- macOS 改动未经编译验证；未做真实蓝牙设备与游戏实测。
+- 远程桌面可同时打开多台设备：Windows / macOS 每台设备一个窗口，画面各自保持串流；键鼠控制跟随当前窗口，切换窗口时自动接管，其余窗口保留画面。Android 控制端仍为单会话。
+- 远程画面新增高码率低延迟档：新版控制端声明 `maxBitrate` 后，被控端从 12 Mbps 起步、最高 30 Mbps（Android 控制端 20 Mbps），直接以 60 fps 开始；未声明的旧版仍为 4 Mbps 起步、0.5–8 Mbps。WebRTC 通道保持 8 Mbps 上限。
+- Windows 被控端：QSV / AMF / Media Foundation 编码器也使用 DXGI 桌面采集（此前仅 NVENC），高码率档使用 High profile、码率缓冲约四帧、关键帧间隔 2 秒；带原始像素窗口的控制端在 16 Mbps 以上可请求最长边 2560。
+- Android 被控端采集最长边由 1280（Root 1600）提高到 1920；macOS 被控端高码率档使用 High profile。
+- macOS 控制端画面改为共享像素缓冲呈现，不再逐帧做 JPEG 与 Base64 转换（需要重新构建随包 FFmpeg，旧运行库自动回到 JPEG）。
+- 解码器启动期间不再因 256 KB 输入上限丢弃高码率首个关键帧。
+- 验证范围：Windows 本机真实桌面回环 1080p 60 fps、12→30 Mbps；macOS 15 实机编译并通过多窗口与共享像素探针；Android 仅编译通过。未做跨设备真实网络与游戏内输入到显示延迟测量。
+
+- “Other devices” under Add device: a device without LanLink pairs with the master's Bluetooth keyboard and mouse, appears in the device list and layout with the computer it is connected to, and is relayed through that computer over the LAN by other members. See [the notes](docs/BLUETOOTH-DEVICES.md).
+- Offline devices are shelved behind an “Offline devices” entry; the layout canvas pans by dragging empty space.
+- Game mode, tolerance for one stalled control renewal, and raised input process priority.
+- Remote desktop windows for several devices stay open together on Windows and macOS. Every window keeps its stream; keyboard and mouse control follows the window in front. The Android controller remains single-session.
+- A low-latency high-bitrate range: a viewer that sends `maxBitrate` starts at 12 Mbps and 60 fps and may reach 30 Mbps (20 Mbps for Android viewers). Peers that do not send it keep 4 Mbps and the 0.5–8 Mbps range; the WebRTC channel stays capped at 8 Mbps.
+- Windows host: DXGI capture for QSV / AMF / Media Foundation as well as NVENC, High profile, a four-frame rate buffer and two-second key frames in the high range, and pictures up to 2560 on the long side for raw-surface viewers above 16 Mbps.
+- Android host capture rises from 1280 (root 1600) to 1920 on the long side. The macOS viewer presents frames from a shared pixel buffer instead of JPEG and Base64 (needs the rebuilt bundled FFmpeg; older runtimes fall back to JPEG).
+- Verified by a real-desktop loopback on Windows (1080p, 60 fps, 12→30 Mbps), compilation and the multi-window / shared-surface probe on a macOS 15 machine, and compilation only on Android. Cross-device network behaviour and in-game input-to-display latency were not measured.
+- macOS changes are not compile-verified; no real Bluetooth device or game testing was done.
+
 ## v0.93.0 修复重发 / Corrected rebuild
 
 - 修复 Windows 更新时辅助进程尚未退出导致安装目录被占用的问题；目录替换与回滚会等待短暂占用释放；资源管理器持有目录时，采用参考 NSIS 的逐文件备份与恢复，并记录可恢复的事务。

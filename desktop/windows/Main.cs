@@ -21,14 +21,14 @@ using Forms = System.Windows.Forms;
 
 namespace LanLink.Desktop {
   public sealed class Device {
-    public string Id, Name, Platform, Transport; public object Access; public bool Online, Local; public double Width = 1920, Height = 1080;
+    public string Id, Name, Platform, Transport; public object Access; public bool Online, Local, External, HostOnline; public string HostId = "", HostName = ""; public double Width = 1920, Height = 1080;
   }
   public partial class MainWindow : Window {
     public static string Root, DataDir; public static string[] Arguments;
     public Client Client { get; private set; }
     string serviceOptions = ""; bool serviceUnavailable, restartingService; Border notificationBanner; Button restartServiceButton, dismissNoticeButton, retryAccessButton;
     public object State;
-    int remoteOpenVersion; Task remoteCleanup = Task.FromResult(0);
+    Task remoteCleanup = Task.FromResult(0);
     public bool HandlingFallback { get { return showingFallback; } }
     readonly List<Device> devices = new List<Device>();
     StagingPage stagingPage;Button stagingNavigation;FileDragEdges fileDragEdges;
@@ -209,7 +209,7 @@ namespace LanLink.Desktop {
       foreach(var entry in new[]{new[]{"clipboard-upload",Locale.T("上传文字剪贴板")},new[]{"clipboard-download",Locale.T("下载文字剪贴板")}}){string action=entry[0];var quick=Button("",()=>Run(()=>ManualClipboard(action)));quick.Content=WindowShell.Glyph(action,22);quick.ToolTip=entry[1];System.Windows.Automation.AutomationProperties.SetName(quick,entry[1]);quick.Style=(Style)FindResource("ClipboardQuickButton");quick.Margin=new Thickness(action=="clipboard-download"?8:0,0,0,0);clipboardQuick.Children.Add(quick);}clipboardQuick.Visibility=Visibility.Collapsed;header.Children.Add(clipboardQuick);
       var title = LText("设备与布局", 26); title.FontWeight = FontWeights.SemiBold; header.Children.Add(title); body.Children.Add(header);
       var scroll = new ScrollViewer { Content = bubbles, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(1, 1, 1, 6) }; Grid.SetRow(scroll, 1); body.Children.Add(scroll);
-      var hint = LText("同组布局与主设备标识自动同步。点击设备查看操作，拖动调整位置。", 12, "#65748B"); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 16, 0, 16); Grid.SetRow(hint, 2); body.Children.Add(hint);
+      var hint = LText("同组布局与主设备标识自动同步。点击设备查看操作，拖动设备调整位置，拖动空白处移动画布。", 12, "#65748B"); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 16, 0, 16); Grid.SetRow(hint, 2); body.Children.Add(hint);
       layoutScroll = new ScrollViewer { Content = canvas, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
       var layoutSurface = new Grid(); layoutSurface.Children.Add(layoutScroll);
       var layoutActions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8), MaxWidth = 300 };
@@ -224,7 +224,7 @@ namespace LanLink.Desktop {
       WindowShell.Wrap(this, grid);
       Deactivated += delegate { if(clipboardToast!=null)clipboardToast.IsOpen=false; };
       Closed += delegate { if(stageReceiveWindow!=null)stageReceiveWindow.Close();if(clipboardToast!=null)clipboardToast.IsOpen=false; };
-      canvas.Drop += Dropped; canvas.DragOver += delegate(object sender, DragEventArgs e) { e.Effects = e.Data.GetDataPresent("LanLinkDevice") ? DragDropEffects.Move : DragDropEffects.None; e.Handled = true; };
+      EnableLayoutPanning(); canvas.Drop += Dropped; canvas.DragOver += delegate(object sender, DragEventArgs e) { e.Effects = e.Data.GetDataPresent("LanLinkDevice") ? DragDropEffects.Move : DragDropEffects.None; e.Handled = true; };
       SourceInitialized += delegate { ApplyGlass(); };
       poll.Tick += async delegate { await Refresh(); };
       Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
@@ -382,10 +382,10 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
           width = Json.Number(Json.Get(peer,"capabilities"),"width",1920),
           height = Json.Number(Json.Get(peer,"capabilities"),"height",1080)
         }).ToArray();
-        string sig = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new object[] { Json.Get(State, "id"), peerCards, Json.Get(State, "knownDevices"), Json.Get(State, "edges"), Json.Get(State, "layout"), Json.Get(State, "layoutDevices"), Json.Get(State, "name"), Json.Get(State, "dwell"), Json.Get(State, "master"), Json.Get(State,"masterId"), Json.Get(State,"masterDevices"), active });
+        string sig = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new object[] { Json.Get(State, "id"), peerCards, Json.Get(State, "knownDevices"), Json.Get(State, "edges"), Json.Get(State, "layout"), Json.Get(State, "layoutDevices"), Json.Get(State, "externalDevices"), Json.Get(State, "name"), Json.Get(State, "dwell"), Json.Get(State, "master"), Json.Get(State,"masterId"), Json.Get(State,"masterDevices"), active });
         if(qualityPage!=null&&qualityPage.Visibility==Visibility.Visible)await qualityPage.Refresh();
-        if(stagingPage!=null&&stagingPage.Visibility==Visibility.Visible)await stagingPage.Refresh();if(!testing){CheckShareInbox();if(fileDragEdges!=null)fileDragEdges.Update(State);}
-        if (sig == signature) return; signature = sig;if(settingsPage!=null && settingsPage.Visibility==Visibility.Visible && !settingsDirty && !savingSettings && immediateSettingsPending==0)LoadSettingsDraft();
+        if(stagingPage!=null&&stagingPage.Visibility==Visibility.Visible)await stagingPage.Refresh();if(!testing){if(fileDragEdges!=null)fileDragEdges.Update(State);}
+        if (sig == signature) {if(!testing)CheckShareInbox();return;} signature = sig;if(settingsPage!=null && settingsPage.Visibility==Visibility.Visible && !settingsDirty && !savingSettings && immediateSettingsPending==0)LoadSettingsDraft();
         devices.Clear(); edges.Clear(); foreach (var item in Json.Map(Json.Get(State, "edges"))) edges[item.Key] = Convert.ToString(item.Value);
         devices.Add(new Device { Id = Json.Text(State, "id"), Name = Json.Text(State, "name"), Platform = "win32", Online = true, Local = true });
         foreach (var item in Json.Map(Json.Get(State, "knownDevices"))) devices.Add(new Device { Id = item.Key, Name = Json.Text(item.Value, "name"), Platform = Json.Text(item.Value, "platform") });
@@ -402,20 +402,21 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
           foreach (var member in members) {
             string id = Json.Text(member, "id"); if (id == "") continue;
             var d = devices.FirstOrDefault(x => x.Id == id) ?? new Device { Id = id };
-            d.Name = Json.Text(member, "name"); d.Platform = Json.Text(member, "platform"); d.Local = id == Json.Text(State, "id"); d.Online = d.Local || Json.Flag(member, "online"); group.Add(d);
+            d.Name = Json.Text(member, "name"); d.Platform = Json.Text(member, "platform"); d.Local = id == Json.Text(State, "id"); d.Online = d.Local || Json.Flag(member, "online"); if (Json.Flag(member, "external")) ApplyExternal(d); group.Add(d);
           }
           devices.Clear(); devices.AddRange(group);
         } else foreach (var id in LayoutCells().Keys) if (!devices.Any(d => d.Id == id)) devices.Add(new Device { Id = id, Name = Locale.T("已设置设备"), Platform = "" });
-        Draw();
+        Draw();if(!testing)CheckShareInbox();
       } catch (Exception ex) { Notify(ex.Message); } finally { busy = false; }
     }
     public static FrameworkElement DeviceGlyph(Device d, double size) {
       var drawing = new Canvas { Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Center };
-      var shape = new System.Windows.Shapes.Path { Stroke = Brush("#65748B"), StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round, Data = Geometry.Parse(d.Platform == "android" ? "M 9,2 L 23,2 Q 25,2 25,4 L 25,28 Q 25,30 23,30 L 9,30 Q 7,30 7,28 L 7,4 Q 7,2 9,2 M 13,26 L 19,26" : d.Platform == "darwin" ? "M 5,3 L 27,3 L 27,23 L 5,23 Z M 5,23 L 1,28 L 31,28 L 27,23" : "M 3,3 L 29,3 L 29,22 L 3,22 Z M 16,22 L 16,28 M 10,28 L 22,28"), RenderTransform = new ScaleTransform(size / 32, size / 32) }; drawing.Children.Add(shape); return drawing;
+      var shape = new System.Windows.Shapes.Path { Stroke = Brush("#65748B"), StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round, Data = Geometry.Parse(d.Platform == "bluetooth" ? "M 9,10 L 23,22 L 16,28 L 16,4 L 23,10 L 9,22" : d.Platform == "android" ? "M 9,2 L 23,2 Q 25,2 25,4 L 25,28 Q 25,30 23,30 L 9,30 Q 7,30 7,28 L 7,4 Q 7,2 9,2 M 13,26 L 19,26" : d.Platform == "darwin" ? "M 5,3 L 27,3 L 27,23 L 5,23 Z M 5,23 L 1,28 L 31,28 L 27,23" : "M 3,3 L 29,3 L 29,22 L 3,22 Z M 16,22 L 16,28 M 10,28 L 22,28"), RenderTransform = new ScaleTransform(size / 32, size / 32) }; drawing.Children.Add(shape); return drawing;
     }
     bool layoutMasterSaving;
     async Task ChooseLayoutMaster(Device d) {
       if (layoutMasterSaving || d.Id == MasterId || (d.Platform != "darwin" && d.Platform != "win32")) return;
+      if (!ConfirmMasterSwitch(d.Id)) return;
       layoutMasterSaving = true;
       UpdateLayoutActions();
       try {
@@ -437,20 +438,21 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       layoutScroll.ScrollToHorizontalOffset(layoutGeometry.X(cell) - layoutScroll.ViewportWidth / 2);
       layoutScroll.ScrollToVerticalOffset(layoutGeometry.Y(cell) - layoutScroll.ViewportHeight / 2);
     }
-    string DeviceType(Device d) { return d.Platform == "win32" ? "Windows" : d.Platform == "darwin" ? "Mac" : d.Platform == "android" ? "Android" : Locale.T("未知"); }
+    string DeviceType(Device d) { return d.Platform == "win32" ? "Windows" : d.Platform == "darwin" ? "Mac" : d.Platform == "android" ? "Android" : d.Platform == "bluetooth" ? Locale.T("蓝牙设备") : Locale.T("未知"); }
     string OnlineStatus(Device d) {
       if (!d.Online) return "离线";
-      if (d.Local) return "在线";
+      if (d.Local || d.External) return "在线";
       string status = Json.Text(d.Access, "status");
       return status == "在线" ? "在线" : status == "未授权" || status == "有限授权" ? "未授权" : "未就绪";
     }
     bool Fusion(Device d){return d.Transport=="USB + 局域网";}
     bool MouseHere(Device d){string active=Json.Text(State,"active");return active==""?d.Local:active==d.Id;}
     string MasterId { get { string id = Json.Text(State, "masterId"); return id != "" ? id : Json.Flag(State, "master") ? Json.Text(State, "id") : ""; } }
-    string Status(Device d) { return d.Id == MasterId ? (d.Local ? Locale.T("本机 · 主设备") : d.Online ? Locale.T("主设备") : Locale.T("主设备 · 离线")) : d.Local ? Locale.T("本机") : Json.Text(State, "active") == d.Id ? (Fusion(d)?Locale.T("● 融合控制中"):Locale.T("● 正在控制")) : d.Online ? "● " + (Json.Text(d.Access,"status")==""?Locale.T("未就绪"):Locale.T(Json.Text(d.Access,"status"))) : Locale.T("● 离线"); }
+    string Status(Device d) { return d.External ? ExternalStatus(d) : d.Id == MasterId ? (d.Local ? Locale.T("本机 · 主设备") : d.Online ? Locale.T("主设备") : Locale.T("主设备 · 离线")) : d.Local ? Locale.T("本机") : Json.Text(State, "active") == d.Id ? (Fusion(d)?Locale.T("● 融合控制中"):Locale.T("● 正在控制")) : d.Online ? "● " + (Json.Text(d.Access,"status")==""?Locale.T("未就绪"):Locale.T(Json.Text(d.Access,"status"))) : Locale.T("● 离线"); }
     string StatusColor(Device d) {
       if(d.Local || !d.Online)return "#65748B";
       if(Json.Text(State,"active")==d.Id)return "#5B6BD5";
+      if(d.External)return "#2F8566";
       switch(Json.Text(d.Access,"status")) {
         case "在线":return "#2F8566";
         case "未授权":return "#C04A5C";
@@ -492,7 +494,8 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       } };
       border.MouseRightButtonUp += delegate { OpenMenu(d, border); };
       border.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.Key == Key.Enter || e.Key == Key.Space) { OpenLayoutActions(d, border); e.Handled = true; } };
-      if(!d.Local){border.AllowDrop=true;string fileSession=null;bool offered=false;var committed=new HashSet<string>();
+      if(d.External)border.ToolTip=ExternalStatus(d);
+      if(!d.Local&&!d.External){border.AllowDrop=true;string fileSession=null;bool offered=false;var committed=new HashSet<string>();
         border.DragEnter+=delegate(object sender,DragEventArgs e){if(!e.Data.GetDataPresent(DataFormats.FileDrop)||!d.Online||fileSession!=null)return;fileSession=Guid.NewGuid().ToString();offered=true;string session=fileSession;var files=e.Data.GetData(DataFormats.FileDrop) as string[];if(files!=null)Run(async()=>{Exception failure=null;try{await Client.Call("stage-share",new{id=d.Id,files=files,start=false,session=session});NotifyTransient(Locale.T("待传输文件已放到 ")+d.Name+Locale.T(" 的暂存区"));}catch(Exception ex){failure=ex;}if(fileSession!=session&&!committed.Remove(session))await Client.Call("stage-drag-end",new{session=session});if(failure!=null)throw failure;});e.Effects=d.Online?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;};
         border.DragOver+=delegate(object sender,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)){e.Effects=d.Online?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;}};
         Action finishFileDrag=()=>{if(offered&&fileSession!=null){string session=fileSession;fileSession=null;offered=false;Run(async()=>{await Client.Call("stage-drag-end",new{session=session});});}};border.DragLeave+=delegate(object sender,DragEventArgs e){var point=e.GetPosition(border);if(point.X<0||point.Y<0||point.X>=border.ActualWidth||point.Y>=border.ActualHeight)finishFileDrag();e.Handled=true;};border.Drop+=delegate(object sender,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)){if(fileSession!=null){committed.Add(fileSession);fileSession=null;offered=false;}e.Effects=d.Online?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;}};
@@ -539,7 +542,11 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
         var cell = new SharedLayoutCell(x, y); var outline = new Rectangle { Width = geometry.StepX - 8, Height = geometry.StepY - 8, RadiusX = 12, RadiusY = 12, Stroke = Brush("#DFE5EF"), StrokeThickness = 1, StrokeDashArray = new DoubleCollection(new[] { 3.0, 5.0 }), IsHitTestVisible = false };
         Canvas.SetLeft(outline, geometry.X(cell) - geometry.StepX / 2 + 4); Canvas.SetTop(outline, geometry.Y(cell) - geometry.StepY / 2 + 4); canvas.Children.Add(outline);
       }
-      foreach (var d in devices) bubbles.Children.Add(DeviceView(d, true));
+      // Offline members are shelved behind one trailing entry instead of crowding the strip.
+      foreach (var d in devices.Where(device => device.Local || device.Online)) bubbles.Children.Add(DeviceView(d, true));
+      int offlineCount = devices.Count(device => !device.Local && !device.Online);
+      if (offlineCount > 0) bubbles.Children.Add(OfflineDevicesTile(offlineCount));
+      if (offlineRender != null) offlineRender();
       var ids = positions.Keys.OrderBy(id => id).ToArray();
       for (int i = 0; i < ids.Length; i++) for (int j = i + 1; j < ids.Length; j++) {
         var a = positions[ids[i]]; var b = positions[ids[j]];
@@ -626,21 +633,22 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
     }
     internal void RemoteClosing(Task completion) { remoteCleanup = Task.WhenAll(remoteCleanup, completion); }
     async Task OpenRemote(Device device) {
-      int version = ++remoteOpenVersion;
-      var remote = Application.Current.Windows.OfType<RemoteWindow>().FirstOrDefault();
-      if (remote != null && remote.DeviceId == device.Id) {
+      // One window per device; windows for different devices stay open together.
+      var remote = Application.Current.Windows.OfType<RemoteWindow>().FirstOrDefault(w => w.DeviceId == device.Id);
+      if (remote != null) {
         if (remote.WindowState == WindowState.Minimized) remote.WindowState = WindowState.Normal;
         remote.Activate();
         await remote.RetryFailedControl();
         return;
       }
-      if (remote != null) { remote.Close(); RemoteClosing(remote.Completion); }
+      // A window for this device that is still closing must release its stream first.
       await remoteCleanup;
-      if (version != remoteOpenVersion || quitting) return;
+      if (quitting || Application.Current.Windows.OfType<RemoteWindow>().Any(w => w.DeviceId == device.Id)) return;
       new RemoteWindow(this, device).Show();
     }
     MenuItem MouseControlAction(Device d) {
       if (d.Local) return Menu(Locale.T("返回本机键鼠"), async () => { await Client.Call("release"); await Refresh(); }, true);
+      if (d.External) return ExternalControlAction(d);
       return Feature(d,Locale.T("切换键鼠到此设备"),new[]{"input"}, async () => { if (!BluetoothPreferred(d.Id) && !ConfirmInputMode(d, this)) return; await Client.Call("control", new { id = d.Id, capture = true, newSession = true, fallbackAccepted = InputMode(d.Id) == "accessibility-limited" }); });
     }
     MenuItem SendFilesAction(Device d) {
@@ -669,9 +677,12 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       string status = OnlineStatus(d), color = status == "在线" ? "#2F8566" : status == "未授权" ? "#C04A5C" : status == "离线" ? "#65748B" : "#9A6E1F";
       var online = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right }; online.Children.Add(LText("在线状态：", 10, "#65748B")); var statusRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) }; statusRow.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = Brush(color), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }); var statusText = LText(status, 13, color); System.Windows.Automation.AutomationProperties.SetAutomationId(statusText, "layoutDeviceStatus"); statusRow.Children.Add(statusText); online.Children.Add(statusRow); Grid.SetColumn(online, 1); info.Children.Add(online); body.Children.Add(info);
       body.Children.Add(new Border { Height = 1, Background = Brush("#DFE5EF"), Margin = new Thickness(0, 0, 0, 8) });
-      body.Children.Add(LayoutActionButton(MouseControlAction(d), "控制鼠标：", "pointer", "layoutMouseAction", d.Local ? "设备鼠标" : "远程鼠标控制"));
-      body.Children.Add(LayoutActionButton(SendFilesAction(d), "发送文件…", "file", "layoutFileAction"));
-      if (d.Id != MasterId) { var master = Menu(Locale.T("设置此设备为键鼠主设备"), () => ChooseLayoutMaster(d), (d.Platform == "darwin" || d.Platform == "win32") && !layoutMasterSaving); if (d.Platform == "android") master.ToolTip = Locale.T("Android 暂不支持作为键鼠主设备"); body.Children.Add(LayoutActionButton(master, "设置此设备为键鼠主设备", "keyboard", "layoutMasterAction", "", true)); }
+      body.Children.Add(LayoutActionButton(MouseControlAction(d), "控制鼠标：", "pointer", "layoutMouseAction", d.Local ? "设备鼠标" : d.External ? "蓝牙键鼠控制" : "远程鼠标控制"));
+      if (d.External) {
+        var link = Text(ExternalStatus(d), 12, "#65748B"); link.TextWrapping = TextWrapping.Wrap; link.TextTrimming = TextTrimming.None; link.Margin = new Thickness(2, 6, 2, 6); body.Children.Add(link);
+        body.Children.Add(LayoutActionButton(Menu(Locale.T("移除蓝牙设备…"), () => RemoveExternal(d, this), true), "移除蓝牙设备…", "bluetooth", "layoutExternalRemove"));
+      } else body.Children.Add(LayoutActionButton(SendFilesAction(d), "发送文件…", "file", "layoutFileAction"));
+      if (d.Id != MasterId && !d.External) { var master = Menu(Locale.T("设置此设备为键鼠主设备"), () => ChooseLayoutMaster(d), (d.Platform == "darwin" || d.Platform == "win32") && !layoutMasterSaving); if (d.Platform == "android") master.ToolTip = Locale.T("Android 暂不支持作为键鼠主设备"); body.Children.Add(LayoutActionButton(master, "设置此设备为键鼠主设备", "keyboard", "layoutMasterAction", "", true)); }
       var card = new Border { Child = body, Width = 280, Padding = new Thickness(16), CornerRadius = new CornerRadius(16), BorderThickness = new Thickness(1), BorderBrush = Brush("#DFE5EF"), Background = Brush("#F8FAFF"), Resources = Resources }; System.Windows.Documents.TextElement.SetFontFamily(card, FontFamily); return card;
     }
     void OpenLayoutActions(Device d, FrameworkElement anchor) {
@@ -681,12 +692,17 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
     }
     public ContextMenu BuildMenu(Device d) {
       var menu = new ContextMenu { Resources = Resources }; WindowShell.GlassMenu(menu, this); menu.Items.Add(new MenuItem { Header = d.Name, FontWeight = FontWeights.SemiBold, FontSize = 15, IsHitTestVisible = false, Focusable = false, Icon = DeviceGlyph(d, 19) }); menu.Items.Add(new Separator());
-      menu.Items.Add(Menu(Locale.T("设备详情与权限"), () => { ShowDevicePermissions(); return Task.FromResult(0); }, true));
+      if (d.External) menu.Items.Add(new MenuItem { Header = ExternalStatus(d), IsHitTestVisible = false, Focusable = false, Icon = WindowShell.Glyph("bluetooth", 18) });
+      else menu.Items.Add(Menu(Locale.T("设备详情与权限"), () => { ShowDevicePermissions(); return Task.FromResult(0); }, true));
       if (d.Platform == "darwin" || d.Platform == "win32") menu.Items.Add(Menu(Locale.T(d.Id == MasterId ? "主控电脑" : "设为主控电脑"), () => ChooseLayoutMaster(d), d.Id != MasterId && !layoutMasterSaving));
       if (d.Local) {
         menu.Items.Add(MouseControlAction(d));
         menu.Items.Add(Menu(Locale.T("取消关机"), async () => { await Client.Call("cancel-shutdown"); NotifyTransient(Locale.T("关机已取消")); }, Json.Number(State, "shutdownAt", 0) > 0));
         menu.Items.Add(Menu(Locale.T("组与配对"), () => { ShowPairing(); return Task.FromResult(0); }, true));
+      } else if (d.External) {
+        menu.Items.Add(MouseControlAction(d));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Menu(Locale.T("移除蓝牙设备…"), () => RemoveExternal(d, this), true));
       } else {
         menu.Items.Add(Feature(d,Locale.T("桌面控制"),new[]{"input","screen"}, () => OpenRemote(d)));
         menu.Items.Add(MouseControlAction(d));
@@ -886,8 +902,8 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       Run(qualityPage.Refresh);
     }
     public void ShowStaging(){Navigate(stagingNavigation);HideContent();if(stagingPage==null){stagingPage=new StagingPage(this);((Grid)pageSurface.Child).Children.Add(stagingPage);}stagingPage.Visibility=Visibility.Visible;Run(stagingPage.Refresh);}
-    public Task PrepareFileShare(Device d,string[] files){return PrepareFeature(d,new[]{"clipboard"},async()=>{var r=await Client.Call("stage-share",new{id=d.Id,files=files});NotifyTransient(Json.Text(r,"message"));});}
-    void CheckShareInbox(){foreach(var files in FileShareShell.Drain()){Show();Activate();new FileShareWindow(this,files,devices).Show();}}
+    public Task PrepareFileShare(Device d,string[] files){return PrepareFeature(d,new[]{"clipboard"},async()=>{var r=await Client.Call("stage-share",new{id=d.Id,files=files});ShowStaging();NotifyTransient(Json.Text(r,"message"));});}
+    void CheckShareInbox(){foreach(var files in FileShareShell.Drain()){Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;var picker=new FileShareWindow(this,files,devices);picker.Show();picker.Activate();}}
     public void ShowAdbHub() {
       Navigate(adbNavigation);HideContent();var pages=(Grid)pageSurface.Child;if(adbHub!=null)pages.Children.Remove(adbHub);
       StackPanel body;adbHub=SimplePage("安卓授权",out body);pages.Children.Add(adbHub);
@@ -1218,7 +1234,7 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
     void LoadSettingsDraft() {
       loadingSettings = true; UpdateLanguageChoice();
       var clipSettings=Json.Get(State,"clipboardSettings");clipboardUploadOption.IsChecked=Json.Get(clipSettings,"upload")==null || Json.Flag(clipSettings,"upload");clipboardDownloadOption.IsChecked=Json.Get(clipSettings,"download")==null || Json.Flag(clipSettings,"download");clipboardShortcutOption.IsChecked=Json.Flag(clipSettings,"shortcuts");UpdateClipboardOptions();
-      settingsHideAway.IsChecked=Json.Flag(State,"edgeGlowHideAway"); settingsName.Text = Json.Text(State, "name"); settingsMaster.Items.Clear();foreach(var item in Json.Get(State,"masterDevices") as IEnumerable ?? new object[0]){var choice=new ComboBoxItem{Content=Json.Text(item,"name")+(Json.Text(item,"id")==Json.Text(State,"id")?Locale.T(" · 本机"):Json.Flag(item,"online")?"":Locale.T(" · 离线")),Tag=Json.Text(item,"id")};settingsMaster.Items.Add(choice);if(Json.Text(item,"id")==Json.Text(State,"masterId"))settingsMaster.SelectedItem=choice;}if(settingsMaster.SelectedIndex<0 && settingsMaster.Items.Count>0)settingsMaster.SelectedIndex=0; settingsEdgeGlow.IsChecked=Json.Get(State,"edgeGlowEnabled")==null || Json.Flag(State,"edgeGlowEnabled");
+      settingsHideAway.IsChecked=Json.Flag(State,"edgeGlowHideAway"); if(settingsGameMode!=null)settingsGameMode.IsChecked=Json.Flag(State,"gameMode"); settingsName.Text = Json.Text(State, "name"); settingsMaster.Items.Clear();foreach(var item in Json.Get(State,"masterDevices") as IEnumerable ?? new object[0]){var choice=new ComboBoxItem{Content=Json.Text(item,"name")+(Json.Text(item,"id")==Json.Text(State,"id")?Locale.T(" · 本机"):Json.Flag(item,"online")?"":Locale.T(" · 离线")),Tag=Json.Text(item,"id")};settingsMaster.Items.Add(choice);if(Json.Text(item,"id")==Json.Text(State,"masterId"))settingsMaster.SelectedItem=choice;}if(settingsMaster.SelectedIndex<0 && settingsMaster.Items.Count>0)settingsMaster.SelectedIndex=0; settingsEdgeGlow.IsChecked=Json.Get(State,"edgeGlowEnabled")==null || Json.Flag(State,"edgeGlowEnabled");
       settingsSwitchMode.SelectedIndex=Json.Text(State,"switchMode")=="hotkey"?1:0;settingsDwell.Value=Json.Number(State,"dwell",100);settingsHotkey.SelectedIndex=Array.IndexOf(new[]{"ctrl-alt","ctrl-shift","alt-shift","meta-shift"},Json.Text(State,"edgeHotkey"));if(settingsHotkey.SelectedIndex<0)settingsHotkey.SelectedIndex=0;UpdateSwitchOptions();
       foreach (var pair in settingsPermissions) pair.Value.IsChecked = Json.Flag(Json.Get(State, "permissions"), pair.Key);
       settingsAccount = Json.Text(State, "groupId"); settingsDirty = false; loadingSettings = false;
@@ -1243,7 +1259,10 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       toggle.Checked += changed; toggle.Unchecked += changed;
     }
     async Task SaveSettings() {
-      if(savingSettings)return; bool committed=false; savingSettings=true; settingsPage.IsEnabled=false; settingsStatus.Text=Locale.T("正在保存设置…");
+      if(savingSettings)return;
+      string chosenMaster=settingsMaster.SelectedItem==null?Json.Text(State,"id"):Convert.ToString(((ComboBoxItem)settingsMaster.SelectedItem).Tag);
+      if(MasterId!="" && chosenMaster!=MasterId && !ConfirmMasterSwitch(chosenMaster)){settingsStatus.Text=Locale.T("已取消切换主设备，设置尚未保存。");return;}
+      bool committed=false; savingSettings=true; settingsPage.IsEnabled=false; settingsStatus.Text=Locale.T("正在保存设置…");
       try {
         await immediateSettingsTask;
         var permissions = settingsPermissions.ToDictionary(p => p.Key, p => p.Value.IsChecked == true);
@@ -1397,6 +1416,7 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       hotkeyOptions=new StackPanel();hotkeyOptions.Children.Add(SettingRow("按住以下组合键，再将鼠标移到边缘",null,settingsHotkey));switching.Children.Add(hotkeyOptions);switching.Children.Add(SettingsDivider());
       settingsEdgeGlow=SettingToggle(new CheckBox(),"键鼠切换时显示边缘光效",null);BindImmediateSetting(settingsEdgeGlow,"edgeGlow");switching.Children.Add(settingsEdgeGlow);switching.Children.Add(SettingsDivider());
       settingsHideAway=SettingToggle(new CheckBox(),"鼠标移走后隐藏光效","光效开关立即生效，无需点击保存。");BindImmediateSetting(settingsHideAway,"edgeGlowHideAway");switching.Children.Add(settingsHideAway);switching.Children.Add(SettingsDivider());
+      settingsGameMode=SettingToggle(new CheckBox(),"游戏模式","键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Ctrl + Alt + F12 返回本机。");BindImmediateSetting(settingsGameMode,"gameMode");switching.Children.Add(settingsGameMode);switching.Children.Add(SettingsDivider());
       switching.Children.Add(SettingRow("鼠标手感",null,LButton("调整鼠标手感",()=>Run(OpenMouseFeel))));
       settingsSwitchMode.SelectionChanged+=delegate{UpdateSwitchOptions();MarkSettingsDirty();};settingsDwell.ValueChanged+=delegate{UpdateSwitchOptions();MarkSettingsDirty();};settingsHotkey.SelectionChanged+=delegate{MarkSettingsDirty();};UpdateSwitchOptions();sections.Children.Add(SettingsCard("无界鼠标",switching));
       var clipOptions=new StackPanel();clipboardUploadOption=SettingToggle(new CheckBox(),"允许自动上传剪贴板信息到组",null);clipboardDownloadOption=SettingToggle(new CheckBox(),"允许自动获取组剪贴板到本机",null);clipboardShortcutOption=SettingToggle(new CheckBox(),"在首页显示快捷同步剪贴板按钮",null);
@@ -1453,6 +1473,7 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       header.Children.Add(heading);
       pairingPage.Children.Add(header);
       body.Children.Add(devicePairing);
+      body.Children.Add(OtherDeviceCard());
       pages.Children.Add(pairingPage);
     }
     public static BitmapImage DecodeImage(string base64) { var bitmap = new BitmapImage(); using (var stream = new MemoryStream(Convert.FromBase64String(base64))) { bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze(); } return bitmap; }
@@ -1734,6 +1755,11 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       if (!phoneRemote.ControlRequested || !phoneRemote.HasRightToolbar || phoneRemote.NavigationKeyCount != 3 || phoneRemote.Width >= phoneRemote.Height || phoneRemote.Height > SystemParameters.WorkArea.Height) throw new Exception("Phone viewer must auto request control, fit screen and offer three navigation keys below the screen");
       if(!phoneRemote.VisibleStatusForTest)throw new Exception("Remote connection failures must be visible with the sidebar collapsed");
       phoneRemote.VerifyPhoneDisplay();
+      var desktopRemote = new RemoteWindow(this, new Device { Id = "preview-desktop", Name = "示例电脑（未连接）", Platform = "win32", Width = 1920, Height = 1080 }); desktopRemote.Show();
+      await Dispatcher.InvokeAsync(delegate { desktopRemote.UpdateLayout(); }, DispatcherPriority.Render); await Task.Delay(150);
+      if (!phoneRemote.IsLoaded || !desktopRemote.IsLoaded || Application.Current.Windows.OfType<RemoteWindow>().Count(w => w.IsLoaded) != 2) throw new Exception("Remote windows for different devices must stay open together");
+      desktopRemote.Close(); await Task.Delay(50);
+      if (!phoneRemote.IsLoaded) throw new Exception("Closing one remote window must not close another device");
       Close();
       try {
         if(IsVisible || !phoneRemote.IsVisible || !phoneRemote.ShowInTaskbar || phoneRemote.Owner!=null)

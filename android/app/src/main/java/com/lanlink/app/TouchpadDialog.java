@@ -36,6 +36,7 @@ final class TouchpadDialog extends Dialog {
 
   private final Activity activity;
   private final Consumer<Wire> switchDevice;
+  private final String externalId, externalName;
   private final SharedPreferences settings;
   private final LinkService service;
   private final Wire peer;
@@ -95,7 +96,14 @@ final class TouchpadDialog extends Dialog {
   };
 
   TouchpadDialog(Activity activity, LinkService service, Wire peer, Consumer<Wire> switchDevice) {
+    this(activity, service, peer, switchDevice, null, null);
+  }
+
+  /** With an external id, the pad drives that Bluetooth device through {@code peer}, its computer. */
+  TouchpadDialog(Activity activity, LinkService service, Wire peer, Consumer<Wire> switchDevice, String externalId, String externalName) {
     super(activity, android.R.style.Theme_Material_NoActionBar);
+    this.externalId = externalId;
+    this.externalName = externalName;
     this.activity = activity;
     this.service = service;
     this.peer = peer;
@@ -164,7 +172,9 @@ final class TouchpadDialog extends Dialog {
       public void text(String text) {
         if (menuVisible) return;
         send(() -> {
-          if (peer.id.equals(service.active)) peer.request("text", Wire.obj("text", text, "touchpad", true));
+          if (!peer.id.equals(service.active)) return;
+          if (externalId != null) service.typeExternal(peer.id, text);
+          else peer.request("text", Wire.obj("text", text, "touchpad", true));
         });
       }
       public void key(String code, boolean down) {
@@ -183,7 +193,7 @@ final class TouchpadDialog extends Dialog {
     LinearLayout header = ui.row();
     header.addView(portraitTool("back", "关闭并释放触控板", this::dismiss),
         new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-    TextView title = ui.text(peer.info.optString("name", Language.t("触控板")), 18, INK);
+    TextView title = ui.text(externalName != null ? externalName : peer.info.optString("name", Language.t("触控板")), 18, INK);
     title.setSingleLine(true);
     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
     title.setPadding(ui.dp(12), 0, ui.dp(8), 0);
@@ -567,7 +577,8 @@ final class TouchpadDialog extends Dialog {
     commands.execute(() -> {
       try {
         if (closed) return;
-        service.controlTouchpad(peer.id, fresh);
+        if (externalId != null) service.controlExternal(externalId);
+        else service.controlTouchpad(peer.id, fresh);
         if (closed) {
           if (peer.id.equals(service.active)) service.releaseControl();
           return;

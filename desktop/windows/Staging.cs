@@ -17,7 +17,7 @@ namespace LanLink.Desktop {
     readonly TextBlock status=MainWindow.Text("",12,"#65748B"),empty=MainWindow.LText("暂存区是空的。收到文件后可选择“保存到…”或拖到文件夹。",14,"#65748B"),sentEmpty=MainWindow.LText("暂无发送任务",14,"#65748B");
     readonly Dictionary<string,StageCard> cards=new Dictionary<string,StageCard>(); readonly Dictionary<string,StageCard> sentCards=new Dictionary<string,StageCard>(); bool loading,preview;
     public int RowCount {get{return cards.Count;}} public void SetPreview(object data){preview=true;Display(data);}
-    sealed class StageCard {public Border View;public TextBlock Name,Progress,Info,Error;public StackPanel Actions;public object Data;public string State,LocalError="";public bool Busy;}
+    sealed class StageCard {public Border View;public ProgressBar Bar;public TextBlock Name,Progress,Info,Error;public StackPanel Actions;public object Data;public string State,LocalError="";public bool Busy;}
     public StagingPage(MainWindow owner){
       main=owner;RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition());
       var top=new DockPanel{Margin=new Thickness(0,0,0,22)};var refresh=MainWindow.LButton("刷新",()=>main.Run(Refresh));DockPanel.SetDock(refresh,Dock.Right);top.Children.Add(refresh);var title=new StackPanel();title.Children.Add(MainWindow.LText("暂存文件",26));status.Visibility=Visibility.Collapsed;status.TextWrapping=TextWrapping.Wrap;status.Margin=new Thickness(0,8,0,0);title.Children.Add(status);top.Children.Add(title);Children.Add(top);
@@ -34,7 +34,7 @@ namespace LanLink.Desktop {
     public void Display(object data){DisplayRows(Json.Get(data,"files") as IEnumerable??new object[0],false);}
     StageCard MakeCard(string id,bool sending){
       var card=new StageCard{ Name=MainWindow.Text("",17), Progress=MainWindow.Text("",12,"#5B6BD5"),Info=MainWindow.Text("",12,"#65748B"),Error=MainWindow.Text("",12,"#C04A5C"),Actions=new StackPanel{Orientation=Orientation.Horizontal}};
-      var content=new StackPanel();var head=new DockPanel();DockPanel.SetDock(card.Progress,Dock.Right);head.Children.Add(card.Progress);card.Name.TextWrapping=TextWrapping.Wrap;head.Children.Add(card.Name);content.Children.Add(head);card.Info.Margin=new Thickness(0,8,0,12);card.Info.TextWrapping=TextWrapping.Wrap;content.Children.Add(card.Info);content.Children.Add(card.Actions);card.Error.TextWrapping=TextWrapping.Wrap;card.Error.Margin=new Thickness(0,12,0,0);content.Children.Add(card.Error);
+      var content=new StackPanel();var head=new DockPanel();DockPanel.SetDock(card.Progress,Dock.Right);head.Children.Add(card.Progress);card.Name.TextWrapping=TextWrapping.Wrap;head.Children.Add(card.Name);content.Children.Add(head);card.Info.Margin=new Thickness(0,8,0,12);card.Info.TextWrapping=TextWrapping.Wrap;content.Children.Add(card.Info);card.Bar=new ProgressBar{Height=6,Maximum=1,Margin=new Thickness(0,0,0,12),Foreground=MainWindow.Brush("#5B6BD5"),Background=MainWindow.Brush("#ECEEFC")};content.Children.Add(card.Bar);content.Children.Add(card.Actions);card.Error.TextWrapping=TextWrapping.Wrap;card.Error.Margin=new Thickness(0,12,0,0);content.Children.Add(card.Error);
       card.View=new Border{Child=content,Background=MainWindow.Brush("#FFFFFF"),CornerRadius=new CornerRadius(20),Padding=new Thickness(22),Margin=new Thickness(0,0,0,14),BorderBrush=MainWindow.Brush("#DFE5EF"),BorderThickness=new Thickness(1)};
       (sending?sentCards:cards).Add(id,card);(sending?outgoing:list).Children.Add(card.View);return card;
     }
@@ -46,6 +46,8 @@ namespace LanLink.Desktop {
     void DisplayRows(IEnumerable data,bool sending){
       var entries=sending?sentCards:cards;var panel=sending?outgoing:list;var seen=new HashSet<string>();
       foreach(var row in data){string id=Json.Text(row,"id"),state=Json.Text(row,"state");seen.Add(id);StageCard card;if(!entries.TryGetValue(id,out card))card=MakeCard(id,sending);card.Data=row;card.Name.Text=Json.Text(row,"name");card.Progress.Text=StateLabel(row,sending);
+        card.Bar.Visibility=(state=="sending"||state=="receiving")?Visibility.Visible:Visibility.Collapsed;
+        card.Bar.Value=Math.Min(1,Math.Max(0,Json.Number(row,"received",0)/Math.Max(1,Json.Number(row,"size",0))));
         card.Info.Text=(sending?Locale.T("发送到 ")+Json.Text(row,"targetName"):Locale.T("来自 ")+Json.Text(row,"sourceName"))+" · "+Size(Json.Number(row,"size",0))+" · "+(Json.Text(row,"type")=="folder"?Locale.T("文件夹"):Locale.T("文件"))+" · "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(Json.Number(row,"created",0)).ToLocalTime().ToString("MM-dd HH:mm");
         if(!card.Busy){if(card.State!=state){card.State=state;card.LocalError="";BuildActions(card,id,sending);}card.Error.Text=card.LocalError!=""?card.LocalError:MainWindow.DisplayErrorOrEmpty(Json.Text(row,"error"));}
       }
@@ -90,7 +92,11 @@ namespace LanLink.Desktop {
     }
   }
   public static class FileShareShell {
-    static string Quote(string value){return "\""+value.Replace("\"","\\\"")+"\"";}
+    static string Quote(string value){
+      // Windows consumes one backslash per pair before the closing quote.
+      int trailing=value.Length-value.TrimEnd('\\').Length;
+      return "\""+value+new string('\\',trailing)+"\"";
+    }
     public static void Register(){string exe=Process.GetCurrentProcess().MainModule.FileName;foreach(string kind in new[]{"*","Directory"})using(var key=Registry.CurrentUser.CreateSubKey("Software\\Classes\\"+kind+"\\shell\\LanLink.Share")){key.SetValue("",Locale.T("分享文件 · LanLink"));key.SetValue("Icon",exe);key.SetValue("MultiSelectModel","Single");using(var command=key.CreateSubKey("command"))command.SetValue("",Quote(exe)+" --data "+Quote(MainWindow.DataDir)+" --root "+Quote(MainWindow.Root)+" --share \"%1\"");}}
     public static void Enqueue(string[] files){if(files.Length==0||files.Length>100||files.Any(f=>!Path.IsPathRooted(f)))throw new IOException(Locale.T("文件路径无效"));string folder=Path.Combine(MainWindow.DataDir,"share-inbox");Directory.CreateDirectory(folder);string dest=Path.Combine(folder,Guid.NewGuid()+".json"),part=dest+".part";File.WriteAllText(part,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(files));File.Move(part,dest);}
     public static IEnumerable<string[]> Drain(){string folder=Path.Combine(MainWindow.DataDir,"share-inbox");if(!Directory.Exists(folder))yield break;foreach(string file in Directory.GetFiles(folder,"*.json").Take(100)){string[] paths=null;try{paths=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<string[]>(File.ReadAllText(file));if(paths.Length==0||paths.Length>100||paths.Any(p=>!Path.IsPathRooted(p)))paths=null;}catch{}try{File.Delete(file);}catch{}if(paths!=null)yield return paths;}}

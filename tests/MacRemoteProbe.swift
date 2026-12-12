@@ -19,42 +19,61 @@ import AppKit
             let b = Device(id: "B", name: "Desktop B", platform: "win32")
             let c = Device(id: "C", name: "Android C", platform: "android")
             let d = Device(id: "D", name: "Desktop D", platform: "darwin")
+            func wait(_ message: String, _ ready: () -> Bool) async throws {
+                for _ in 0..<400 { if ready() { return }; try await Task.sleep(nanoseconds: 10_000_000) }
+                require(false, message)
+            }
+            // The application polls the service state; windows learn from it which device is controlled.
+            let poll = Task { @MainActor in while !Task.isCancelled { await model.refresh(); try? await Task.sleep(nanoseconds: 100_000_000) } }
+            defer { poll.cancel() }
             model.openRemote(a)
-            for _ in 0..<100 { if model.preparingControl { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-            require(model.preparingControl, "first control request was not started")
+            try await wait("first control request was not started") { model.remoteModel(id: "A")?.preparingControl == true }
             model.openRemote(b); model.openRemote(c)
-            for _ in 0..<200 { if model.remoteID == "C" && model.controlling { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-            require(model.remoteID == "C" && model.controlling, "latest selected target must win after delayed acquire")
-            require(model.remoteWindow?.title == "桌面控制 · Android C", "window must show the selected device")
-            for _ in 0..<100 { if model.remoteNotice.contains("串流") { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-            require(model.remoteNotice.contains("串流") && model.notice == model.remoteNotice, "stream status must belong to the active remote session")
-            let window = model.remoteWindow
+            try await wait("every selected device must get its own window") { ["A", "B", "C"].allSatisfy { model.remoteModel(id: $0)?.remoteWindow != nil } }
+            let first = model.remoteModel(id: "A")!, third = model.remoteModel(id: "C")!
+            require(first.remoteWindow !== third.remoteWindow, "devices must not share a window")
+            require(first.remoteWindow?.title == "桌面控制 · Android A" && third.remoteWindow?.title == "桌面控制 · Android C", "each window must show its own device")
+            try await wait("the first window must finish its delayed acquire") { first.controlling }
+            try await wait("the first window must stream") { first.remoteNotice.contains("串流") }
+            require(first.notice == first.remoteNotice, "stream status must belong to its own remote session")
+            // The fixture writes red pixels into the surface this window offered.
+            let shown = first.screen?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let bytes = shown?.dataProvider?.data.map { [UInt8]($0 as Data) } ?? []
+            require(shown?.width == 2 && shown?.height == 2 && bytes.count >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 255, "shared surface pixels must reach the window without JPEG conversion")
+            let window = third.remoteWindow
             model.openRemote(c)
-            require(model.remoteWindow === window, "same target must reuse its window")
-            model.sendInput(["kind": "move", "x": 0.5, "y": 0.5])
-            try await Task.sleep(nanoseconds: 40_000_000)
+            require(model.remoteModel(id: "C") === third && third.remoteWindow === window, "same target must reuse its window")
+            // Selecting another window moves control there; the first keeps its picture.
+            await third.beginRemoteControl()
+            require(third.controlling, "the selected window must take control")
+            try await wait("a window in the background must give up control but stay open") { !first.controlling && !first.autoControl && first.resumeRemote }
+            require(third.controlling && model.remoteModel(id: "A") === first && first.remoteNotice.contains("串流"), "losing control must not close the other window or its stream")
+            try await wait("the selected window must stream") { third.remoteNotice.contains("串流") }
+            // The fixture ends the session on input: only that device's window closes.
+            third.sendInput(["kind": "move", "x": 0.5, "y": 0.5])
+            try await wait("an ended session must close its own window") { model.remoteModel(id: "C") == nil }
+            require(model.remoteModel(id: "A") === first && model.remoteModel(id: "B") != nil, "an ended session must not close other devices")
+            require(!first.controlConflict && !first.notice.contains("previous device disconnected"), "another device's error must not reach this window")
             model.openRemote(d)
-            for _ in 0..<200 { if model.remoteID == "D" && model.controlling { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-            require(model.remoteID == "D" && model.controlling, "old input error must not release the new target")
-            require(!model.controlConflict, "old device error must not mark the new session conflicted")
-            require(!model.notice.contains("previous device disconnected"), "old input errors must not replace the current session notice")
-            for _ in 0..<100 { if model.remoteNotice.contains("串流") { break }; try await Task.sleep(nanoseconds: 10_000_000) }
-            require(model.remoteNotice.contains("串流"), "the new stream must publish its own status")
-            model.perform("paste", ["id": "D"], remoteSession: true)
+            try await wait("a new device must open beside the others") { model.remoteModel(id: "D")?.remoteWindow != nil }
+            let fourth = model.remoteModel(id: "D")!
+            await fourth.beginRemoteControl()
+            require(fourth.controlling, "a new window must be able to take control")
+            fourth.perform("paste", ["id": "D"], remoteSession: true)
             try await Task.sleep(nanoseconds: 40_000_000)
-            model.release(); await model.controlReleaseTask?.value
+            fourth.release(); await fourth.controlReleaseTask?.value
             try await Task.sleep(nanoseconds: 250_000_000)
-            require(!model.notice.contains("previous device disconnected"), "late paste errors must not revive control notices after returning to view mode")
-            model.autoControl = true; await model.beginRemoteControl()
-            require(model.controlling, "view mode must still allow a new control session")
-            model.perform("paste", ["id": "D"], remoteSession: true)
+            require(!fourth.notice.contains("previous device disconnected"), "late paste errors must not revive control notices after returning to view mode")
+            fourth.autoControl = true; await fourth.beginRemoteControl()
+            require(fourth.controlling, "view mode must still allow a new control session")
+            fourth.perform("paste", ["id": "D"], remoteSession: true)
             try await Task.sleep(nanoseconds: 40_000_000)
             model.closeRemote()
-            require(model.notice.isEmpty && model.remoteNotice.isEmpty, "closing must immediately dismiss the remote status")
-            await model.remoteTeardown?.value
+            require(fourth.notice.isEmpty && fourth.remoteNotice.isEmpty, "closing must immediately dismiss the remote status")
+            await model.remoteWindowsClosed()
             try await Task.sleep(nanoseconds: 250_000_000)
-            require(model.notice.isEmpty && model.remoteNotice.isEmpty, "late stream, input, and paste replies must not revive a dismissed notice")
-            require(model.remoteID == nil && model.remoteWindow == nil, "closing must clear the current target")
+            require(fourth.notice.isEmpty && fourth.remoteNotice.isEmpty, "late stream, input, and paste replies must not revive a dismissed notice")
+            require(["A", "B", "D"].allSatisfy { model.remoteModel(id: $0) == nil } && first.remoteID == nil && first.remoteWindow == nil, "closing must clear every target")
             try model.input.fileHandleForWriting.close()
             for _ in 0..<100 { if !process.isRunning { break }; try await Task.sleep(nanoseconds: 10_000_000) }
             if process.isRunning { process.terminate() }

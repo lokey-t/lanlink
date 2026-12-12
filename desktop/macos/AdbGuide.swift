@@ -95,7 +95,7 @@ extension Model {
         guard !closed else { return }
         ended = true; message = Model.readableMessage(reason); task?.cancel(); task = nil
         model.cancelFeature(deviceID)
-        if model.remoteID == deviceID { model.autoControl = false; model.remotePrepared = false; model.controlling = false; model.resumeRemote = false; model.controlVersion += 1; model.controlConflict = false; model.clearRemoteNotice() }
+        if let remote = model.remoteModel(id: deviceID) { remote.autoControl = false; remote.remotePrepared = false; remote.controlling = false; remote.resumeRemote = false; remote.controlVersion += 1; remote.controlConflict = false; remote.clearRemoteNotice() }
         model.showSuccessToast(message, symbol: "info.circle")
     }
     func check() async {
@@ -128,9 +128,9 @@ extension Model {
                 let deviceID = self.deviceID
                 model.pendingFeature = { [weak model] in
                     guard let model else { return }; model.cancelFeature(deviceID)
-                    if model.remoteID == deviceID {
-                        model.autoControl = true; model.freshControl = true; model.controlConflict = false
-                        Task { await model.beginRemoteControl() }
+                    if let remote = model.remoteModel(id: deviceID) {
+                        remote.autoControl = true; remote.freshControl = true; remote.controlConflict = false
+                        Task { await remote.beginRemoteControl() }
                     } else { var values = intent; values["newSession"] = true; model.perform("control", values) }
                 }
             }
@@ -142,7 +142,7 @@ extension Model {
         closed = true; task?.cancel(); task = nil
         if !done {
             model.cancelFeature(deviceID)
-            if model.remoteID == deviceID { model.autoControl = false; model.remotePrepared = false; model.controlling = false; model.resumeRemote = false; model.controlVersion += 1; model.controlConflict = false; model.clearRemoteNotice() }
+            if let remote = model.remoteModel(id: deviceID) { remote.autoControl = false; remote.remotePrepared = false; remote.controlling = false; remote.resumeRemote = false; remote.controlVersion += 1; remote.controlConflict = false; remote.clearRemoteNotice() }
             model.perform("access-cancel", ["requestId": requestID])
         }
         if model.accessController === self { model.accessController = nil }
@@ -241,7 +241,7 @@ struct AdbMotion: View {
                 let intent=try await model.call("adb-guide-complete",["requestId":requestID]);guard !closed || completed else {return};end()
                 if intent["capture"] as? Bool == true { _ = try await model.call("control",["id":deviceID,"capture":true,"edge":intent["edge"] as? String ?? "right","newSession":intent["newSession"] as? Bool ?? false]) }
                 else if intent["feature"] as? Bool == true {model.resumeFeature(deviceID)}
-                else if intent["setupOnly"] as? Bool != true { model.remoteWindow?.makeKeyAndOrderFront(nil) }
+                else if intent["setupOnly"] as? Bool != true { model.remoteModel(id: deviceID)?.remoteWindow?.makeKeyAndOrderFront(nil) }
             }
         } catch { model.notice=error.localizedDescription }
     }
@@ -250,7 +250,7 @@ struct AdbMotion: View {
         closed=true;task?.cancel();task=nil
         if !completed {
             model.cancelFeature(deviceID)
-            if model.remoteID == deviceID { model.autoControl=false;model.remotePrepared=false;model.controlling=false;model.resumeRemote=false;model.controlVersion += 1;model.controlConflict=false;model.clearRemoteNotice() }
+            if let remote = model.remoteModel(id: deviceID) { remote.autoControl=false;remote.remotePrepared=false;remote.controlling=false;remote.resumeRemote=false;remote.controlVersion += 1;remote.controlConflict=false;remote.clearRemoteNotice() }
             model.perform("adb-guide-cancel",["requestId":requestID])
         }
         if model.adbGuide === self { model.adbGuide=nil }

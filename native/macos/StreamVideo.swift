@@ -18,7 +18,7 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
     static func run(_ arguments: ArraySlice<String>) -> Never {
         let values = arguments.compactMap { Int32($0) }
         guard values.count == 4, (2...4096).contains(values[0]), (2...4096).contains(values[1]),
-              (20...60).contains(values[2]), (500_000...8_000_000).contains(values[3])
+              (20...60).contains(values[2]), (500_000...30_000_000).contains(values[3])
         else { exit(1) }
         Task { @MainActor in
             let source = StreamVideo()
@@ -59,10 +59,14 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
             kVTCompressionPropertyKey_AllowFrameReordering as String: false,
             kVTCompressionPropertyKey_AverageBitRate as String: NSNumber(value: bitrate),
             kVTCompressionPropertyKey_ExpectedFrameRate as String: NSNumber(value: captureRate),
-            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as String: NSNumber(value: 1),
+            // Above the 8 Mbps range key frames are the largest bursts; halve them.
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration as String: NSNumber(value: bitrate > 8_000_000 ? 2 : 1),
         ]
         guard VTSessionSetProperties(encoder, propertyDictionary: properties as CFDictionary) == 0 else { exit(1) }
         VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
+        if bitrate > 8_000_000 {
+            VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
+        }
         guard VTCompressionSessionPrepareToEncodeFrames(encoder) == 0 else { exit(1) }
         let config = SCStreamConfiguration()
         config.width = Int(width)

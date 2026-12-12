@@ -6,7 +6,8 @@ import { EventEmitter } from 'node:events';
 import { packFrame, unpackFrame, connectVideo, serverHandshake } from '../src/video-wire.js';
 import { AnnexBParser, JpegParser } from '../src/video-codec.js';
 import { VideoHost, VideoViewer } from '../src/video.js';
-import { AdaptiveFrameRate } from '../src/adaptive-video.js';
+import { AdaptiveFrameRate, AdaptiveVideo, VIDEO_RATE, rateCeiling, startRate } from '../src/adaptive-video.js';
+import { encoderArgs } from '../src/video-codec.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fixture = { data: Buffer.from([255, 216, 1, 255, 217]), codec: 'jpeg', width: 640, height: 480, key: true, time: 100 };
 
@@ -27,6 +28,51 @@ test('adaptive frame rate upgrades a stable active stream, drops on congestion, 
   assert.equal(fast.fps, 30);
   fast.feedback(clean, 1_000_000);
   assert.equal(fast.fps, 24);
+});
+
+test('a viewer ceiling opens the game range while peers without one keep the 8 Mbps range', () => {
+  assert.equal(rateCeiling(undefined), VIDEO_RATE.legacy);
+  assert.equal(rateCeiling(NaN), VIDEO_RATE.legacy);
+  assert.equal(rateCeiling(1e12), VIDEO_RATE.max);
+  assert.equal(rateCeiling(1), VIDEO_RATE.min);
+  assert.equal(startRate(VIDEO_RATE.legacy), 4_000_000);
+  assert.equal(startRate(2_000_000), 2_000_000);
+  assert.equal(startRate(20_000_000), 12_000_000);
+  let time = 0;
+  const clean = {rttMs:8, delayMs:4, sampleAgeMs:10, stalledMs:10, frames:58};
+  const legacy = new AdaptiveVideo(startRate(VIDEO_RATE.legacy), () => time);
+  const wide = new AdaptiveVideo(startRate(20_000_000), () => time, 20_000_000);
+  for (let i = 0; i < 12; i++, time += 1000) { legacy.feedback(clean); wide.feedback(clean); }
+  // 12 -> 18 -> 20 Mbps in two encoder restarts; the legacy range still climbs 15% a step.
+  assert.equal(wide.rate, 20_000_000);
+  assert.equal(legacy.rate, 5_300_000);
+  for (let i = 0; i < 400; i++, time += 1000) legacy.feedback(clean);
+  assert.equal(legacy.rate, VIDEO_RATE.legacy);
+  // A slow link is held to the validated range even when the viewer allows more.
+  assert.equal(wide.feedback({...clean, rttMs:150}), true);
+  assert.equal(wide.rate, 13_000_000);
+  time += 2500; wide.feedback({...clean, rttMs:150});
+  assert.equal(wide.rate, 8_500_000);
+  time += 2500; wide.feedback({...clean, rttMs:150});
+  assert.equal(wide.rate, 5_500_000);
+  // A dropped frame lowers the rate even when few bytes were waiting.
+  const dropped = new AdaptiveVideo(20_000_000, () => time, 20_000_000);
+  assert.equal(dropped.congested(1024), true);
+  assert.equal(dropped.rate, 13_000_000);
+  assert.equal(new AdaptiveFrameRate(60, () => time, 60).fps, 60);
+  assert.equal(new AdaptiveFrameRate(30, () => time, 60).fps, 30);
+  assert.equal(new AdaptiveFrameRate(60, () => time).fps, 30);
+});
+
+test('hardware encoders keep zero delay and use High profile only above the legacy range', () => {
+  for (const name of ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox']) {
+    assert.equal(encoderArgs(name).includes('high'), false, name);
+    assert.equal(encoderArgs(name, 8_000_000).includes('high'), false, name);
+    assert.equal(encoderArgs(name, 12_000_000).includes('high'), true, name);
+  }
+  const nvenc = encoderArgs('h264_nvenc', 20_000_000).join(' ');
+  assert.match(nvenc, /-tune ull/); assert.match(nvenc, /-zerolatency 1/); assert.match(nvenc, /-rc-lookahead 0/); assert.match(nvenc, /-delay 0/);
+  assert.deepEqual(encoderArgs('libopenh264', 20_000_000), []);
 });
 
 test('binary media preserves frames, rejects tampering/replay/oversize and invalid dimensions', () => {

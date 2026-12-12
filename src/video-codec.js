@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stopping = new WeakMap();
 const accessUnitEnd = Buffer.from([0, 0, 0, 1, 9, 240]);
@@ -50,7 +51,17 @@ export class AnnexBParser {
   }
 }
 export function hasIdr(data) { for (let i = 2; i + 1 < data.length; i++) if (data[i] === 1 && data[i - 1] === 0 && data[i - 2] === 0 && (data[i + 1] & 31) === 5) return true; return false; }
-export const encoderArgs = name => name === 'h264_nvenc' ? ['-preset', 'p1', '-tune', 'ull', '-zerolatency', '1', '-rc-lookahead', '0', '-delay', '0'] : name === 'h264_qsv' ? ['-preset', 'veryfast', '-look_ahead', '0', '-async_depth', '1'] : name === 'h264_amf' ? ['-usage', 'ultralowlatency', '-quality', 'speed'] : name === 'h264_videotoolbox' ? ['-realtime', '1', '-allow_sw', '1'] : [];
+// Every profile keeps zero frames of encoder delay. Above the legacy 8 Mbps
+// range there is enough rate for High profile and one step of extra quality.
+// The rate control mode stays the encoder default: constant bitrate pads a
+// still desktop with filler up to the full target.
+export const encoderArgs = (name, rate = 0) => {
+  const wide = rate > 8000000;
+  return name === 'h264_nvenc' ? ['-preset', wide ? 'p3' : 'p1', '-tune', 'ull', '-zerolatency', '1', '-rc-lookahead', '0', '-delay', '0', ...(wide ? ['-profile:v', 'high'] : [])]
+    : name === 'h264_qsv' ? ['-preset', 'veryfast', '-look_ahead', '0', '-async_depth', '1', ...(wide ? ['-profile:v', 'high'] : [])]
+    : name === 'h264_amf' ? ['-usage', 'ultralowlatency', '-quality', wide ? 'balanced' : 'speed', ...(wide ? ['-profile:v', 'high'] : [])]
+    : name === 'h264_videotoolbox' ? ['-realtime', '1', '-allow_sw', '1', ...(wide ? ['-profile:v', 'high'] : [])] : [];
+};
 const probeCache = new Map();
 async function probe(exe, encoder, signal) {
   return new Promise(resolve => {
@@ -119,12 +130,16 @@ export function createDecoder(exe, onFrame, onError, raw) {
   // Frame threading retains reference frames before output. One decode thread
   // with slice threading presents immediately, including a static final frame.
   const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-thread_type', 'slice', '-f', 'h264', '-i', 'pipe:0', '-an', ...output, '-fps_mode', 'passthrough', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-  let stopped = false, needKey = true;
+  let stopped = false, needKey = true, blockedAt = 0;
+  p.stdin.on('drain', () => { blockedAt = 0; });
   const parser = raw ? new RawFrameParser(raw.width * raw.height * 4, onFrame) : new JpegParser(onFrame);
   p.stdout.on('data', d => { if (!stopped) try { parser.push(d); } catch (e) { onError(e); } }); p.stdin.on('error', () => {}); p.on('error', e => { if (!stopped) onError(e); }); p.on('exit', () => { if (!stopped) onError(Error('视频解码器已退出')); });
-  return { push(frame) { if (stopped || p.stdin.destroyed || !p.stdin.writable) return false; if (p.stdin.writableLength > 256 * 1024) { needKey = true; return false; } if (needKey && !frame.key) return false; needKey = false;
+  return { push(frame) { if (stopped || p.stdin.destroyed || !p.stdin.writable) return false; // A byte limit alone would reject the first key frames of a high-rate stream
+    // while the decoder is still starting. Input is stale once it has stayed
+    // undrained for 200 ms, or when far more than one picture is waiting.
+    if (p.stdin.writableLength > 2 * 1024 * 1024 || blockedAt && performance.now() - blockedAt > 200 && p.stdin.writableLength > 256 * 1024) { needKey = true; return false; } if (needKey && !frame.key) return false; needKey = false;
     // The authenticated channel already delimits access units. Preserve that
     // boundary in FFmpeg's byte stream so its parser need not await another image.
-    p.stdin.write(Buffer.concat([frame.data, accessUnitEnd])); return true;
+    if (!p.stdin.write(Buffer.concat([frame.data, accessUnitEnd]))) blockedAt ||= performance.now(); return true;
   }, close() { stopped = true; parser.buffer = Buffer.alloc(0); return stopVideoProcess(p); } };
 }

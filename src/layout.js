@@ -5,7 +5,10 @@ const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
 export function layoutDevices(service){
   const entries={...service.config.knownDevices,...service.group.data.members,[service.config.id]:service.group.own};
   for(const [id,peer]of service.peers)if(Object.hasOwn(entries,id)&&service.currentPeer(peer)&&peer.info)entries[id]={...entries[id],...peer.info};
-  return Object.entries(entries).filter(([id])=>!service.group.excluded(id)).map(([id,device])=>({id,name:String(device.name||'设备').slice(0,80),platform:String(device.platform||'').slice(0,30),online:id===service.config.id||!!service.peers.get(id)&&service.currentPeer(service.peers.get(id))})).sort((a,b)=>a.id.localeCompare(b.id,'en'));
+  const members=Object.entries(entries).filter(([id])=>!service.group.excluded(id)).map(([id,device])=>({id,name:String(device.name||'设备').slice(0,80),platform:String(device.platform||'').slice(0,30),online:id===service.config.id||!!service.peers.get(id)&&service.currentPeer(service.peers.get(id))}));
+  // Bluetooth-only devices share the canvas; each names the computer holding its link.
+  const externals=(service.externals?.list()||[]).filter(device=>!members.some(member=>member.id===device.id)).map(device=>({id:device.id,name:device.name,platform:'bluetooth',online:device.online,external:true,host:device.host}));
+  return [...members,...externals].sort((a,b)=>a.id.localeCompare(b.id,'en'));
 }
 export function validateLayoutPositions(service,value){
   if(!object(value)||Object.keys(value).length>64)throw Error('设备布局无效，最多支持 64 个位置');
@@ -41,6 +44,7 @@ export function layoutEdges(service,id=service.config.id,positions=layoutSelecti
 export function reachableLayoutEdges(service,id=service.config.id) {
   const online = target => {
     if(target===service.config.id)return true;
+    if(service.externals?.get(target))return service.externals.online(target);
     const peer=service.peers.get(target);
     return !!peer && service.currentPeer(peer);
   };

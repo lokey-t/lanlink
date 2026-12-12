@@ -154,6 +154,10 @@ final class ShellTransport implements AutoCloseable {
     return socket != null && !socket.isClosed() && (!shizuku && uid == 0 || !authorizationRevoked());
   }
 
+  synchronized boolean clipboardReady() {
+    return ShellIdentity.clipboardUid(uid) && ready();
+  }
+
   private boolean identityMatches(int incomingUid) {
     int grantedUid = shizuku && service.shizuku != null ? service.shizuku.uid() : -1;
     return ShellIdentity.accepts(shizuku, rootWanted, grantedUid, incomingUid);
@@ -172,6 +176,8 @@ final class ShellTransport implements AutoCloseable {
   }
   public synchronized JSONObject request(JSONObject message) throws Exception {
     if (!ready()) throw new IOException("INPUT_RECOVERING: 输入助手正在恢复连接");
+    if (message.optString("method").startsWith("clipboard-") && !ShellIdentity.clipboardUid(uid))
+      throw new IOException("系统剪贴板助手需要 Shell 身份");
     try {
       if ((message.optString("method").equals("input")||message.optString("method").equals("inputBatch"))) {
         android.util.DisplayMetrics m = service.displayMetrics();

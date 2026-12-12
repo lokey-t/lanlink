@@ -6,7 +6,7 @@ import {receiveBulk,receiveQuicFile} from './bulk.js';
 import {withAbort} from './abort.js';
 import {safeName} from './service.js';
 import {previewOrder,validPreview} from './stage-preview.js';
-const MAX=2*1024**3,COUNT=1000,UUID=/^[a-f0-9-]{36}$/i;
+const COUNT=1000,UUID=/^[a-f0-9-]{36}$/i;
 export function stagePath(value){
   if(typeof value!=='string'||value.length>1024||value.split('/').length>32)throw Error('文件路径无效');
   return value.split('/').map(safeName).join('/');
@@ -15,8 +15,8 @@ export function validateStage(o){
   if(!o||!UUID.test(o.id)||!['file','folder'].includes(o.type)||!Array.isArray(o.files)||!Array.isArray(o.directories)||o.files.length+o.directories.length>COUNT)throw Error('暂存文件信息无效');
   const name=safeName(o.name),seen=new Set(),ids=new Set();let size=0;
   const claim=p=>{p=stagePath(p);if(p!==name&&!p.startsWith(name+'/'))throw Error('文件超出分享目录');const k=p.toLowerCase();if(seen.has(k))throw Error('文件名称重复');seen.add(k);return p;};
-  const directories=o.directories.map(claim),files=o.files.map(f=>{if(!UUID.test(f.id)||ids.has(f.id)||!Number.isSafeInteger(f.size)||f.size<0||f.size>MAX)throw Error('文件信息无效');ids.add(f.id);size+=f.size;return {id:f.id,name:safeName(f.name),relative:claim(f.relative),size:f.size};});
-  if(size>MAX||o.type==='file'&&(directories.length||files.length!==1||files[0].relative!==name)||o.type==='folder'&&!directories.includes(name))throw Error('文件分享范围无效或大于 2 GB');
+  const directories=o.directories.map(claim),files=o.files.map(f=>{if(!UUID.test(f.id)||ids.has(f.id)||!Number.isSafeInteger(f.size)||f.size<0)throw Error('文件信息无效');ids.add(f.id);size+=f.size;return {id:f.id,name:safeName(f.name),relative:claim(f.relative),size:f.size};});
+  if(!Number.isSafeInteger(size)||o.type==='file'&&(directories.length||files.length!==1||files[0].relative!==name)||o.type==='folder'&&!directories.includes(name))throw Error('文件分享范围无效');
   for(const f of files){if(path.posix.basename(f.relative)!==f.name)throw Error('文件名称不一致');}
   for(const p of [...directories,...files.map(f=>f.relative)]){const parent=path.posix.dirname(p);if(parent!=='.'&&!directories.includes(parent))throw Error('文件父目录无效');}
   return {id:o.id,name,type:o.type,size,files,directories};
@@ -59,7 +59,7 @@ export class Staging {
       if(change.removeOutgoing){this.exports.delete(change.removeOutgoing);this.service.offers.delete(change.removeOutgoing);this.sent.delete(change.removeOutgoing);}
     });return this.write;
   }
-  summary(o){return {id:o.offer.id,name:o.offer.name,type:o.offer.type,size:o.offer.size,count:o.offer.files.length,target:o.target,targetName:o.targetName||this.service.peers.get(o.target)?.info?.name||this.service.config.knownDevices?.[o.target]?.name||'设备',state:o.state||'pending',error:o.error||'',created:o.created||Date.now(),rootLocation:o.rootLocation};}
+  summary(o){return {id:o.offer.id,name:o.offer.name,type:o.offer.type,size:o.offer.size,count:o.offer.files.length,received:o.state==='completed'?o.offer.size:0,target:o.target,targetName:o.targetName||this.service.peers.get(o.target)?.info?.name||this.service.config.knownDevices?.[o.target]?.name||'设备',state:o.state||'pending',error:o.error||'',created:o.created||Date.now(),rootLocation:o.rootLocation};}
   remember(o,state,error=''){o.state=state;o.error=error;this.sent.set(o.offer.id,this.summary(o));this.service.emit('change');}
   trimHistory(){const finished=[...this.sent.values()].filter(r=>!this.exports.has(r.id)).sort((a,b)=>b.created-a.created);for(const r of finished.slice(100))this.sent.delete(r.id);}
   outgoingList(){return [...this.sent.values()].sort((a,b)=>b.created-a.created).map(({rootLocation,...r})=>({...r,online:!!this.service.peers.get(r.target)&&!this.service.peers.get(r.target).closed}));}
@@ -130,7 +130,7 @@ export class Staging {
   }
   async available(peer,id){const entry=this.service.offers.get(id);if(!entry||entry.target!==peer.remote.id||entry.until<Date.now()||entry.cancelled)return {available:false};try{const location=this.exports.get(id)?.rootLocation;if(location)await lstat(location);for(const file of entry.entries.values()){const st=await lstat(file.location);if(!st.isFile()||st.size!==file.size||st.mtimeMs!==file.mtime)return {available:false};}return {available:true};}catch{return {available:false};}}
   async retract(peer,session){for(const r of [...this.rows.values()])if(r.source===peer.remote.id&&r.ephemeral===session&&r.state==='pending'&&!this.tasks.has(r.id))this.rows.delete(r.id);await this.save();this.service.emit('change');return {};}
-  async begin(peer,id,resume=false){const o=this.exports.get(id),entry=this.service.offers.get(id);if(o?.target===peer.remote.id&&entry?.cancelled&&!resume)throw Error('发送已取消，请手动重新传输');if(o?.target===peer.remote.id&&entry&&resume)entry.cancelled=false;if(!o||o.target!==peer.remote.id||(await this.available(peer,id)).available!==true)throw Error('源文件已删除或分享已结束');o.started=true;this.remember(o,'sending');await this.save();return {};}
+  async begin(peer,id,resume=false){const o=this.exports.get(id),entry=this.service.offers.get(id);if(o?.target===peer.remote.id&&entry?.cancelled&&!resume)throw Error('发送已取消，请手动重新传输');if(o?.target===peer.remote.id&&entry&&resume)entry.cancelled=false;if(!o||o.target!==peer.remote.id||(await this.available(peer,id)).available!==true)throw Error('源文件已删除或分享已结束');for(const file of entry.entries.values())file.sentBytes=0;o.started=true;this.remember(o,'sending');await this.save();return {};}
   async complete(peer,id){const o=this.exports.get(id);if(o?.target===peer.remote.id){this.remember(o,'completed');this.exports.delete(id);this.service.offers.delete(id);await this.save();}return {};}
   async failed(peer,id,error){const o=this.exports.get(id);if(o?.target===peer.remote.id){if(o.state!=='cancelled')this.remember(o,'failed',String(error||'接收失败，请重试').slice(0,300));await this.save();}return {};}
   receipt(peer,id){const row=[...this.rows.values()].find(r=>r.source===peer.remote.id&&r.offer.id===id);return {received:!!row,state:row?.state};}

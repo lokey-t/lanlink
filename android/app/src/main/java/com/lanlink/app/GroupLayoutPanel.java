@@ -44,13 +44,14 @@ final class GroupLayoutPanel extends LinearLayout {
     addView(masterCard); ui.gap(this, 16);
     LinearLayout map = ui.card(); map.addView(ui.title(Language.t("全组设备布局"), 17)); ui.gap(map, 8);
     map.setTag("layoutPreview");
-    map.addView(ui.text(Language.t("仅预览全组设备布局，请在电脑端调整设备位置。"), 13, Ui.MUTED)); ui.gap(map, 12);
+    map.addView(ui.text(Language.t("仅预览全组设备布局，请在电脑端调整设备位置。"), 13, Ui.MUTED)); ui.gap(map, 4);
+    map.addView(ui.text(Language.t("拖动空白处可移动视角。"), 12, Ui.MUTED)); ui.gap(map, 12);
     if (positions.length() == 0) map.addView(ui.text(Language.t("布局还是空的，请在电脑端设置设备布局。"), 14, Ui.MUTED));
     else {
-      ScrollView vertical = new ScrollView(activity); HorizontalScrollView horizontal = new HorizontalScrollView(activity);
-      horizontal.addView(new Graph(devices, positions, master == null ? null : master.optString("id")));
       int minY = 32, maxY = -32; for (String id : ids(positions)) { int y = positions.optJSONObject(id).optInt("y"); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
-      vertical.addView(horizontal); map.addView(vertical, new LayoutParams(-1, ui.dp(Math.min(280, (maxY - minY + 1) * 96 + 16))));
+      Pan pan = new Pan(new Graph(devices, positions, master == null ? null : master.optString("id")));
+      pan.setTag("layoutPan");
+      map.addView(pan, new LayoutParams(-1, ui.dp(Math.min(300, (maxY - minY + 1) * 96 + 64))));
     }
     addView(map);
   }
@@ -59,7 +60,49 @@ final class GroupLayoutPanel extends LinearLayout {
     if (choices.isEmpty()) { activity.showOperationError("请先将 Mac 或 Windows 电脑加入当前组"); return; }
     String[] names = new String[choices.size()]; for (int i = 0; i < names.length; i++) names[i] = label(devices, choices.get(i));
     JSONObject current = service.groupLayout.master();
-    new AlertDialog.Builder(activity).setTitle(Language.t("选择主控电脑")).setSingleChoiceItems(names, current == null ? -1 : choices.indexOf(current.optString("id")), (dialog, which) -> { String id = choices.get(which); dialog.dismiss(); change(() -> service.groupLayout.chooseMaster(id)); }).setNegativeButton(Language.t("取消"), null).show();
+    new AlertDialog.Builder(activity).setTitle(Language.t("选择主控电脑")).setSingleChoiceItems(names, current == null ? -1 : choices.indexOf(current.optString("id")), (dialog, which) -> { String id = choices.get(which); dialog.dismiss(); confirmMaster(id, current == null ? null : current.optString("id")); }).setNegativeButton(Language.t("取消"), null).show();
+  }
+  // Other computers keep the Bluetooth links they paired; say so before the master moves.
+  private void confirmMaster(String id, String currentId) {
+    JSONObject externals = service.externals.list(); TreeSet<String> hosts = new TreeSet<>();
+    for (Iterator<String> it = externals.keys(); it.hasNext();) { JSONObject device = externals.optJSONObject(it.next()); if (!id.equals(device.optString("host"))) hosts.add(device.optString("hostName")); }
+    if (hosts.isEmpty() || id.equals(currentId)) { change(() -> service.groupLayout.chooseMaster(id)); return; }
+    new AlertDialog.Builder(activity).setTitle(Language.t("切换主设备"))
+        .setMessage(Language.t("已有蓝牙设备连接在「") + android.text.TextUtils.join("、", hosts) + Language.t("」的蓝牙上。切换主设备后，它们仍连接在原来的电脑，新的主设备会通过局域网经由那台电脑控制它们；那台电脑不在线时将无法操控这些蓝牙设备。确定切换主设备吗？"))
+        .setNegativeButton(Language.t("取消"), null)
+        .setPositiveButton(Language.t("确认"), (dialog, which) -> change(() -> service.groupLayout.chooseMaster(id))).show();
+  }
+  /** Dragging empty space moves the viewport over a graph larger than the card. */
+  private final class Pan extends FrameLayout {
+    private final View content; private float lastX, lastY;
+    Pan(View content) { super(activity); this.content = content; addView(content, new FrameLayout.LayoutParams(-2, -2)); setClipChildren(true); setClipToOutline(true); setBackground(ui.shape(Ui.BG, 16)); }
+    private int rangeX() { return Math.max(0, content.getWidth() - getWidth()); }
+    private int rangeY() { return Math.max(0, content.getHeight() - getHeight()); }
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+      super.onLayout(changed, left, top, right, bottom);
+      scrollTo(Math.min(getScrollX(), rangeX()), Math.min(getScrollY(), rangeY()));
+    }
+    @Override public boolean onTouchEvent(MotionEvent event) {
+      switch (event.getActionMasked()) {
+        case MotionEvent.ACTION_DOWN:
+          if (rangeX() == 0 && rangeY() == 0) return false;
+          lastX = event.getX(); lastY = event.getY();
+          // Leave vertical drags to the page unless the graph itself can move vertically.
+          if (rangeY() > 0) getParent().requestDisallowInterceptTouchEvent(true);
+          return true;
+        case MotionEvent.ACTION_MOVE:
+          scrollTo(Math.max(0, Math.min(rangeX(), getScrollX() + Math.round(lastX - event.getX()))),
+              Math.max(0, Math.min(rangeY(), getScrollY() + Math.round(lastY - event.getY()))));
+          lastX = event.getX(); lastY = event.getY();
+          return true;
+        case MotionEvent.ACTION_UP:
+        case MotionEvent.ACTION_CANCEL:
+          getParent().requestDisallowInterceptTouchEvent(false);
+          return true;
+        default:
+          return super.onTouchEvent(event);
+      }
+    }
   }
   private final class Graph extends FrameLayout {
     private final JSONObject devices, positions;
@@ -71,7 +114,7 @@ final class GroupLayoutPanel extends LinearLayout {
       super(activity); this.devices = devices; this.positions = positions; this.master = master;
       int minX = 32, minY = 32, maxX = -32, maxY = -32;
       for (String id : ids(positions)) { JSONObject p = positions.optJSONObject(id); minX = Math.min(minX, p.optInt("x")); minY = Math.min(minY, p.optInt("y")); maxX = Math.max(maxX, p.optInt("x")); maxY = Math.max(maxY, p.optInt("y")); }
-      int stepX = ui.dp(136), stepY = ui.dp(96), pad = ui.dp(8);
+      int stepX = ui.dp(136), stepY = ui.dp(96), pad = ui.dp(32);
       width = (maxX - minX + 1) * stepX + pad * 2; height = (maxY - minY + 1) * stepY + pad * 2;
       for (String id : ids(positions)) { JSONObject p = positions.optJSONObject(id); float x = pad + (p.optInt("x") - minX) * stepX, y = pad + (p.optInt("y") - minY) * stepY; bounds.put(id, new RectF(x, y, x + ui.dp(120), y + ui.dp(76))); }
       setContentDescription(Language.t("全组设备布局")); setWillNotDraw(false);
@@ -81,7 +124,7 @@ final class GroupLayoutPanel extends LinearLayout {
         tile.setBackground(ui.outlinedShape(Ui.BG, 14, id.equals(master) ? Ui.PURPLE : Ui.LINE));
         TextView name = ui.title(label(devices, id), 13); name.setMaxLines(1); name.setEllipsize(android.text.TextUtils.TruncateAt.END); tile.addView(name);
         ui.gap(tile, 7);
-        String tag = id.equals(master) ? Language.t("主控电脑") : id.equals(service.deviceId) ? Language.t("本机") : GroupLayout.desktop(devices.optJSONObject(id)) ? Language.t("电脑") : Language.t("移动设备");
+        String tag = id.equals(master) ? Language.t("主控电脑") : id.equals(service.deviceId) ? Language.t("本机") : GroupLayout.desktop(devices.optJSONObject(id)) ? Language.t("电脑") : "bluetooth".equals(devices.optJSONObject(id) == null ? "" : devices.optJSONObject(id).optString("platform")) ? Language.t("蓝牙") + " · " + devices.optJSONObject(id).optString("hostName") : Language.t("移动设备");
         TextView status = ui.text(tag, 11, id.equals(master) ? Ui.PURPLE : Ui.MUTED);
         if (id.equals(master)) { status.setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2)); status.setBackground(ui.outlinedShape(Ui.LILAC, 8, Ui.PURPLE)); status.setTag("layoutMasterBadge"); }
         tile.addView(status); tile.setTag("layoutDevice-" + id);

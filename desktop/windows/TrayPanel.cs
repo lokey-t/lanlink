@@ -31,14 +31,14 @@ namespace LanLink.Desktop {
       var window = new Window {
         Title = "LanLink", Width = 360, SizeToContent = SizeToContent.Height, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
         ShowInTaskbar = false, Topmost = true, ShowActivated = true, Resources = Resources, FontFamily = FontFamily, FontSize = 14,
-        Background = Brush("#F9FBFE"), Content = root, Opacity = 0
+        Background = Brush("#F9FBFE"), Content = root, WindowStartupLocation = WindowStartupLocation.Manual
       };
       quickPanel = window;
       layout.Children.Add(QuickPanelHeader(window));
       var footer = QuickPanelFooter(window); DockPanel.SetDock(footer, Dock.Bottom); layout.Children.Add(footer);
       var list = new StackPanel();
       layout.Children.Add(new ScrollViewer { Content = list, MaxHeight = 430, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 4, 0, 4) });
-      var online = devices.Where(d => !d.Local && d.Online).OrderBy(d => d.Name).ToList();
+      var online = devices.Where(d => !d.Local && d.Online && !d.External).OrderBy(d => d.Name).ToList();
       var count = Text(online.Count.ToString(), 12, "#65748B"); count.Margin = new Thickness(6, 0, 0, 0);
       var section = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 8) };
       var sectionTitle = LText("在线设备", 12, "#65748B"); sectionTitle.FontWeight = FontWeights.SemiBold; section.Children.Add(sectionTitle); section.Children.Add(count);
@@ -47,16 +47,20 @@ namespace LanLink.Desktop {
       else if (online.Count == 0) list.Children.Add(QuickPanelEmpty("暂无在线设备。请打开对方 LanLink，并保持同一网络。"));
       foreach (var device in online) list.Children.Add(QuickPanelDevice(device, window));
 
-      window.SourceInitialized += delegate { var area = screen.WorkingArea;
-        MoveQuickPanel(window, area.Left + area.Width / 2, area.Top + area.Height / 2);
-        QuickPanelGlass(window, root); };
+      // Establish monitor DPI and measure while the native window is still hidden.
+      // WPF opacity alone does not hide the native backdrop during the first frame.
+      var handle = new WindowInteropHelper(window).EnsureHandle();
+      var area = screen.WorkingArea;
+      MoveQuickPanel(window, area.Left + area.Width / 2, area.Top + area.Height / 2);
+      QuickPanelGlass(window, root);
+      root.Measure(new Size(window.Width, double.PositiveInfinity));
+      PlaceQuickPanel(window, screen, root.DesiredSize.Height, HwndSource.FromHwnd(handle).CompositionTarget.TransformToDevice);
       // Closing deactivates the window; never re-enter Close from that deactivation.
       bool closing = false; window.Closing += delegate { closing = true; };
       window.Deactivated += delegate { if (!closing) window.Close(); };
       window.PreviewKeyDown += (sender, e) => { if (e.Key == Key.Escape && !closing) window.Close(); };
       window.Closed += delegate { if (quickPanel == window) quickPanel = null; quickPanelClosedAt = DateTime.Now; };
-      window.ContentRendered += delegate { if (closing || quickPanel != window) return; PlaceQuickPanel(window, screen); window.Opacity = 1; window.Activate(); };
-      window.Show(); window.Activate();
+      window.Show();
     }
 
     FrameworkElement QuickPanelHeader(Window window) {
@@ -150,12 +154,11 @@ namespace LanLink.Desktop {
       SetWindowPos(new WindowInteropHelper(window).Handle, IntPtr.Zero, x, y, 0, 0, noSizeOrZOrderOrActivation);
     }
 
-    void PlaceQuickPanel(Window window, Forms.Screen screen) {
+    void PlaceQuickPanel(Window window, Forms.Screen screen, double contentHeight, Matrix scale) {
       var area = screen.WorkingArea;
-      var scale = PresentationSource.FromVisual(window).CompositionTarget.TransformToDevice;
       int gap = (int)Math.Round(12 * scale.M11);
-      int width = (int)Math.Ceiling(window.ActualWidth * scale.M11);
-      int height = (int)Math.Ceiling(window.ActualHeight * scale.M22);
+      int width = (int)Math.Ceiling(window.Width * scale.M11);
+      int height = (int)Math.Ceiling(contentHeight * scale.M22);
       int insetX = Math.Min(gap, Math.Max(0, area.Width - width));
       int insetY = Math.Min(gap, Math.Max(0, area.Height - height));
       int x = area.Left > screen.Bounds.Left ? area.Left + insetX : Math.Max(area.Left, area.Right - width - insetX);

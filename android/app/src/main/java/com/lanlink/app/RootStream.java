@@ -86,9 +86,9 @@ public final class RootStream {
                     int fps = Integer.parseInt(line.substring(4));
                     if (cadence.getAndSet(fps) != fps) rebuild.set(true);
                   }
-                  if (line.matches("rate [0-9]{6,7}")) {
+                  if (line.matches("rate [0-9]{6,8}")) {
                     int rate = Integer.parseInt(line.substring(5));
-                    if (rate >= 500_000 && rate <= 8_000_000) {
+                    if (rate >= 500_000 && rate <= 30_000_000) {
                       bitrate.set(rate);
                       if (encoder != null) encoder.setBitrate(rate);
                     }
@@ -141,7 +141,7 @@ public final class RootStream {
               old.worker.join(1500);
               if (old.worker.isAlive()) throw new IOException("编码器未能停止");
             }
-            float scale = Math.min(1f, 1600f / Math.max(info.width, info.height));
+            float scale = Math.min(1f, 1920f / Math.max(info.width, info.height));
             int width = Math.max(8, Math.round(info.width * scale) / 8 * 8);
             int height = Math.max(8, Math.round(info.height * scale) / 8 * 8);
             lastFrame.set(android.os.SystemClock.elapsedRealtime());

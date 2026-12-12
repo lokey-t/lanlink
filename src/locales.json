@@ -3207,29 +3207,17 @@
       "it": "Sincronizzazione automatica in primo piano",
       "ru": "Автосинхронизация на переднем плане"
     },
-    "ADB / Root 后台自动同步": {
-      "en": "Background sync via ADB / Root",
-      "zh-Hant": "ADB / Root 背景自動同步",
-      "ja": "ADB / Root でバックグラウンド同期",
-      "ko": "ADB / Root 백그라운드 동기화",
-      "de": "Hintergrundsynchronisierung über ADB / Root",
-      "fr": "Synchronisation en arrière-plan via ADB / Root",
-      "es": "Sincronización en segundo plano vía ADB / Root",
-      "pt": "Sincronização em segundo plano via ADB / Root",
-      "it": "Sincronizzazione in background tramite ADB / Root",
-      "ru": "Фоновая синхронизация через ADB / Root"
-    },
-    "前台自动同步 · 后台需要 ADB / Root": {
-      "en": "Foreground sync · Background requires ADB / Root",
-      "zh-Hant": "前景自動同步 · 背景需要 ADB / Root",
-      "ja": "フォアグラウンド同期 · バックグラウンドには ADB / Root が必要",
-      "ko": "포그라운드 동기화 · 백그라운드는 ADB / Root 필요",
-      "de": "Vordergrundsynchronisierung · Im Hintergrund ist ADB / Root nötig",
-      "fr": "Synchronisation au premier plan · ADB / Root requis en arrière-plan",
-      "es": "Sincronización en primer plano · ADB / Root requerido en segundo plano",
-      "pt": "Sincronização em primeiro plano · Segundo plano requer ADB / Root",
-      "it": "Sincronizzazione in primo piano · In background serve ADB / Root",
-      "ru": "Синхронизация на переднем плане · Для фона нужен ADB / Root"
+    "后台自动同步": {
+      "en": "Automatic sync in the background",
+      "zh-Hant": "背景自動同步",
+      "ja": "バックグラウンドで自動同期",
+      "ko": "백그라운드 자동 동기화",
+      "de": "Automatische Synchronisierung im Hintergrund",
+      "fr": "Synchronisation automatique en arrière-plan",
+      "es": "Sincronización automática en segundo plano",
+      "pt": "Sincronização automática em segundo plano",
+      "it": "Sincronizzazione automatica in background",
+      "ru": "Автосинхронизация в фоновом режиме"
     },
     "前台自动同步 · 助手暂不支持后台剪贴板": {
       "en": "Foreground sync · Helper does not support background clipboard yet",
@@ -6411,6 +6399,258 @@
     "此设备不支持关闭鼠标加速度": {
       "en": "Disabling pointer acceleration is not supported on this device",
       "zh-Hant": "此裝置不支援關閉滑鼠加速度"
+    },
+    "同组布局与主设备标识自动同步。点击设备查看操作，拖动设备调整位置，拖动空白处移动画布。": {
+      "en": "The group layout and master marker sync automatically. Click a device for actions, drag a device to move it, and drag empty space to pan the canvas.",
+      "zh-Hant": "同組佈局與主裝置標識會自動同步。點選裝置檢視操作，拖曳裝置調整位置，拖曳空白處移動畫布。"
+    },
+    "蓝牙设备": {
+      "en": "Bluetooth device",
+      "zh-Hant": "藍牙裝置"
+    },
+    "蓝牙": {
+      "en": "Bluetooth",
+      "zh-Hant": "藍牙"
+    },
+    "蓝牙已连接 · ": {
+      "en": "Bluetooth connected · ",
+      "zh-Hant": "藍牙已連線 · "
+    },
+    "蓝牙未连接 · ": {
+      "en": "Bluetooth not connected · ",
+      "zh-Hant": "藍牙未連線 · "
+    },
+    " 不在线": {
+      "en": " is offline",
+      "zh-Hant": " 不在線"
+    },
+    "移除蓝牙设备": {
+      "en": "Remove Bluetooth device",
+      "zh-Hant": "移除藍牙裝置"
+    },
+    "移除蓝牙设备…": {
+      "en": "Remove Bluetooth device…",
+      "zh-Hant": "移除藍牙裝置…"
+    },
+    "将「": {
+      "en": "Remove “",
+      "zh-Hant": "將「"
+    },
+    "」从本组移除？移除后可在该设备的蓝牙设置中忽略这台电脑。": {
+      "en": "” from this group? Afterwards you can forget this computer in that device's Bluetooth settings.",
+      "zh-Hant": "」從本組移除？移除後可在該裝置的藍牙設定中忽略這台電腦。"
+    },
+    "蓝牙设备已移除": {
+      "en": "Bluetooth device removed",
+      "zh-Hant": "藍牙裝置已移除"
+    },
+    "切换主设备": {
+      "en": "Switch master device",
+      "zh-Hant": "切換主裝置"
+    },
+    "已有蓝牙设备连接在「": {
+      "en": "Bluetooth devices are connected to “",
+      "zh-Hant": "已有藍牙裝置連線在「"
+    },
+    "」的蓝牙上。切换主设备后，它们仍连接在原来的电脑，新的主设备会通过局域网经由那台电脑控制它们；那台电脑不在线时将无法操控这些蓝牙设备。确定切换主设备吗？": {
+      "en": "”. After switching, they stay connected to that computer and the new master controls them through it over the local network; while that computer is offline these Bluetooth devices cannot be controlled. Switch the master device?",
+      "zh-Hant": "」的藍牙上。切換主裝置後，它們仍連線在原來的電腦，新的主裝置會透過區域網路經由那台電腦控制它們；那台電腦不在線時將無法操控這些藍牙裝置。確定切換主裝置嗎？"
+    },
+    "已取消切换主设备，设置尚未保存。": {
+      "en": "Master switch cancelled; settings were not saved.",
+      "zh-Hant": "已取消切換主裝置，設定尚未儲存。"
+    },
+    "不在线设备": {
+      "en": "Offline devices",
+      "zh-Hant": "不在線裝置"
+    },
+    " 台 · 点击管理": {
+      "en": " · tap to manage",
+      "zh-Hant": " 台 · 點選管理"
+    },
+    "查看并管理不在线的设备": {
+      "en": "View and manage offline devices",
+      "zh-Hant": "檢視並管理不在線的裝置"
+    },
+    "不在线的设备收纳在这里，重新上线后会自动回到设备列表。": {
+      "en": "Offline devices are kept here and return to the device list when they come back online.",
+      "zh-Hant": "不在線的裝置收納在這裡，重新上線後會自動回到裝置清單。"
+    },
+    "当前没有不在线的设备": {
+      "en": "No devices are offline",
+      "zh-Hant": "目前沒有不在線的裝置"
+    },
+    " · 已在布局中": {
+      "en": " · in layout",
+      "zh-Hant": " · 已在佈局中"
+    },
+    "移除…": {
+      "en": "Remove…",
+      "zh-Hant": "移除…"
+    },
+    "没有安装 LanLink 的平板、手机或电脑，可以把主设备当作蓝牙键盘和鼠标连接。添加后会显示在设备列表和布局中。": {
+      "en": "A tablet, phone or computer without LanLink can connect to the master device as a Bluetooth keyboard and mouse. Once added it appears in the device list and layout.",
+      "zh-Hant": "未安裝 LanLink 的平板、手機或電腦，可以把主裝置當作藍牙鍵盤和滑鼠連線。新增後會顯示在裝置清單和佈局中。"
+    },
+    "添加其他设备": {
+      "en": "Add another device",
+      "zh-Hant": "新增其他裝置"
+    },
+    "本机是主设备，已作为蓝牙键盘和鼠标等待连接。": {
+      "en": "This computer is the master and is waiting as a Bluetooth keyboard and mouse.",
+      "zh-Hant": "本機是主裝置，已作為藍牙鍵盤和滑鼠等待連線。"
+    },
+    "主设备「": {
+      "en": "The master “",
+      "zh-Hant": "主裝置「"
+    },
+    "」已作为蓝牙键盘和鼠标等待连接。": {
+      "en": "” is waiting as a Bluetooth keyboard and mouse.",
+      "zh-Hant": "」已作為藍牙鍵盤和滑鼠等待連線。"
+    },
+    "在要添加的设备上打开系统设置里的蓝牙。": {
+      "en": "On the device you are adding, open Bluetooth in its system settings.",
+      "zh-Hant": "在要新增的裝置上開啟系統設定裡的藍牙。"
+    },
+    "在可连接的设备中选择下面这个名称并配对：": {
+      "en": "Among the available devices, choose this name and pair:",
+      "zh-Hant": "在可連線的裝置中選擇下面這個名稱並配對："
+    },
+    "如果主设备或该设备弹出配对请求，请在两边都选择允许。": {
+      "en": "If the master or that device shows a pairing request, allow it on both.",
+      "zh-Hant": "如果主裝置或該裝置跳出配對要求，請在兩邊都選擇允許。"
+    },
+    "连接成功后给它起个名字，再点击完成添加。": {
+      "en": "Once connected, give it a name and finish adding.",
+      "zh-Hant": "連線成功後幫它取個名字，再點選完成新增。"
+    },
+    "蓝牙设备名称": {
+      "en": "Bluetooth device name",
+      "zh-Hant": "藍牙裝置名稱"
+    },
+    "正在等待设备连接…": {
+      "en": "Waiting for the device to connect…",
+      "zh-Hant": "正在等待裝置連線…"
+    },
+    "完成添加": {
+      "en": "Finish adding",
+      "zh-Hant": "完成新增"
+    },
+    "已添加蓝牙设备 ": {
+      "en": "Added Bluetooth device ",
+      "zh-Hant": "已新增藍牙裝置 "
+    },
+    "已检测到新的蓝牙连接，可以完成添加。": {
+      "en": "A new Bluetooth connection was detected. You can finish adding.",
+      "zh-Hant": "已偵測到新的藍牙連線，可以完成新增。"
+    },
+    "检测到多个尚未绑定的蓝牙连接，请只保留要添加的设备。": {
+      "en": "Several unbound Bluetooth connections were detected. Keep only the device you are adding.",
+      "zh-Hant": "偵測到多個尚未綁定的藍牙連線，請只保留要新增的裝置。"
+    },
+    "检测到多个尚未绑定的蓝牙连接，请只保留要添加的设备": {
+      "en": "Several unbound Bluetooth connections were detected. Keep only the device you are adding",
+      "zh-Hant": "偵測到多個尚未綁定的藍牙連線，請只保留要新增的裝置"
+    },
+    "设备已连接，正在等待键鼠通道就绪…": {
+      "en": "Device connected; waiting for the keyboard and mouse channel…",
+      "zh-Hant": "裝置已連線，正在等待鍵鼠通道就緒…"
+    },
+    "蓝牙键鼠控制": {
+      "en": "Bluetooth keyboard and mouse",
+      "zh-Hant": "藍牙鍵鼠控制"
+    },
+    "游戏模式": {
+      "en": "Game mode",
+      "zh-Hant": "遊戲模式"
+    },
+    "键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Ctrl + Alt + F12 返回本机。": {
+      "en": "After switching to another device, keep the keyboard and mouse locked there and send raw mouse movement, for games that steer the view with the mouse. Press Ctrl + Alt + F12 to return to this computer.",
+      "zh-Hant": "鍵鼠切換到其他裝置後鎖定在該裝置，並傳送滑鼠原始位移，適合需要以滑鼠控制視角的遊戲。按 Ctrl + Alt + F12 返回本機。"
+    },
+    "键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Control + Option + F12 返回本机。": {
+      "en": "After switching to another device, keep the keyboard and mouse locked there and send raw mouse movement, for games that steer the view with the mouse. Press Control + Option + F12 to return to this Mac.",
+      "zh-Hant": "鍵鼠切換到其他裝置後鎖定在該裝置，並傳送滑鼠原始位移，適合需要以滑鼠控制視角的遊戲。按 Control + Option + F12 返回本機。"
+    },
+    "拖动空白处可移动视角。": {
+      "en": "Drag empty space to pan.",
+      "zh-Hant": "拖曳空白處可移動視角。"
+    },
+    "通过它所连接电脑的蓝牙键鼠控制；那台电脑不在线时无法操控。": {
+      "en": "Controlled through the Bluetooth keyboard and mouse of the computer it is paired with; unavailable while that computer is offline.",
+      "zh-Hant": "透過它所連線電腦的藍牙鍵鼠控制；那台電腦不在線時無法操控。"
+    },
+    "触控板控制": {
+      "en": "Touchpad control",
+      "zh-Hant": "觸控板控制"
+    },
+    "蓝牙设备不存在或已被移除": {
+      "en": "The Bluetooth device no longer exists",
+      "zh-Hant": "藍牙裝置不存在或已被移除"
+    },
+    "主设备不在线，无法添加蓝牙设备": {
+      "en": "The master device is offline, so a Bluetooth device cannot be added",
+      "zh-Hant": "主裝置不在線，無法新增藍牙裝置"
+    },
+    "请升级主设备的 LanLink 后重试": {
+      "en": "Update LanLink on the master device and try again",
+      "zh-Hant": "請升級主裝置的 LanLink 後重試"
+    },
+    "主设备的蓝牙服务未就绪": {
+      "en": "Bluetooth on the master device is not ready",
+      "zh-Hant": "主裝置的藍牙服務未就緒"
+    },
+    "主设备的蓝牙已关闭，请先打开蓝牙": {
+      "en": "Bluetooth is off on the master device. Turn it on first",
+      "zh-Hant": "主裝置的藍牙已關閉，請先開啟藍牙"
+    },
+    "主设备尚未允许 LanLink 使用蓝牙": {
+      "en": "The master device has not allowed LanLink to use Bluetooth",
+      "zh-Hant": "主裝置尚未允許 LanLink 使用藍牙"
+    },
+    "添加请求已结束，请重新添加": {
+      "en": "This request has ended. Start adding again",
+      "zh-Hant": "新增要求已結束，請重新新增"
+    },
+    "主设备已离线，请重新添加": {
+      "en": "The master device went offline. Start adding again",
+      "zh-Hant": "主裝置已離線，請重新新增"
+    },
+    "尚未检测到新的蓝牙连接，请在要添加的设备上连接主设备的蓝牙": {
+      "en": "No new Bluetooth connection yet. Connect to the master's Bluetooth from the device you are adding",
+      "zh-Hant": "尚未偵測到新的藍牙連線，請在要新增的裝置上連線主裝置的藍牙"
+    },
+    "蓝牙设备所连接的电脑不在线，无法移除": {
+      "en": "The computer this Bluetooth device is paired with is offline, so it cannot be removed",
+      "zh-Hant": "藍牙裝置所連線的電腦不在線，無法移除"
+    },
+    "蓝牙设备所连接的电脑不在线，暂时无法操控": {
+      "en": "The computer this Bluetooth device is paired with is offline, so it cannot be controlled",
+      "zh-Hant": "藍牙裝置所連線的電腦不在線，暫時無法操控"
+    },
+    "请先在组内选择一台 Windows 或 Mac 电脑作为主设备": {
+      "en": "Choose a Windows or Mac computer in the group as the master first",
+      "zh-Hant": "請先在組內選擇一台 Windows 或 Mac 電腦作為主裝置"
+    },
+    "蓝牙设备仅支持键鼠控制": {
+      "en": "Bluetooth devices support keyboard and mouse control only",
+      "zh-Hant": "藍牙裝置僅支援鍵鼠控制"
+    },
+    "蓝牙设备连接已中断，键鼠已返回本机": {
+      "en": "The Bluetooth device disconnected; keyboard and mouse returned to this device",
+      "zh-Hant": "藍牙裝置連線已中斷，鍵鼠已返回本機"
+    },
+    "蓝牙设备保存失败，请重试": {
+      "en": "Could not save the Bluetooth device. Try again",
+      "zh-Hant": "藍牙裝置儲存失敗，請重試"
+    },
+    "蓝牙设备尚未连接到电脑的蓝牙": {
+      "en": "The Bluetooth device is not connected to the computer's Bluetooth",
+      "zh-Hant": "藍牙裝置尚未連線到電腦的藍牙"
+    },
+    "该蓝牙设备正在被其他设备控制": {
+      "en": "Another device is controlling this Bluetooth device",
+      "zh-Hant": "該藍牙裝置正在被其他裝置控制"
     }
   }
 }

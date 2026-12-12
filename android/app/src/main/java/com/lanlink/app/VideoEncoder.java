@@ -37,6 +37,7 @@ final class VideoEncoder implements VideoSource {
     format.setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000);
     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
     format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+    format.setInteger(MediaFormat.KEY_PRIORITY, 0);
     format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
     MediaCodec created = MediaCodec.createEncoderByType("video/avc");
     Surface input = null;

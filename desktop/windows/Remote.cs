@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO.MemoryMappedFiles;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -170,7 +171,7 @@ namespace LanLink.Desktop {
       statusBanner=new Border{Child=connection,Background=VideoBrush("#E6232934"),Padding=new Thickness(16),CornerRadius=new CornerRadius(12),Margin=new Thickness(12),VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Stretch};Panel.SetZIndex(statusBanner,3);dock.Children.Add(statusBanner);UpdateStatusBanner();
       sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
       Closing+=delegate{FinishSidebarAnimation();};
-      Loaded += async delegate { UpdateLayout();FitScreen(d.Width,d.Height);string file=WindowSize.RemoteFile(MainWindow.DataDir,device.Id);if(!WindowSize.RemoteCollapsed(file))ToggleSidebar();restoredGeometry=WindowSize.RestoreRemote(this,file);loadingGeometry=false;WindowSize.AttachRemote(this,file); frameTask=Frames(); await frameTask; };
+      Loaded += async delegate { UpdateLayout();FitScreen(d.Width,d.Height);string file=WindowSize.RemoteFile(MainWindow.DataDir,device.Id);if(!WindowSize.RemoteCollapsed(file))ToggleSidebar();restoredGeometry=WindowSize.RestoreRemote(this,file);if(!restoredGeometry){int others=Application.Current.Windows.OfType<RemoteWindow>().Count(w=>w!=this&&w.IsLoaded);Left+=28*others;Top+=28*others;}loadingGeometry=false;WindowSize.AttachRemote(this,file); frameTask=Frames(); await frameTask; };
       Closed += async delegate { main.RemoteClosing(Completion);closed = true; wantsControl=false;sessionVersion++;pendingMove=null;try { try { await main.Client.Call("adb-guide-cancel",new {id=device.Id}); await main.Client.Call("access-cancel",new {id=device.Id}); } catch {} try { await main.Client.Call("stream-close", new { id = device.Id }); } catch { } if(prepareCompletion!=null)await prepareCompletion.Task;try{await frameTask;}catch{}await inputs;await Release(); } finally { closeCompletion.TrySetResult(null); } };
       Deactivated += async delegate { if (controlling && !showingModeDialog) { bool resume=wantsControl;await Release();resumeOnActivate=resume;if(IsActive)await ResumeAfterFocus(); } };
       Activated += async delegate { await ResumeAfterFocus(); };
@@ -355,6 +356,10 @@ namespace LanLink.Desktop {
       Width = Math.Max(MinWidth, width * scale + horizontal); Height = Math.Max(320, height * scale + chrome);
     }
     async Task BeginControl() {
+      // The target accepts one input source and this computer drives one target
+      // at a time. With several remote windows open, only the one in front may
+      // take control; the others keep their picture and resume when activated.
+      if (!IsActive && !showingModeDialog && Application.Current.Windows.OfType<RemoteWindow>().Any(w=>w!=this&&!w.closed)) { if (wantsControl && prepared && !controlling && !preparing) { wantsControl=false; resumeOnActivate=true; } return; }
       if (closed || preparing || restarting || !inputs.IsCompleted || !releaseTask.IsCompleted || controlling || !wantsControl || main.HandlingFallback || DateTime.UtcNow < retryAt) return;
       if (device.Platform == "android" && main.InputMode(device.Id) == "accessibility-limited" && !fallbackAccepted) {
         showingModeDialog = true; try { fallbackAccepted = main.ConfirmInputMode(device, this); } finally { showingModeDialog = false; }

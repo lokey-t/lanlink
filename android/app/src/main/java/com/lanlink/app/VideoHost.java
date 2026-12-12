@@ -39,6 +39,9 @@ final class VideoHost implements AutoCloseable {
     this(service,peer,h264,offer,channel,audioRequested,30);
   }
   VideoHost(LinkService service, Wire peer, boolean h264,String offer,long channel,boolean audioRequested,int maxFps) throws Exception {
+    this(service,peer,h264,offer,channel,audioRequested,maxFps,0);
+  }
+  VideoHost(LinkService service, Wire peer, boolean h264,String offer,long channel,boolean audioRequested,int maxFps,long maxBitrate) throws Exception {
     if ((service.rootEnabled() || service.privilegedScreenReady()) && !h264)
       throw new IOException("VIDEO_H264_REQUIRED: ADB / Root 投屏需要 H.264，请升级控制端后重试");
     this.service = service;
@@ -49,6 +52,8 @@ final class VideoHost implements AutoCloseable {
     else if(offer!=null){try{RtcVideo stream=new RtcVideo(service);rtc=stream;rtcAnswer=stream.answer(offer);}catch(Exception error){if(rtc!=null)rtc.close();server.close();throw error;}}
     this.audioRequested = audioRequested;
     this.maxFps = maxFps == 60 ? 60 : 30;
+    // The WebRTC data channel stays in the range it was validated for.
+    adaptive.configure(channel <= 0 && offer != null ? AdaptiveVideo.LEGACY_RATE : AdaptiveVideo.ceiling(maxBitrate), this.maxFps);
     service.screenSessionStarted();
     server.setSoTimeout(5000);
     new Thread(
@@ -87,6 +92,10 @@ final class VideoHost implements AutoCloseable {
                   }
                 }
                 if (closed && encoder != null) service.stopVideoEncoder(encoder);
+                if (encoder != null && adaptive.wide()) {
+                  encoder.setBitrate(adaptive.rate);
+                  encoder.setFrameRate(adaptive.fps);
+                }
                 long sentAt = System.currentTimeMillis();
                 while (!closed) {
                   service.requireScreen(peer);

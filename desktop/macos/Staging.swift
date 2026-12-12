@@ -134,6 +134,7 @@ struct StagingCard:View {
         VStack(alignment:.leading,spacing:14) {
             HStack { Image(systemName:row["type"] as? String=="folder" ? "folder":"doc").foregroundStyle(Palette.accent); Text(row["name"] as? String ?? "文件").font(.headline).lineLimit(2); Spacer(); Text(L(status)).font(.caption).foregroundStyle(.secondary) }
             HStack { Text(row["sourceName"] as? String ?? "设备"); Text(ByteCountFormatter.string(fromByteCount:Int64(row["size"] as? Double ?? 0),countStyle:.file)); Text(Date(timeIntervalSince1970:(row["created"] as? Double ?? 0)/1000),style:.time) }.font(.caption).foregroundStyle(.secondary)
+            if state == "receiving" { ProgressView(value: row["received"] as? Double ?? 0, total: max(1, row["size"] as? Double ?? 0)).tint(Palette.accent) }
             HStack(spacing:12) {
                 if state=="ready" {
                     Button(L("保存到…")) { model.saveStaged(row) }
@@ -167,6 +168,7 @@ struct OutgoingStagingCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack { Text(row["name"] as? String ?? "文件").font(.headline); Spacer(); Text(L(status)).font(.caption) }
             Text(LF("发送到“{0}”", row["targetName"] as? String ?? L("设备")) + " · " + ByteCountFormatter.string(fromByteCount: Int64(row["size"] as? Double ?? 0), countStyle: .file)).font(.caption).foregroundStyle(.secondary)
+            if state == "sending" { ProgressView(value: row["received"] as? Double ?? 0, total: max(1, row["size"] as? Double ?? 0)).tint(Palette.accent) }
             if let error = row["error"] as? String, !error.isEmpty { Text(Model.displayMessage(error)).font(.caption).foregroundStyle(Palette.danger) }
             HStack {
                 if state == "failed" || state == "cancelled" { Button(L("重新发送")) { model.stageAction("stage-outgoing-retry", id) } }
@@ -205,7 +207,7 @@ struct StagedDragOut:NSViewRepresentable {
 
 @MainActor struct DeviceFileDrop:DropDelegate {
     var model:Model;var device:Device
-    func validateDrop(info:DropInfo)->Bool { device.online && !device.local && info.hasItemsConforming(to:[UTType.fileURL]) }
+    func validateDrop(info:DropInfo)->Bool { device.online && !device.local && !device.external && info.hasItemsConforming(to:[UTType.fileURL]) }
     func dropEntered(info:DropInfo) {
         guard validateDrop(info:info),model.stageHoverSessions[device.id]==nil else { return }
         let session=UUID().uuidString;model.stageHoverSessions[device.id]=session

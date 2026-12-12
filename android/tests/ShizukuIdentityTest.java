@@ -18,6 +18,10 @@ public final class ShizukuIdentityTest {
     check(ShellIdentity.accepts(false, false, -1, 2000), "normal non-Root ADB remains supported");
     check(!ShellIdentity.accepts(false, false, -1, 0), "ADB path cannot claim root in non-Root mode");
     check(ShellIdentity.accepts(false, true, -1, 0), "explicit Root mode retains its original identity check");
+    check(ShellIdentity.clipboardUid(2000), "ADB and Shell-started Shizuku can use the clipboard helper");
+    check(!ShellIdentity.clipboardUid(0), "Root and Root-started Shizuku must never call clipboard as shell");
+    check(!ShellIdentity.clipboardUid(-1), "a disconnected helper cannot use the clipboard");
+    check(!ShellIdentity.clipboardUid(10000), "the app uses ClipboardManager with its own identity");
     check(!ShizukuStartupPolicy.timedOut(12000, 0, false), "do not cancel a service after 12 seconds");
     check(!ShizukuStartupPolicy.timedOut(30000, 0, false), "allow Shizuku's full 30-second startup window");
     check(ShizukuStartupPolicy.timedOut(35000, 0, false), "service binding has a bounded timeout");

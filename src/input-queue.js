@@ -10,7 +10,7 @@ export const motionRttSample = (method, args = {}) => method === 'linkPing' || m
 // Datagram's local enqueue acknowledgement is deliberately not an RTT sample.
 export class AdaptiveMotion {
   constructor(now = () => performance.now()) {
-    this.now = now; this.interval = MOTION_INTERVAL.min; this.good = 0; this.recoverSince = null;
+    this.now = now; this.floor = MOTION_INTERVAL.min; this.interval = MOTION_INTERVAL.min; this.good = 0; this.recoverSince = null;
     this.changedAt = -Infinity; this.baseRtt = Infinity; this.rtt = 0; this.rttAt = -Infinity; this.rttBuckets = [];
     this.queued = 0; this.queueAt = -Infinity; this.delay = 0; this.delayAt = -Infinity;
   }
@@ -39,7 +39,7 @@ export class AdaptiveMotion {
     const backlog = now - this.queueAt <= 500 ? this.queued : 0;
     const delay = now - this.delayAt <= 500 ? this.delay : 0;
     const target = backlog >= 65536 || delay >= 80 ? 24 : backlog >= 16384 ? 20
-      : backlog >= 4096 || excess >= 40 || delay >= 35 ? 16 : excess >= 15 || delay >= 15 ? 12 : MOTION_INTERVAL.min;
+      : backlog >= 4096 || excess >= 40 || delay >= 35 ? 16 : excess >= 15 || delay >= 15 ? 12 : this.floor;
     if (target > this.interval) {
       this.good = 0; this.recoverSince = null;
       if (now - this.changedAt >= 120) { this.interval = backlog >= 131072 ? MOTION_INTERVAL.max : Math.min(target, this.interval + 4); this.changedAt = now; }

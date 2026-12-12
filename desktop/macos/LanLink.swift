@@ -57,10 +57,13 @@ struct ClipboardQuickButton: View {
 }
 struct Device: Identifiable, Equatable {
     var id: String; var name: String; var platform: String; var online = false; var local = false; var transport = ""; var access:[String:Any] = [:]
-    var symbol: String { platform == "android" ? "iphone" : "desktopcomputer" }
+    // A Bluetooth-only device names the group computer that holds its link.
+    var external = false; var hostName = ""; var hostOnline = false
+    var symbol: String { platform == "bluetooth" ? "dot.radiowaves.left.and.right" : platform == "android" ? "iphone" : "desktopcomputer" }
     static func == (left: Device, right: Device) -> Bool {
         left.id == right.id && left.name == right.name && left.platform == right.platform &&
         left.online == right.online && left.local == right.local && left.transport == right.transport &&
+        left.external == right.external && left.hostName == right.hostName && left.hostOnline == right.hostOnline &&
         (left.access as NSDictionary).isEqual(to: right.access)
     }
 }
@@ -68,6 +71,22 @@ struct Device: Identifiable, Equatable {
 // No WebView: AppKit windows, SwiftUI controls and inherited process pipes.
 @MainActor final class Model: ObservableObject {
     weak var appDelegate: AppDelegate?
+    // Each remote desktop window owns a window model that holds its session
+    // state, so several devices can stay open together. Window models have no
+    // service process of their own: requests go through the primary model.
+    weak var primary: Model?
+    private(set) var remoteModels: [String: Model] = [:]
+    private var remoteClosing: [String: Task<Void, Never>] = [:]
+    func remoteModel(id: String) -> Model? { remoteModels[id] }
+    func remoteModel(for window: NSWindow) -> Model? { remoteModels.values.first { $0.remoteWindow === window } }
+    /// Completes when every remote window that has been closed has released its session.
+    func remoteWindowsClosed() async { for task in Array(remoteClosing.values) { await task.value } }
+    private func remoteClosed(_ window: Model, id: String, teardown: Task<Void, Never>?) {
+        if remoteModels[id] === window { remoteModels[id] = nil }
+        guard let teardown else { return }
+        remoteClosing[id] = teardown
+        Task { @MainActor in await teardown.value; if remoteClosing[id] == teardown { remoteClosing[id] = nil } }
+    }
     static let dockIconHiddenKey = "LanLink.HideDockIcon"
     private static let developerOptionsKey = "LanLink.DeveloperOptions"
     private var developerUnlockClicks = 0
@@ -109,7 +128,7 @@ struct Device: Identifiable, Equatable {
         guard LanLinkLocale.shared.setPreference(preference ?? languagePreference) else { return }
         appDelegate?.installMainMenu()
         updateStatusMenu()
-        if let device = devices.first(where: { $0.id == remoteID }) { remoteWindow?.title = LF("桌面控制 · {0}", device.name) }
+        for (id, window) in remoteModels { if let device = devices.first(where: { $0.id == id }) { window.remoteWindow?.title = LF("桌面控制 · {0}", device.name) } }
         permissionWindow?.title = L("开启协作权限")
         accessController?.objectWillChange.send()
         accessController?.window.title = L("等待设备授权")
@@ -138,7 +157,7 @@ struct Device: Identifiable, Equatable {
         appliedTheme = theme
         NSApp.appearance = theme == "dark" ? NSAppearance(named: .darkAqua) : theme == "light" ? NSAppearance(named: .aqua) : nil
     }
-    @Published var state: [String: Any] = [:]
+    @Published var state: [String: Any] = [:] { didSet { for window in remoteModels.values { window.state = state } } }
     @Published var devices: [Device] = []
     @Published var notice = "正在连接设备服务…" { didSet { noticeIsRemote = false } }
     private var noticeIsRemote = false
@@ -153,7 +172,7 @@ struct Device: Identifiable, Equatable {
         if noticeIsRemote { notice = "" }
     }
     @Published var shutdownNotice = ""
-    @Published var serviceError = ""
+    @Published var serviceError = "" { didSet { for window in remoteModels.values { window.serviceError = serviceError } } }
     @Published var serviceWarning = ""
     var needsServiceRecovery: Bool { !serviceError.isEmpty || !serviceWarning.isEmpty }
     var globalMessage: String { !serviceError.isEmpty ? serviceError : !serviceWarning.isEmpty ? serviceWarning : !shutdownNotice.isEmpty ? shutdownNotice : notice }
@@ -183,6 +202,7 @@ struct Device: Identifiable, Equatable {
     func chooseLayoutMaster(_ device: Device) async {
         guard !layoutMasterSaving, device.id != masterID,
               ["darwin", "win32"].contains(device.platform), devices.contains(where: { $0.id == device.id }) else { return }
+        guard confirmMasterSwitch(device.id) else { return }
         layoutMasterSaving = true
         defer { layoutMasterSaving = false }
         do {
@@ -198,6 +218,10 @@ struct Device: Identifiable, Equatable {
         })
     }
     @Published var layoutDragID: String?
+    @Published var offlineDevicesPresented = false
+    @Published var externalAddPresented = false
+    var externalAddRequest: [String: Any] = [:]
+    var externalAddFinished = false
     @Published var layoutDragPoint: CGPoint = .zero
     var layoutCanvasFrame: CGRect = .zero
     var layoutContentFrame: CGRect = .zero
@@ -423,7 +447,7 @@ struct Device: Identifiable, Equatable {
         output.fileHandleForReading.readabilityHandler = nil
         errors.fileHandleForReading.readabilityHandler = nil
         failed("正在重启设备服务…")
-        closeRemote(); await remoteTeardown?.value
+        closeRemote(); await remoteWindowsClosed()
         accessController?.end(); adbGuide?.end(); pendingFeature = nil; pendingFeatureID = nil
         endAdbAuthorization()
         if let alert = consentAlert { alert.window.sheetParent?.endSheet(alert.window, returnCode: .cancel) }
@@ -443,6 +467,7 @@ struct Device: Identifiable, Equatable {
         process = nil; serviceRestarting = false; launch()
     }
     func call(_ method: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
+        if let primary { return try await primary.call(method, args) }
         guard let p = process, p.isRunning, !serviceRestarting, serviceError.isEmpty else { throw failure("设备服务不可用，请点击“重启设备服务”后重试") }
         sequence += 1; let id = String(sequence)
         var line = try JSONSerialization.data(withJSONObject: ["id": id, "method": method, "args": args]); line.append(10)
@@ -463,6 +488,7 @@ struct Device: Identifiable, Equatable {
         }
     }
     func showSuccessToast(_ message: String, symbol: String = "checkmark.circle.fill") {
+        if let primary { primary.showSuccessToast(message, symbol: symbol); return }
         successToastTask?.cancel()
         successToastSymbol = symbol
         let duration = symbol == "exclamationmark.triangle.fill" ? 4.0 : 3.0
@@ -588,6 +614,7 @@ struct Device: Identifiable, Equatable {
         } }
     }
     func refresh() async {
+        if let primary { await primary.refresh(); return }
         let generation = serviceGeneration
         do {
             let next = try await call("state")
@@ -618,6 +645,11 @@ struct Device: Identifiable, Equatable {
                     var device = all.first { $0.id == id } ?? Device(id: id, name: "已配对设备", platform: "")
                     device.name = member["name"] as? String ?? device.name; device.platform = member["platform"] as? String ?? device.platform
                     device.local = id == state["id"] as? String; device.online = device.local || member["online"] as? Bool == true
+                    if member["external"] as? Bool == true {
+                        let info = (state["externalDevices"] as? [[String: Any]] ?? []).first { $0["id"] as? String == id } ?? [:]
+                        device.external = true; device.hostName = info["hostName"] as? String ?? ""
+                        device.hostOnline = info["hostOnline"] as? Bool == true; device.online = info["online"] as? Bool == true
+                    }
                     return device
                 }
             } else {
@@ -649,16 +681,20 @@ struct Device: Identifiable, Equatable {
     }
     func shutdown(_ d: Device) { let alert = NSAlert(); alert.messageText = LF("请求 {0} 在 30 秒后关机？", d.name); alert.informativeText = L("请先保存目标设备中的工作。"); alert.addButton(withTitle: L("关机")); alert.addButton(withTitle: L("取消")); if alert.runModal() == .alertFirstButtonReturn { perform("shutdown", ["id": d.id], success: "已发送关机请求，可在设备菜单中取消") } }
     func openRemote(_ d: Device) {
-        if let w = remoteWindow, remoteID == d.id { w.deminiaturize(nil); w.makeKeyAndOrderFront(nil); return }
-        remoteOpenVersion += 1; let version = remoteOpenVersion
-        let teardown = tearDownRemote()
+        if let w = remoteModels[d.id]?.remoteWindow { w.deminiaturize(nil); w.makeKeyAndOrderFront(nil); return }
+        // One window per device. A window for this device that is still closing
+        // releases its stream and control first; other devices are left open.
+        let closingSession = remoteClosing[d.id]
         Task { @MainActor in
-            await teardown?.value
-            guard version == remoteOpenVersion, !closing else { return }
-            createRemoteWindow(d)
+            await closingSession?.value
+            guard remoteModels[d.id] == nil, !closing else { return }
+            let window = Model(preferences: preferences)
+            window.primary = self; window.appDelegate = appDelegate; window.state = state; window.serviceError = serviceError
+            remoteModels[d.id] = window
+            window.createRemoteWindow(d, offset: remoteModels.count - 1)
         }
     }
-    private func createRemoteWindow(_ d: Device) {
+    private func createRemoteWindow(_ d: Device, offset: Int) {
         clearRemoteNotice()
         remoteID = d.id; remotePrepared = false; controlling = false; screen = nil; remotePhone = d.platform == "android"; autoControl = true; freshControl = true; fallbackAccepted = false; controlConflict = false; remoteOpenedAt = Date().timeIntervalSince1970*1000
         remoteGeometryRestored=false;remoteCodec="--";remoteFPS=0;remoteBitrate=0;remoteSidebarCollapsed=(UserDefaults.standard.object(forKey:"LanLink.Remote.Sidebar."+d.id) as? Bool) ?? true
@@ -670,19 +706,35 @@ struct Device: Identifiable, Equatable {
         let peer = (state["peers"] as? [[String: Any]] ?? []).first { $0["id"] as? String == d.id }
         let caps = peer?["capabilities"] as? [String: Any] ?? [:]
         fitRemote(width: caps["width"] as? Double ?? 1280, height: caps["height"] as? Double ?? 720)
-        w.center();let frameName="LanLink.Remote."+d.id;_ = w.setFrameUsingName(frameName);w.setFrameAutosaveName(frameName);remoteGeometryRestored=true
-        remoteTask = Task { var retry = Date.distantPast; var streaming = false; var legacy = false; var jpegOnly = false; var h264Only = false; var pictureFitted = false; while !Task.isCancelled && remoteID == d.id {
+        w.center();if offset > 0 { w.setFrameOrigin(NSPoint(x: w.frame.minX + 28 * Double(offset), y: w.frame.minY - 28 * Double(offset))) };let frameName="LanLink.Remote."+d.id;_ = w.setFrameUsingName(frameName);w.setFrameAutosaveName(frameName);remoteGeometryRestored=true
+        remoteTask = Task { var retry = Date.distantPast; var streaming = false; var legacy = false; var jpegOnly = false; var h264Only = false; var pictureFitted = false
+            // Decoded pixels arrive through a shared mapping when the video runtime
+            // supports it; otherwise each picture is a JPEG inside the reply.
+            let surface = RemoteVideoSurface(); var useSurface = surface != nil
+            while !Task.isCancelled && remoteID == d.id {
             if let ended = state["controlEnded"] as? [String: Any], ended["id"] as? String == d.id, (ended["at"] as? Double ?? 0) >= remoteOpenedAt { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); break }
             if controlling && Date().timeIntervalSince(acquiredAt)>2 && state["active"] as? String != d.id { controlling=false }
-            if autoControl && !controlling && Date() >= retry { retry = Date().addingTimeInterval(0.5); await beginRemoteControl() }
+            // The target accepts one input source and this Mac drives one target
+            // at a time. With several remote windows open, only the key window
+            // takes control; the others keep their picture and resume when selected.
+            if autoControl && !controlling && (primary?.remoteModels.count ?? 1) > 1 && remoteWindow?.isKeyWindow != true && !showingInputModeDialog { if remotePrepared && !preparingControl { autoControl = false; resumeRemote = true } }
+            else if autoControl && !controlling && Date() >= retry { retry = Date().addingTimeInterval(0.5); await beginRemoteControl() }
             if Task.isCancelled || remoteID != d.id { break }
             if controlConflict || !remotePrepared || (autoControl && !controlling) { try? await Task.sleep(nanoseconds: 500_000_000); continue }
             do {
-                if !legacy && !streaming { let opened = try await call("stream-open", ["id": d.id, "jpegOnly": jpegOnly, "audio": true]); h264Only = opened["h264Only"] as? Bool ?? false; streaming = true }
+                if !legacy && !streaming { var options: [String: Any] = ["id": d.id, "jpegOnly": jpegOnly, "audio": true]; if useSurface, let surface { options["surface"] = surface.path }; let opened = try await call("stream-open", options); h264Only = opened["h264Only"] as? Bool ?? false; streaming = true }
                 if Task.isCancelled || remoteID != d.id { _ = try? await call("stream-close", ["id": d.id]); break }
                 let frame = try await call(streaming ? "stream-next" : "screen", ["id": d.id])
                 guard !Task.isCancelled, remoteID == d.id else { break }
-                if let text = frame["data"] as? String, let data = Data(base64Encoded: text) { if frame["unchanged"] as? Bool != true { screen = NSImage(data: data) }; if let pixels=screen?.representations.first { screen?.size=NSSize(width:pixels.pixelsWide,height:pixels.pixelsHigh) }; if remotePhone, let picture=screen, !pictureFitted || abs(remoteRatio-picture.size.width/picture.size.height)>0.0001 { let changed=abs(remoteRatio-picture.size.width/picture.size.height)>0.0001;pictureFitted=true;if !remoteGeometryRestored || changed{fitRemote(width: picture.size.width,height: picture.size.height)} }; remoteCodec=streaming ? (frame["codec"] as? String == "h264" ? "H.264":"JPEG"):"截图";remoteBitrate=frame["bitrate"] as? Double ?? 0;showRemoteNotice(streaming ? "\(frame["codec"] as? String == "h264" ? "H.264 串流" : "兼容串流") · \(frame["fps"] as? Int ?? 0) fps" : "截图兼容模式") }
+                var received = false
+                if frame["surface"] as? Bool == true, let surface {
+                    received = true
+                    if frame["unchanged"] as? Bool != true {
+                        guard let picture = surface.image(width: (frame["width"] as? NSNumber)?.intValue ?? 0, height: (frame["height"] as? NSNumber)?.intValue ?? 0) else { throw failure("VIDEO_SURFACE_FAILED: 无法读取共享画面") }
+                        screen = picture
+                    }
+                } else if let text = frame["data"] as? String, let data = Data(base64Encoded: text) { received = true; if frame["unchanged"] as? Bool != true { screen = NSImage(data: data) } }
+                if received { if let pixels=screen?.representations.first { screen?.size=NSSize(width:pixels.pixelsWide,height:pixels.pixelsHigh) }; if remotePhone, let picture=screen, !pictureFitted || abs(remoteRatio-picture.size.width/picture.size.height)>0.0001 { let changed=abs(remoteRatio-picture.size.width/picture.size.height)>0.0001;pictureFitted=true;if !remoteGeometryRestored || changed{fitRemote(width: picture.size.width,height: picture.size.height)} }; remoteCodec=streaming ? (frame["codec"] as? String == "h264" ? "H.264":"JPEG"):"截图";remoteBitrate=frame["bitrate"] as? Double ?? 0;showRemoteNotice(streaming ? "\(frame["codec"] as? String == "h264" ? "H.264 串流" : "兼容串流") · \(frame["fps"] as? Int ?? 0) fps" : "截图兼容模式") }
                 if frame["audioStatus"] as? String == "permission-required" {
                     showRemoteNotice("请在被控设备授权共享系统声音")
                 }
@@ -691,6 +743,12 @@ struct Device: Identifiable, Equatable {
                 if Task.isCancelled || remoteID != d.id { break }
                 let message = error.localizedDescription
                 if message.hasPrefix("CONTROL_ENDED:") { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); break }
+                if useSurface && message.hasPrefix("VIDEO_SURFACE_FAILED:") {
+                    // Only the picture path changes; control stays as it is.
+                    useSurface = false
+                    if streaming { _ = try? await call("stream-close", ["id": d.id]); streaming = false }
+                    continue
+                }
                 showRemoteNotice(message)
                 controlling=false; if autoControl { remotePrepared=false }; if terminalControlError(message) { controlConflict = true; autoControl = false }
                 if message.hasPrefix("VIDEO_H264_REQUIRED:") || message.contains("Root 投屏需要 H.264") { h264Only=true; jpegOnly=false; legacy=false }
@@ -727,7 +785,7 @@ struct Device: Identifiable, Equatable {
         w.setContentSize(NSSize(width: max((remotePhone ? 270 : 320)+remoteSidebarExtent, width * scale + side), height: max(320, height * scale + chrome)))
     }
     func beginRemoteControl() async {
-        guard let id = remoteID, autoControl, !controlling, !handlingFallback, !preparingControl, !recoveringInput else { return }
+        guard let id = remoteID, autoControl, !controlling, !(primary ?? self).handlingFallback, !preparingControl, !recoveringInput else { return }
         if remotePhone, inputMode(id) == "accessibility-limited", !fallbackAccepted { fallbackAccepted = confirmFallback(); if !fallbackAccepted { autoControl = false; clearRemoteNotice(); showSuccessToast("备用控制未启用，可从 ADB 开启增强控制", symbol: "info.circle"); return } }
         preparingControl=true; let version = controlVersion; let fresh = freshControl; let priorRelease = controlReleaseTask
         let attempt = Task { @MainActor in
@@ -742,7 +800,7 @@ struct Device: Identifiable, Equatable {
     }
     func terminalControlError(_ error: String) -> Bool { error.hasPrefix("CONSENT_DENIED:") || error.hasPrefix("CONTROL_ENDED:") || (error.hasPrefix("CONTROL_CONFLICT:") && !error.contains("正在切换控制") && !error.contains("正在连接该设备的画面")) }
     func release() { queueControlRelease(remoteID) }
-    func releaseAll() { queueControlRelease(nil) }
+    func releaseAll() { for window in remoteModels.values { window.release() }; queueControlRelease(nil) }
     private func queueControlRelease(_ id: String?) {
         resumeRemote=false; autoControl = false; fallbackAccepted = false; controlVersion += 1; controlling = false
         controlConflict = false; clearRemoteNotice()
@@ -822,7 +880,7 @@ struct Device: Identifiable, Equatable {
                 let accepted = confirmFallback()
                 do {
                     _ = try await call("fallback-dismiss")
-                    if let id = fallback["id"] as? String, remoteID == id { controlling = false; fallbackAccepted = accepted; autoControl = accepted; freshControl = true; if accepted { remoteWindow?.makeKeyAndOrderFront(nil) } }
+                    if let id = fallback["id"] as? String, let window = remoteModels[id] { window.controlling = false; window.fallbackAccepted = accepted; window.autoControl = accepted; window.freshControl = true; if accepted { window.remoteWindow?.makeKeyAndOrderFront(nil) } }
                     else if accepted { _ = try await call("control", ["id": fallback["id"] ?? "", "edge": fallback["edge"] ?? "", "capture": fallback["capture"] ?? false, "newSession": true, "fallbackAccepted": true]) }
                 } catch { notice = error.localizedDescription }
                 handlingFallback = false
@@ -879,7 +937,11 @@ struct Device: Identifiable, Equatable {
             do { _ = try await self.call("adb-authorization-dismiss", ["requestId": id]) } catch { self.notice = error.localizedDescription }
         } }
     }
-    func closeRemote() { remoteOpenVersion += 1; _ = tearDownRemote() }
+    func closeRemote() {
+        guard let primary else { for window in Array(remoteModels.values) { window.closeRemote() }; return }
+        let id = remoteID; remoteOpenVersion += 1; let teardown = tearDownRemote()
+        if let id { primary.remoteClosed(self, id: id, teardown: teardown) }
+    }
     @discardableResult private func tearDownRemote() -> Task<Void, Never>? {
         clearRemoteNotice()
         guard let id = remoteID else { return remoteTeardown }
@@ -907,7 +969,7 @@ struct Device: Identifiable, Equatable {
         inputTail = Task { await prior?.value; guard controlling, remoteID == id, version == controlVersion else { return }; do { _ = try await call("input", ["id": id, "input": event]) } catch { guard remoteID == id, version == controlVersion else { return }; let message = error.localizedDescription; if message.hasPrefix("CONTROL_ENDED:") { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); return }; showRemoteNotice(message); recoveringInput=true; controlling=false; remotePrepared=false; if terminalControlError(message) { autoControl=false; controlConflict=true }; _ = try? await call("release", ["id": id]); recoveringInput=false } }
     }
     func quit() {
-        guard !closing else { return }; closing = true; poll?.cancel(); remoteTask?.cancel(); successToastTask?.cancel(); try? input.fileHandleForWriting.close()
+        guard !closing else { return }; closing = true; poll?.cancel(); for window in remoteModels.values { window.remoteTask?.cancel() }; successToastTask?.cancel(); try? input.fileHandleForWriting.close()
         Task { for _ in 0..<150 { if process?.isRunning != true { NSApp.reply(toApplicationShouldTerminate: true); return }; try? await Task.sleep(nanoseconds: 100_000_000) }; process?.terminate(); NSApp.reply(toApplicationShouldTerminate: true) }
     }
 }
@@ -1004,10 +1066,10 @@ struct Glass: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) { }
 }
 extension Device {
-    var layoutDeviceType: String { platform == "win32" ? "Windows" : platform == "darwin" ? "Mac" : platform == "android" ? "Android" : L("未知") }
+    var layoutDeviceType: String { platform == "win32" ? "Windows" : platform == "darwin" ? "Mac" : platform == "android" ? "Android" : platform == "bluetooth" ? L("蓝牙设备") : L("未知") }
     var layoutOnlineStatus: String {
         if !online { return "离线" }
-        if local { return "在线" }
+        if local || external { return "在线" }
         switch access["status"] as? String { case "在线": return "在线"; case "未授权", "有限授权": return "未授权"; default: return "未就绪" }
     }
 }
@@ -1015,7 +1077,7 @@ struct DeviceTile: View {
     @ObservedObject var model: Model; let device: Device; var compact = false; var canvasSize: CGSize?
     @State private var actionsVisible = false
     var isLayoutMaster: Bool { device.id == model.masterID }
-    var detail: String { device.id == model.masterID ? (device.local ? "本机 · 主设备" : (device.online ? "主设备" : "主设备 · 离线")) : device.local ? "本机" : model.state["active"] as? String == device.id ? (device.transport=="USB + 局域网" ? "融合控制中":"正在控制") : device.online ? (device.access["status"] as? String ?? "未就绪") : "离线" }
+    var detail: String { device.external ? model.externalStatus(device) : device.id == model.masterID ? (device.local ? "本机 · 主设备" : (device.online ? "主设备" : "主设备 · 离线")) : device.local ? "本机" : model.state["active"] as? String == device.id ? (device.transport=="USB + 局域网" ? "融合控制中":"正在控制") : device.online ? (device.access["status"] as? String ?? "未就绪") : "离线" }
     var mouseHere: Bool { (model.state["active"] as? String ?? "").isEmpty ? device.local : model.state["active"] as? String == device.id }
     var borderColor: Color { isLayoutMaster ? Palette.master.opacity(0.65) : model.selected == device.id ? Palette.accent.opacity(0.45) : Palette.line }
     var cardSurface: some View {
@@ -1055,7 +1117,7 @@ struct DeviceTile: View {
             .onDrop(of:[UTType.fileURL],delegate:DeviceFileDrop(model:model,device:device))
     }
     var icon: some View { Image(systemName: device.symbol).font(.system(size: canvasSize != nil ? 20 : compact ? 24 : 30, weight: .light)).foregroundStyle(Palette.accent).frame(width: 36, height: canvasSize != nil ? 22 : 32) }
-    var statusColor:Color {switch detail {case "在线":return Palette.success;case "未就绪":return Palette.warning;case "未授权":return Palette.danger;case "有限授权":return Palette.master;case "正在控制","融合控制中":return Palette.accent;default:return Palette.muted}}
+    var statusColor:Color {if device.external { return model.state["active"] as? String == device.id ? Palette.accent : device.online ? Palette.success : Palette.muted };switch detail {case "在线":return Palette.success;case "未就绪":return Palette.warning;case "未授权":return Palette.danger;case "有限授权":return Palette.master;case "正在控制","融合控制中":return Palette.accent;default:return Palette.muted}}
     var labels: some View {
         VStack(alignment: compact ? .leading : .center, spacing: canvasSize == nil ? 6 : 4) {
             Text(device.name).font(.system(size: canvasSize == nil ? 14 : 13, weight: .medium))
@@ -1089,7 +1151,12 @@ struct DeviceActions: View {
                 model.selected = nil; Task { await model.chooseLayoutMaster(device) }
             }.disabled(device.id == model.masterID || model.layoutMasterSaving)
         }
-        if device.local {
+        if device.external {
+            Text(model.externalStatus(device)).font(.caption).foregroundStyle(.secondary)
+            Button(L("切换键鼠到此设备")) { model.switchControl(device); model.selected = nil }.disabled(!device.online)
+            Divider()
+            Button(L("移除蓝牙设备…")) { model.removeExternal(device) }
+        } else if device.local {
             Button(L("返回本机键鼠")) { model.releaseAll(); model.selected = nil }
             Button(L("取消关机")) { model.perform("cancel-shutdown"); model.selected = nil }.disabled(model.state["shutdownAt"] == nil || model.state["shutdownAt"] is NSNull)
         } else {
@@ -1159,14 +1226,22 @@ struct DeviceQuickActions: View {
             }.padding(.horizontal, 2)
             Divider()
             VStack(spacing: 8) {
-                action("控制鼠标：", subtitle: device.local ? "设备鼠标" : "远程鼠标控制", icon: "cursorarrow") {
+                action("控制鼠标：", subtitle: device.local ? "设备鼠标" : device.external ? "蓝牙键鼠控制" : "远程鼠标控制", icon: "cursorarrow") {
                     model.selected = nil
-                    if device.local { model.releaseAll() } else { model.feature(device, ["input"]) { model.switchControl(device) } }
+                    if device.local { model.releaseAll() } else if device.external { model.switchControl(device) } else { model.feature(device, ["input"]) { model.switchControl(device) } }
                 }.disabled(!device.local && !device.online).accessibilityIdentifier("layoutMouseAction")
-                action("发送文件…", icon: "paperplane") {
-                    model.selected = nil; model.feature(device, ["clipboard"]) { model.sendFiles(device) }
-                }.disabled(device.local || !device.online).help(device.local ? L("请选择远程设备发送文件") : L("发送文件…")).accessibilityIdentifier("layoutFileAction")
-                if device.id != model.masterID {
+                if device.external {
+                    Text(model.externalStatus(device)).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    action("移除蓝牙设备…", icon: "trash") {
+                        model.selected = nil; model.removeExternal(device)
+                    }.accessibilityIdentifier("layoutExternalRemove")
+                }
+                if !device.external {
+                    action("发送文件…", icon: "paperplane") {
+                        model.selected = nil; model.feature(device, ["clipboard"]) { model.sendFiles(device) }
+                    }.disabled(device.local || !device.online).help(device.local ? L("请选择远程设备发送文件") : L("发送文件…")).accessibilityIdentifier("layoutFileAction")
+                }
+                if device.id != model.masterID && !device.external {
                     action("设置此设备为键鼠主设备", icon: "keyboard", primary: true) {
                         model.selected = nil; Task { await model.chooseLayoutMaster(device) }
                     }.disabled(!["darwin", "win32"].contains(device.platform) || model.layoutMasterSaving)
@@ -1214,6 +1289,8 @@ struct LayoutCanvas: View {
         let localCell = local.flatMap { positions[$0.id] }
         ScrollView([.horizontal, .vertical]) {
             ZStack {
+                // Dragging empty canvas moves the viewport; device tiles sit above it.
+                LayoutPanSurface()
                 Canvas { ctx, _ in
                     for x in layout.minX...layout.maxX { for y in layout.minY...layout.maxY {
                         let point = layout.point(SharedLayoutCell(x: x, y: y))
@@ -1357,8 +1434,8 @@ struct Home: View {
         ZStack {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing:12) { Text(L("设备与布局")).font(.system(size: 26, weight: .semibold)); Spacer();if model.clipboardSettings["showShortcuts"] as? Bool ?? false{HStack(spacing:8){ClipboardQuickButton(upload:true){model.clipboardAction("clipboard-upload")};ClipboardQuickButton(upload:false){model.clipboardAction("clipboard-download")}}}; Button(L("＋ 添加设备")) { navigate("pairing") }.buttonStyle(FlatButtonStyle()) }
-                ScrollView(.horizontal) { HStack(spacing: 10) { ForEach(model.devices) { d in DeviceTile(model: model, device: d, compact: true).opacity(model.layoutDragID == d.id ? 0.35 : 1) } }.padding(1) }.frame(height: 82)
-                Text(L("同组布局与主设备标识自动同步。点击设备查看操作，拖动调整位置。")).font(.caption).foregroundStyle(.secondary)
+                ScrollView(.horizontal) { HStack(spacing: 10) { ForEach(model.devices.filter { $0.local || $0.online }) { d in DeviceTile(model: model, device: d, compact: true).opacity(model.layoutDragID == d.id ? 0.35 : 1) }; if model.devices.contains(where: { !$0.local && !$0.online }) { OfflineDevicesTile(model: model) } }.padding(1) }.frame(height: 82)
+                Text(L("同组布局与主设备标识自动同步。点击设备查看操作，拖动设备调整位置，拖动空白处移动画布。")).font(.caption).foregroundStyle(.secondary)
                 LayoutCanvas(model: model).padding(10).frame(maxHeight: .infinity).layoutPriority(1).background(Palette.canvas, in: RoundedRectangle(cornerRadius: 20))
                 Divider(); HStack { Text(L("键鼠控制：") + model.inputTargetTitle).font(.caption); Spacer(); Button(L("返回本机 · Control + Option + F12")) { model.releaseAll() }.buttonStyle(.plain).font(.caption) }
             }.coordinateSpace(name: "deviceLayout").opacity(settings || model.adbDevice != nil || model.sidebarPage != "devices" ? 0 : 1).allowsHitTesting(!settings && model.adbDevice == nil && model.sidebarPage == "devices").accessibilityHidden(settings || model.adbDevice != nil || model.sidebarPage != "devices")
@@ -1408,6 +1485,8 @@ struct Home: View {
     }.frame(width: layout.size.width, height: layout.size.height)
         .sheet(isPresented:$model.specificPermissionGuide) { TargetPermissionGuide(model:model,request:model.specificPermissionRequest).id(model.specificPermissionRequest["requestId"] as? String ?? "") }
         .sheet(isPresented:$model.hidGuidePresented) { HidTargetGuide(model:model, request:model.hidGuideRequest) }
+        .sheet(isPresented:$model.offlineDevicesPresented) { OfflineDevicesView(model:model) }
+        .sheet(isPresented:$model.externalAddPresented, onDismiss: { model.cancelExternalAdd() }) { ExternalAddGuide(model:model, request:model.externalAddRequest) }
         .sheet(isPresented:$model.permissionTargetReminder) { SwitchDeviceGuideView(name:model.permissionTargetName) }
         .sheet(item: $model.managingDevice) { device in MemberPermissionsView(model: model, device: device) }
         .sheet(isPresented: $model.firstDevicePermissionGuide, onDismiss: {
@@ -2395,6 +2474,12 @@ struct SettingsView: View {
                     }.disabled(model.layoutMasterSaving || !model.serviceReady)
                     Toggle(L("键鼠切换时显示边缘光效"),isOn:Binding(get:{model.state["edgeGlowEnabled"] as? Bool ?? true},set:{model.perform("settings",["edgeGlow":$0])}))
                     Toggle(L("鼠标移走后隐藏光效"),isOn:Binding(get:{model.state["edgeGlowHideAway"] as? Bool ?? false},set:{model.perform("settings",["edgeGlowHideAway":$0])}))
+                    Toggle(isOn:Binding(get:{model.state["gameMode"] as? Bool ?? false},set:{model.perform("settings",["gameMode":$0])})) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(L("游戏模式"))
+                            Text(L("键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Control + Option + F12 返回本机。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     Text(L("主设备与设备布局保持一致，选择后立即同步；以下切换设置需点击保存。")).font(.caption).foregroundStyle(.secondary)
                     Picker(L("键鼠切换设备方式"),selection:Binding(get:{switchMode},set:{switchMode=$0;mark()})){Text(L("边缘停留")).tag("dwell");Text(L("快捷键 + 边缘")).tag("hotkey")}.pickerStyle(.segmented)
                     if switchMode=="dwell"{Text(LF("边缘停留时间 · {0} 毫秒", String(Int(dwell))));Slider(value:Binding(get:{dwell},set:{dwell=$0;mark()}),in:0...3000,step:50);if dwell==0{Text(L("即使停留时间为零，创建连接仍需要少量等待时间。")).font(.caption).foregroundStyle(.secondary)}}else{Picker(L("按住组合键到达边缘"),selection:Binding(get:{edgeHotkey},set:{edgeHotkey=$0;mark()})){Text("Control + Option").tag("ctrl-alt");Text("Control + Shift").tag("ctrl-shift");Text("Option + Shift").tag("alt-shift");Text("Command + Shift").tag("meta-shift")}}
@@ -2461,6 +2546,7 @@ struct PairingView: View {
                         joinCard
                     }
                     manualConnection
+                    otherDeviceCard
                 }.frame(maxWidth: 900, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2507,6 +2593,12 @@ struct PairingView: View {
             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
             .background(background, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
+    }
+    private var otherDeviceCard: some View {
+        card(Palette.card) {
+            cardHeading("其他设备", icon: "dot.radiowaves.left.and.right", hint: "没有安装 LanLink 的平板、手机或电脑，可以把主设备当作蓝牙键盘和鼠标连接。添加后会显示在设备列表和布局中。")
+            Button(L("添加其他设备")) { Task { await model.startExternalAdd() } }.accessibilityIdentifier("addOtherDevice")
+        }
     }
     private var shareCard: some View {
         card(Palette.canvas) {
@@ -2780,7 +2872,7 @@ struct PairingView: View {
     }
     func closeMainWindow() {
         mainWindow.orderOut(nil)
-        if model.remoteWindow == nil { model.releaseAll() }
+        if model.remoteModels.isEmpty { model.releaseAll() }
     }
     @objc func showMain() { guard let mainWindow, !model.closing else { return }; openedMain = true; NSApp.unhide(nil); mainWindow.deminiaturize(nil); mainWindow.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func releaseControl() { model.releaseAll() }
@@ -2802,11 +2894,11 @@ struct PairingView: View {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showMain(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { if redirecting || mainWindow == nil { return .terminateNow }; model.quit(); return .terminateLater }
     func applicationWillTerminate(_ notification: Notification) { DistributedNotificationCenter.default().removeObserver(self); instance?.release() }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === mainWindow { closeMainWindow(); return false }; if sender === model.remoteWindow { model.closeRemote() }; if sender === model.permissionWindow { model.permissionWindow = nil; model.perform("permission-dismiss") }; return true }
-    func windowDidResignKey(_ notification: Notification) { if let w = notification.object as? NSWindow, w === model.remoteWindow, model.controlling, !model.showingInputModeDialog { let resume=model.autoControl; model.release(); model.resumeRemote=resume } }
-    func windowDidBecomeKey(_ notification: Notification) { if let w=notification.object as? NSWindow, w === model.remoteWindow, model.resumeRemote { model.resumeRemote=false; model.autoControl=true } }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === mainWindow { closeMainWindow(); return false }; if let remote = model.remoteModel(for: sender) { remote.closeRemote() }; if sender === model.permissionWindow { model.permissionWindow = nil; model.perform("permission-dismiss") }; return true }
+    func windowDidResignKey(_ notification: Notification) { if let w = notification.object as? NSWindow, let remote = model.remoteModel(for: w), remote.controlling, !remote.showingInputModeDialog { let resume=remote.autoControl; remote.release(); remote.resumeRemote=resume } }
+    func windowDidBecomeKey(_ notification: Notification) { if let w=notification.object as? NSWindow, let remote = model.remoteModel(for: w), remote.resumeRemote { remote.resumeRemote=false; remote.autoControl=true } }
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
-        guard sender === model.remoteWindow, model.remotePhone else { return size }
+        guard let model = model.remoteModel(for: sender), model.remotePhone else { return size }
         guard let surface=model.remoteSurface, surface.bounds.width>0 else { return size }
         let extraW=sender.frame.width-surface.bounds.width, extraH=sender.frame.height-surface.bounds.height
         let width=max(270+model.remoteSidebarExtent,max(size.width,(360-extraH)*model.remoteRatio+extraW))
@@ -2882,7 +2974,7 @@ struct QuickPanelView: View {
     @ObservedObject var model: Model
     let close: () -> Void
     let openMain: () -> Void
-    var online: [Device] { model.devices.filter { !$0.local && $0.online } }
+    var online: [Device] { model.devices.filter { !$0.local && $0.online && !$0.external } }
     var localName: String { model.state["name"] as? String ?? "" }
     var controllingElsewhere: Bool { !((model.state["active"] as? String) ?? "").isEmpty }
     var body: some View {
@@ -2966,5 +3058,201 @@ struct QuickPanelDeviceCard: View {
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.line))
             .contentShape(RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain).help(restricted ? L("尚未就绪或授权 · 点击查看") : L(title)).accessibilityLabel(L(title))
+    }
+}
+// MARK: Bluetooth-only devices, the offline shelf and canvas panning
+extension Model {
+    // Names the group computer whose Bluetooth the device is paired with.
+    func externalStatus(_ device: Device) -> String {
+        if state["active"] as? String == device.id { return L("正在控制") + " · " + device.hostName }
+        if device.online { return L("蓝牙已连接 · ") + device.hostName }
+        return device.hostOnline ? L("蓝牙未连接 · ") + device.hostName : device.hostName + L(" 不在线")
+    }
+    func removeExternal(_ device: Device) {
+        let alert = NSAlert(); alert.messageText = L("移除蓝牙设备")
+        alert.informativeText = L("将「") + device.name + L("」从本组移除？移除后可在该设备的蓝牙设置中忽略这台电脑。")
+        alert.addButton(withTitle: L("移除")); alert.addButton(withTitle: L("取消"))
+        if alert.runModal() == .alertFirstButtonReturn { perform("external-remove", ["id": device.id], success: "蓝牙设备已移除") }
+        selected = nil
+    }
+    // Other computers keep the Bluetooth links they paired; say so before the master moves.
+    func confirmMasterSwitch(_ id: String) -> Bool {
+        let hosts = (state["externalDevices"] as? [[String: Any]] ?? []).filter { $0["host"] as? String != id }.compactMap { $0["hostName"] as? String }
+        let names = hosts.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        guard !names.isEmpty, id != masterID else { return true }
+        let alert = NSAlert(); alert.messageText = L("切换主设备")
+        alert.informativeText = L("已有蓝牙设备连接在「") + names.joined(separator: "、") + L("」的蓝牙上。切换主设备后，它们仍连接在原来的电脑，新的主设备会通过局域网经由那台电脑控制它们；那台电脑不在线时将无法操控这些蓝牙设备。确定切换主设备吗？")
+        alert.addButton(withTitle: L("确认")); alert.addButton(withTitle: L("取消"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+    func startExternalAdd() async {
+        guard !externalAddPresented else { return }
+        do {
+            externalAddRequest = try await call("external-add-start")
+            externalAddFinished = false; externalAddPresented = true
+        } catch { notice = error.localizedDescription }
+    }
+    func cancelExternalAdd() {
+        guard !externalAddFinished, let id = externalAddRequest["requestId"] as? String else { return }
+        externalAddRequest = [:]
+        perform("external-add-cancel", ["requestId": id])
+    }
+}
+struct LayoutPanSurface: NSViewRepresentable {
+    final class PanView: NSView {
+        private var start = NSPoint.zero, origin = NSPoint.zero, panning = false
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            guard let clip = enclosingScrollView?.contentView else { return }
+            start = event.locationInWindow; origin = clip.bounds.origin; panning = true
+            NSCursor.closedHand.push()
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard panning, let scroll = enclosingScrollView else { return }
+            let clip = scroll.contentView, now = event.locationInWindow
+            let vertical = (clip.isFlipped ? 1 : -1) * (now.y - start.y)
+            let wanted = NSRect(x: origin.x - (now.x - start.x), y: origin.y + vertical, width: clip.bounds.width, height: clip.bounds.height)
+            clip.scroll(to: clip.constrainBoundsRect(wanted).origin); scroll.reflectScrolledClipView(clip)
+        }
+        override func mouseUp(with event: NSEvent) { if panning { panning = false; NSCursor.pop() } }
+    }
+    func makeNSView(context: Context) -> PanView { PanView() }
+    func updateNSView(_ view: PanView, context: Context) {}
+}
+struct OfflineDevicesTile: View {
+    @ObservedObject var model: Model
+    var count: Int { model.devices.filter { !$0.local && !$0.online }.count }
+    var body: some View {
+        Button { model.offlineDevicesPresented = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "rectangle.stack").font(.system(size: 22, weight: .light)).foregroundStyle(Palette.muted).frame(width: 36, height: 32)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("不在线设备")).font(.system(size: 14, weight: .medium)).foregroundStyle(Palette.ink)
+                    Text(String(count) + L(" 台 · 点击管理")).font(.system(size: 12)).foregroundStyle(Palette.muted)
+                }
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.muted)
+            }.padding(16).frame(width: 212, height: 78)
+             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 18))
+             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
+        }.buttonStyle(.plain).help(L("查看并管理不在线的设备")).accessibilityIdentifier("offlineDevices")
+    }
+}
+struct OfflineDevicesView: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    var offline: [Device] { model.devices.filter { !$0.local && !$0.online } }
+    func detail(_ device: Device) -> String {
+        device.layoutDeviceType + " · " + (device.external ? model.externalStatus(device) : L("离线")) + (model.layoutPositions[device.id] != nil ? L(" · 已在布局中") : "")
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("不在线设备")).font(.title2)
+            Text(L("不在线的设备收纳在这里，重新上线后会自动回到设备列表。")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if offline.isEmpty { Text(L("当前没有不在线的设备")).foregroundStyle(.secondary).padding(.vertical, 12) }
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(offline) { device in
+                        HStack(spacing: 12) {
+                            Image(systemName: device.symbol).font(.system(size: 18, weight: .light)).foregroundStyle(Palette.accent)
+                                .frame(width: 38, height: 38).background(Palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(device.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                Text(detail(device)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            if model.layoutPositions[device.id] != nil { Button(L("移出布局")) { model.removeLayout(device.id) } }
+                            Button(L(device.external ? "移除…" : "移出设备…")) {
+                                if device.external { model.removeExternal(device) } else { model.removeDevice(device) }
+                            }.foregroundStyle(Palette.danger)
+                        }.padding(12).background(Palette.card, in: RoundedRectangle(cornerRadius: 12))
+                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.line))
+                    }
+                }
+            }.frame(maxHeight: 360)
+            HStack { Spacer(); Button(L("完成")) { dismiss() } }
+        }.padding(22).frame(width: 520).buttonStyle(FlatButtonStyle())
+    }
+}
+// The device being added has no LanLink: the user pairs it with the master's
+// Bluetooth keyboard and mouse from that device's own system settings.
+struct ExternalAddGuide: View {
+    @ObservedObject var model: Model
+    @Environment(\.dismiss) private var dismiss
+    let request: [String: Any]
+    @State private var name = L("蓝牙设备")
+    @State private var detected = false
+    @State private var count = 0
+    @State private var failure = ""
+    @State private var busy = false
+    @State private var checking = false
+    private let timer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    private var requestID: String { request["requestId"] as? String ?? "" }
+    private var statusText: String {
+        if !failure.isEmpty { return failure }
+        if detected { return L("已检测到新的蓝牙连接，可以完成添加。") }
+        if count > 1 { return L("检测到多个尚未绑定的蓝牙连接，请只保留要添加的设备。") }
+        return count == 1 ? L("设备已连接，正在等待键鼠通道就绪…") : L("正在等待设备连接…")
+    }
+    private var statusColor: Color { !failure.isEmpty || count > 1 ? Palette.danger : detected ? Palette.success : Palette.warning }
+    private func step<Content: View>(_ number: Int, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(String(number)).font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.accent)
+                .frame(width: 24, height: 24).background(Palette.accentSoft, in: Circle())
+            VStack(alignment: .leading, spacing: 8, content: content).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private func check() {
+        guard !checking, !busy, !requestID.isEmpty else { return }
+        checking = true
+        Task {
+            defer { checking = false }
+            do {
+                let result = try await model.call("external-add-status", ["requestId": requestID])
+                detected = result["detected"] as? Bool == true; count = result["count"] as? Int ?? 0; failure = ""
+            } catch { detected = false; failure = Model.displayMessage(error.localizedDescription) }
+        }
+    }
+    private func finish() {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await model.call("external-add-finish", ["requestId": requestID, "name": name])
+                model.externalAddFinished = true
+                model.showSuccessToast(L("已添加蓝牙设备 ") + (result["name"] as? String ?? ""))
+                await model.refresh(); model.sidebarPage = "devices"; dismiss()
+            } catch { failure = Model.displayMessage(error.localizedDescription) }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L("添加其他设备")).font(.title2)
+            Text(request["local"] as? Bool == true ? L("本机是主设备，已作为蓝牙键盘和鼠标等待连接。") : L("主设备「") + (request["hostName"] as? String ?? "") + L("」已作为蓝牙键盘和鼠标等待连接。"))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            step(1) { Text(L("在要添加的设备上打开系统设置里的蓝牙。")) }
+            step(2) {
+                Text(L("在可连接的设备中选择下面这个名称并配对："))
+                Label(request["name"] as? String ?? "LanLink", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.accent).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 10).background(Palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityIdentifier("externalBluetoothName")
+            }
+            step(3) { Text(L("如果主设备或该设备弹出配对请求，请在两边都选择允许。")) }
+            step(4) {
+                Text(L("连接成功后给它起个名字，再点击完成添加。"))
+                TextField(L("蓝牙设备名称"), text: $name).textFieldStyle(.roundedBorder).frame(maxWidth: 280)
+            }
+            HStack(spacing: 8) {
+                Circle().fill(statusColor).frame(width: 8, height: 8)
+                Text(statusText).font(.callout).foregroundStyle(statusColor).fixedSize(horizontal: false, vertical: true)
+            }.padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading)
+             .background(statusColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            HStack {
+                Spacer()
+                Button(L("取消")) { dismiss() }
+                Button(L("完成添加")) { finish() }.disabled(!detected || busy)
+            }
+        }.padding(22).frame(width: 520).buttonStyle(FlatButtonStyle())
+         .onReceive(timer) { _ in check() }
     }
 }

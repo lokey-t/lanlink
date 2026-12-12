@@ -42,7 +42,20 @@ public final class ShellChannel implements AutoCloseable {
     return !selected.ready() ? "unavailable" : selected == shizuku ? "shizuku" : selected.rootReady() ? "root" : "adb";
   }
 
+  private ShellTransport clipboardTransport() {
+    if (active.clipboardReady()) return active;
+    ShellTransport other = active == adb ? shizuku : adb;
+    return other.clipboardReady() ? other : null;
+  }
+
+  synchronized boolean clipboardReady() { return clipboardTransport() != null; }
+
   public synchronized JSONObject request(JSONObject message) throws Exception {
+    if (message != null && message.optString("method").startsWith("clipboard-")) {
+      ShellTransport clipboard = clipboardTransport();
+      if (clipboard == null) throw new IOException("系统剪贴板助手需要 Shell 身份");
+      return clipboard.request(message);
+    }
     ShellTransport selected = select();
     try {
       if (message != null && message.optString("method").startsWith("input")

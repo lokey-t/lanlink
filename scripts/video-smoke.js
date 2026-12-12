@@ -35,10 +35,10 @@ if (process.argv.includes('--android')) {
   const keep = setInterval(() => { try { host.keep(peer, info.id); } catch {} }, 2500);
   setTimeout(() => { clearInterval(keep); host.closeAll(); }, 90000);
 } else {
-  const viewer = new VideoViewer(viewerService); const times = [], start = performance.now(); let firstFrame;
+  const viewer = new VideoViewer(viewerService); const times = [], start = performance.now(); let firstFrame, reduced;
   try {
     await viewer.open('fixture');if(process.argv.includes('--rtc')&&!viewer.sessions.get('fixture').rtc)throw Error('WebRTC must be negotiated');if(process.argv.includes('--quic')&&!viewer.sessions.get('fixture').rtc?.manager)throw Error('QUIC must be negotiated');
-    for (let i = 0; i < 120; i++) { if (i === 50) { const id=[...host.sessions.keys()][0]; const update=host.keep(peer,id,{delayMs:180,rttMs:20}); if(update.bitrate!==2600000) throw Error('Adaptive bitrate failed'); } const frame = await viewer.next('fixture'); if (frame.codec !== 'h264' || frame.width !== 320 || !Buffer.from(frame.data, 'base64').subarray(0, 2).equals(Buffer.from([255,216]))) throw Error('Decoded frame invalid'); firstFrame ??= performance.now(); if (i >= 30) times.push(performance.now()); }
+    for (let i = 0; i < 120; i++) { if (i === 50) { const id=[...host.sessions.keys()][0]; const before=host.sessions.get(id).adaptive.rate; const update=host.keep(peer,id,{delayMs:180,rttMs:20}); if(update.bitrate!==Math.round(before*.65/100000)*100000) throw Error('Adaptive bitrate failed'); reduced=before/1e6+' → '+update.bitrate/1e6+' Mbps'; } const frame = await viewer.next('fixture'); if (frame.codec !== 'h264' || frame.width !== 320 || !Buffer.from(frame.data, 'base64').subarray(0, 2).equals(Buffer.from([255,216]))) throw Error('Decoded frame invalid'); firstFrame ??= performance.now(); if (i >= 30) times.push(performance.now()); }
     const fps = 89 * 1000 / (times.at(-1) - times[0]); if (fps < 15) throw Error('Synthetic throughput below 15 fps: ' + fps);
     if(process.argv.includes('--soak')){
       dimensions=[720,1600];[...host.sessions.values()][0].restart();
@@ -67,6 +67,6 @@ if (process.argv.includes('--android')) {
     await viewer.close('fixture'); await viewer.open('fixture');
     const recovered = await viewer.next('fixture');
     if(recovered.codec !== 'h264' || recovered.width !== 320) throw Error('H.264 recovery failed');
-    console.log(JSON.stringify({ result: 'PASS', encoder, adaptiveBitrate: '4.0 → 2.6 Mbps; decoder continued after encoder restart', rotation: '240x640 → 640x240 → 320x240, decoded pixels match metadata, same connection', decodedFrames: times.length, firstFrameMs: Math.round(firstFrame - start), decodedFps: Math.round(fps * 10) / 10, note: 'Loopback synthetic throughput, not input-to-display latency' }));
+    console.log(JSON.stringify({ result: 'PASS', encoder, adaptiveBitrate: reduced + '; decoder continued after encoder restart', rotation: '240x640 → 640x240 → 320x240, decoded pixels match metadata, same connection', decodedFrames: times.length, firstFrameMs: Math.round(firstFrame - start), decodedFps: Math.round(fps * 10) / 10, note: 'Loopback synthetic throughput, not input-to-display latency' }));
   } finally { await viewer.closeAll(); host.closeAll();if(quicClient){quicClient.quic.close();hostService.quic.close();await rm(quicDir,{recursive:true,force:true});} }
 }

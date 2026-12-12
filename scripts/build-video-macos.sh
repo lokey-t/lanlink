@@ -13,7 +13,7 @@ SIGNATURE=$(shasum -a 256 "$ROOT/scripts/build-video-macos.sh" | cut -d ' ' -f 1
 if [ ! -x "$DEST/bin/ffmpeg" ] || [ "$(cat "$DEST/.build-signature" 2>/dev/null || true)" != "$SIGNATURE" ]; then
   tar -xf "$BUILD/source.tar.xz" -C "$BUILD"
   cd "$BUILD"
-  ./ffmpeg-8.0.3/configure --prefix="$DEST" --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-ffprobe --disable-network --disable-gpl --disable-nonfree --enable-videotoolbox --enable-decoder=h264,mjpeg,wrapped_avframe,rawvideo --enable-encoder=mjpeg,h264_videotoolbox --enable-parser=h264,mjpeg --enable-demuxer=h264,image2pipe --enable-indev=lavfi --enable-muxer=h264,image2pipe,null --enable-filter=scale,format,color,null,testsrc2 --enable-protocol=file,pipe --enable-bsf=h264_metadata > configure.log 2>&1
+  ./ffmpeg-8.0.3/configure --prefix="$DEST" --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-ffprobe --disable-network --disable-gpl --disable-nonfree --enable-videotoolbox --enable-decoder=h264,mjpeg,wrapped_avframe,rawvideo --enable-encoder=mjpeg,rawvideo,h264_videotoolbox --enable-parser=h264,mjpeg --enable-demuxer=h264,image2pipe --enable-indev=lavfi --enable-muxer=h264,image2pipe,rawvideo,null --enable-filter=scale,format,color,null,testsrc2 --enable-protocol=file,pipe --enable-bsf=h264_metadata > configure.log 2>&1
   make -j6 > build.log 2>&1
   make install > install.log 2>&1
   printf '%s\n' "$SIGNATURE" > "$DEST/.build-signature"

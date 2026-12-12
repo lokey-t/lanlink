@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { packFrame, serverHandshake, connectVideo } from './video-wire.js';
 import { ffmpegPath, chooseEncoder, encoderArgs, AnnexBParser, createDecoder, stopVideoProcess } from './video-codec.js';
-import { AdaptiveFrameRate, AdaptiveVideo, VideoFeedback } from './adaptive-video.js';
+import { AdaptiveFrameRate, AdaptiveVideo, VideoFeedback, VIDEO_RATE, rateCeiling, startRate } from './adaptive-video.js';
 import {RtcVideo} from './rtc-video.js';
 import {FrameRate} from './frame-rate.js';
 import {openVideoSurface} from './video-surface.js';
@@ -112,15 +112,16 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
     const exe = ffmpegPath(), encoder = h264 && !native.disabled ? await chooseEncoder(exe, abort.signal) : null;
     if (stopped) return;
     const windows = globalThis.process.platform === 'win32';
-    const dxgiCaps = windows && encoder === 'h264_nvenc' && native.call
+    const dxgiCaps = windows && encoder && encoder !== 'libopenh264' && native.call
       ? await native.call('capabilities', {}, 1500).catch(() => null) : null;
     if (stopped) return;
     const caps = dxgiCaps || native.capabilities;
     const originalWidth = Math.round(caps.width || 1280), originalHeight = Math.round(caps.height || 720);
-    const rate = Math.max(500000, Math.min(8000000, options.bitrate || 4000000));
+    const rate = Math.max(VIDEO_RATE.min, Math.min(VIDEO_RATE.max, options.bitrate || VIDEO_RATE.start));
     const baseFps = rate < 1000000 ? 20 : options.targetFps === 24 ? 24 : 30;
     const fps = options.targetFps === 60 && rate >= 3000000 ? 60 : baseFps;
-    const maxSide = rate < 1000000 ? 960 : rate < 2000000 ? 1280 : 1920;
+    // 2560 needs both a viewer that asked for it and enough rate to stay sharp.
+    const maxSide = rate < 1000000 ? 960 : rate < 2000000 ? 1280 : rate >= 16000000 && options.maxSide >= 2560 ? 2560 : 1920;
     const scale = Math.min(1, maxSide / Math.max(originalWidth, originalHeight));
     const width = Math.max(2, Math.floor(originalWidth * scale / 2) * 2), height = Math.max(2, Math.floor(originalHeight * scale / 2) * 2);
     if (h264 && !native.disabled && globalThis.process.platform === 'darwin' && existsSync(macBridge)) {
@@ -129,7 +130,10 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
       if (stopped) return;
     }
     if (encoder && ['win32', 'darwin'].includes(globalThis.process.platform)) {
-      const settings = targetFps => ['-c:v', encoder, ...encoderArgs(encoder), '-bf', '0', '-g', String(targetFps), '-b:v', String(rate), '-maxrate', String(rate), '-bufsize', String(Math.max(100000, Math.round(rate / 6))), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'];
+      // The rate buffer holds about four frames, so one large picture cannot
+      // queue behind the link for longer than that. Above the legacy range the
+      // key frame interval doubles: periodic key frames are the largest bursts.
+      const settings = targetFps => ['-c:v', encoder, ...encoderArgs(encoder, rate), '-bf', '0', '-g', String(rate > VIDEO_RATE.legacy ? targetFps * 2 : targetFps), '-b:v', String(rate), '-maxrate', String(rate), '-bufsize', String(Math.max(100000, Math.round(rate * 4 / Math.max(24, targetFps)))), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'];
       const output = (data, key) => emit({ codec: 'h264', width, height, key, data, encoder });
       if (windows) {
         // FFmpeg's DXGI output index cannot be matched to our primary monitor
@@ -137,9 +141,10 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
         if (dxgiCaps?.singleDisplay === true && originalWidth >= originalHeight) {
           const targetFps = fps;
           const sizeMatches = width === originalWidth && height === originalHeight;
-          // NVENC can consume the Desktop Duplication texture directly. When
-          // scaling is required, use the broadly supported download path.
-          const scaleGraph = sizeMatches ? '' : `,hwdownload,format=bgra,scale=${width}:${height}:flags=fast_bilinear,format=yuv420p`;
+          // NVENC can consume the Desktop Duplication texture directly. Other
+          // encoders, and any scaling, use the broadly supported download path.
+          const direct = sizeMatches && encoder === 'h264_nvenc';
+          const scaleGraph = direct ? '' : `,hwdownload,format=bgra${sizeMatches ? '' : `,scale=${width}:${height}:flags=bilinear`},format=${encoder === 'h264_nvenc' ? 'yuv420p' : 'nv12'}`;
           const graph = `ddagrab=framerate=${targetFps}:video_size=${originalWidth}x${originalHeight}${scaleGraph}[screen]`;
           try {
             await runWindowsCapture(exe, ['-hide_banner', '-loglevel', 'error', '-filter_complex', graph, '-map', '[screen]', '-an', ...settings(targetFps)], abort.signal, output, 2500);
@@ -161,7 +166,7 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
       // ScreenCaptureKit retains the existing macOS screen permission identity.
       while (!stopped) { const start = Date.now(); const frame = await native.call('screen'); if (!stopped && process.stdin.writableLength < 256 * 1024) process.stdin.write(Buffer.from(frame.data, 'base64')); await pause(Math.max(1, 1000 / fps - (Date.now() - start))); }
     } else {
-      const jpeg = rate <= 500000 ? {maxWidth:640,quality:.35} : rate < 1000000 ? {maxWidth:960,quality:.45} : rate < 2000000 ? {maxWidth:1280,quality:.55} : {maxWidth:1440,quality:.65};
+      const jpeg = rate <= 500000 ? {maxWidth:640,quality:.35} : rate < 1000000 ? {maxWidth:960,quality:.45} : rate < 2000000 ? {maxWidth:1280,quality:.55} : rate <= VIDEO_RATE.legacy ? {maxWidth:1440,quality:.65} : {maxWidth:1920,quality:.8};
       while (!stopped) { const start = Date.now(); const frame = await native.call('screen',jpeg), data = Buffer.from(frame.data, 'base64'); if (!stopped) emit({ codec: 'jpeg', width: frame.width, height: frame.height, data, key: true }); await pause(Math.max(1, Math.max(50, data.length * 8000 / rate) - (Date.now() - start))); }
     }
   })(); task.catch(e => { if (!stopped) failure(e); });
@@ -173,14 +178,19 @@ export class VideoHost {
   async open(peer, options = {}) {
     const s = this.service; s.authorize(peer, 'screen'); this.closePeer(peer.remote.id);
     if (this.sessions.size >= 2) throw Error('屏幕串流会话已满');
-    const id = randomUUID(), secret = randomBytes(32), session = { id, peer, expires: Date.now() + 10000, sockets: new Set(), adaptive: new AdaptiveVideo(), cadence: new AdaptiveFrameRate(options.maxFps), generation: 0 };
+    // werift carries frames over a pure JavaScript SCTP stack; keep it in the
+    // range it was validated for. QUIC Datagram and TCP use the viewer's ceiling.
+    const quicVideo = Number.isInteger(options.quic) && options.quic > 0 && peer.quicConn;
+    const ceiling = !quicVideo && typeof options.rtc === 'string' ? VIDEO_RATE.legacy : rateCeiling(options.maxBitrate);
+    const wide = ceiling > VIDEO_RATE.legacy;
+    const id = randomUUID(), secret = randomBytes(32), session = { id, peer, expires: Date.now() + 10000, sockets: new Set(), adaptive: new AdaptiveVideo(startRate(ceiling), undefined, ceiling), cadence: new AdaptiveFrameRate(options.maxFps, undefined, wide ? 60 : 30), generation: 0 };
     this.sessions.set(id, session);
     const fail = () => this.close(id);
     const startSource=(send,queued)=>{
       let waitingKey=true,blockedAt=0,h264=options.h264===true;
       const emit=frame=>{if(!this.sessions.has(id))return;try{
         if(frame.codec!=='ping')session.sourceReady=true;
-        s.authorize(peer,'screen');const backlog=queued(),budget=Math.max(32768,Math.min(128*1024,session.adaptive.rate/8*.2));
+        s.authorize(peer,'screen');const backlog=queued(),budget=Math.max(32768,Math.min(wide?512*1024:128*1024,session.adaptive.rate/8*.2));
         if(backlog>budget){waitingKey=true;blockedAt||=Date.now();if(session.adaptive.congested(backlog))queueMicrotask(()=>{if(this.sessions.has(id))session.restart?.();});if(Date.now()-blockedAt>5000)fail();return;}
         blockedAt=0;if(waitingKey&&frame.codec==='h264'&&!frame.key)return;
         session.lastSent=Date.now();if(send(frame)===false){waitingKey=true;if(session.adaptive.congested(Math.max(backlog,128*1024)))queueMicrotask(()=>{if(this.sessions.has(id))session.restart?.();});}else if(frame.codec!=='ping')waitingKey=false;
@@ -198,7 +208,7 @@ export class VideoHost {
             if(h264){h264=false;s.log?.('视频编码不可用，已切换兼容画面：'+(error?.message||'编码器已退出'));session.restart(true);}
             else fail();
           });
-        },{bitrate:session.sourceRate, targetFps: session.sourceFps, log: s.log?.bind(s)});
+        },{bitrate:session.sourceRate, targetFps: session.sourceFps, maxSide: wide && options.maxSide === 2560 ? 2560 : 1920, log: s.log?.bind(s)});
       };session.restart();
     };
     session.timer = setInterval(() => { try { if (Date.now() > session.expires) throw Error(); s.authorize(peer, 'screen'); if (Date.now() - (session.lastSent || 0) > 1000) session.ping?.(); } catch { fail(); } }, 500);
@@ -216,7 +226,7 @@ export class VideoHost {
     session.server.on('error', fail);
     try { await new Promise((resolve, reject) => { session.server.once('error', reject); session.server.listen(0, s.options.host || '0.0.0.0', resolve); }); s.authorize(peer, 'screen'); if (!this.sessions.has(id)) throw Error('串流请求已结束');
       const info={protocol:1,id,port:session.server.address().port,key:secret.toString('hex')};
-      if(Number.isInteger(options.quic)&&options.quic>0&&peer.quicConn){session.rtc=s.quic.video(peer,options.quic);session.active=session.rtc;info.quic=options.quic;session.server.close();session.rtc.onSendDrop=()=>{if(Date.now()-(session.keyAt||0)>1000){session.keyAt=Date.now();session.restart?.();}};startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}
+      if(quicVideo){session.rtc=s.quic.video(peer,options.quic);session.active=session.rtc;info.quic=options.quic;session.server.close();session.rtc.onSendDrop=()=>{if(Date.now()-(session.keyAt||0)>1000){session.keyAt=Date.now();session.restart?.();}};startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}
       else if(typeof options.rtc==='string' && options.rtc.length<200000){session.rtc=new RtcVideo();info.rtc=await session.rtc.answer(options.rtc);session.rtc.ready().then(()=>{s.authorize(peer,'screen');if(!this.sessions.has(id))return;session.active=session.rtc;session.server.close();startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}).catch(fail);}
       if (options.audio === 1 && !s.native.disabled && audioAvailable()) {
         try {
@@ -254,7 +264,11 @@ export class VideoViewer {
     let peer, info, session,rtc;
     try {
     await this.close(id, false); check(); peer = this.service.getPeer(id); const exe = ffmpegPath();
-    const media = { h264: !!exe && !jpegOnly, maxFps: availableParallelism() >= 4 ? 60 : 30, ...(audio && audioAvailable() ? { audio: 1 } : {}) };
+    // The ceiling follows what this machine can decode and present in real time.
+    // Pictures above 1920 are only requested for a raw pixel surface: converting
+    // them to JPEG for a compatibility window costs more than the detail gains.
+    const cores = availableParallelism();
+    const media = { h264: !!exe && !jpegOnly, maxFps: cores >= 4 ? 60 : 30, maxBitrate: cores >= 8 ? VIDEO_RATE.max : cores >= 4 ? 20000000 : VIDEO_RATE.legacy, maxSide: cores >= 8 && typeof surfaceName === 'string' ? 2560 : 1920, ...(audio && audioAvailable() ? { audio: 1 } : {}) };
     if(!peer.fastLink&&peer.quicConn&&(this.rtcCooldown.get(id)||0)<Date.now()){try{const channel=randomBytes(4).readUInt32BE()||1;rtc=this.service.quic.video(peer,channel);info=await peer.request('videoOpen',{...media,quic:channel});check();if(info.quic!==channel)throw Error('QUIC 串流未协商');}catch{rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}
     const preferRtc=!rtc&&!this.service.options?.noRtc && !peer.fastLink && peer.info?.capabilities?.rtcVideo===1 && (this.rtcCooldown.get(id)||0)<Date.now();
     if(preferRtc){try{rtc=new RtcVideo();info=await peer.request('videoOpen',{...media,rtc:await rtc.offer()});check();if(!info.rtc)throw Error('对方未提供 RTC');await rtc.accept(info.rtc);await rtc.ready();check();}catch(error){rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}

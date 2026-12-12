@@ -77,10 +77,31 @@ final class GroupClipboard {
   void copy(String id)throws Exception{JSONObject r;synchronized(this){prune();r=records.get(id);}if(r==null)throw new IOException("该记录已过期");applied(r.getString("text"));service.writeClipboardText(r.getString("text"));}
   void poll(){
     prune();if(!upload() || !service.allowed("clipboard") || !polling.compareAndSet(false,true))return;
-    service.jobs.execute(()->{try{
-      if(service.shell.ready()){JSONObject response=service.shell.request(obj("method","clipboard-get"));capability="ADB / Root 后台自动同步";if(response.optBoolean("exists") && !echo(response.optString("text")) && !response.optString("text").isEmpty())publish(obj("id",UUID.randomUUID().toString(),"text",response.optString("text"),"files",new JSONArray()),false);}
-      else if(service.uiVisible){capability="前台自动同步 · 后台需要 ADB / Root";service.publishClipboard(false);}
-    }catch(Exception error){capability="前台自动同步 · 助手暂不支持后台剪贴板";}finally{polling.set(false);}});
+    service.jobs.execute(() -> {
+      try {
+        JSONObject response = null;
+        if (service.shell.clipboardReady()) {
+          try {
+            response = service.shell.request(obj("method", "clipboard-get"));
+            capability = "后台自动同步";
+          } catch (Exception ignored) {
+            capability = "前台自动同步 · 助手暂不支持后台剪贴板";
+          }
+        } else capability = "前台自动同步";
+        if (response != null) {
+          String text = response.optString("text");
+          if (response.optBoolean("exists") && !text.isEmpty() && !echo(text))
+            publish(obj("id", UUID.randomUUID().toString(), "text", text, "files", new JSONArray()), false);
+        } else if (service.uiVisible) {
+          service.allow("clipboard");
+          JSONObject offer = service.snapshotLocalClipboard();
+          if (offer != null) publish(offer, false);
+        }
+      } catch (Exception ignored) {
+      } finally {
+        polling.set(false);
+      }
+    });
   }
   synchronized void clear(){records.clear();latest=null;lastText=null;appliedText=null;lastFingerprint=null;appliedFingerprint=null;}
 }

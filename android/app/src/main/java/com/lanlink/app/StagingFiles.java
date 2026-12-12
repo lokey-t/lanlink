@@ -13,7 +13,7 @@ import org.json.*;
 
 /** Separate, persistent file inbox. Receiving never changes the system clipboard. */
 final class StagingFiles {
-  static final long MAX=2147483648L;
+
   final LinkService service;final File root,exportRoot;
   final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>(),exports=new LinkedHashMap<>();
   final Set<String> running=ConcurrentHashMap.newKeySet(),cancelled=ConcurrentHashMap.newKeySet(),shareRequests=ConcurrentHashMap.newKeySet();
@@ -37,8 +37,8 @@ final class StagingFiles {
     Set<String> seen=new HashSet<>(),ids=new HashSet<>(),directories=new HashSet<>();List<String> paths=new ArrayList<>();long total=0;
     for(int i=0;i<dirs.length();i++){String p=relative(dirs.getString(i));if(!seen.add(p.toLowerCase(Locale.ROOT)))throw new IOException("文件名称重复");directories.add(p);paths.add(p);}
     JSONArray normalized=new JSONArray();
-    for(int i=0;i<files.length();i++){JSONObject f=files.getJSONObject(i);String p=relative(f.getString("relative")),fid=f.getString("id"),fname=LinkService.safeName(f.getString("name"));long size=f.getLong("size");if(!fid.matches("[a-fA-F0-9-]{36}")||!ids.add(fid)||size<0||size>MAX||!seen.add(p.toLowerCase(Locale.ROOT))||!p.substring(p.lastIndexOf('/')+1).equals(fname))throw new IOException("文件信息无效");total+=size;paths.add(p);normalized.put(obj("id",fid,"name",fname,"relative",p,"size",size));}
-    if(total>MAX||type.equals("file")&&(dirs.length()!=0||files.length()!=1||!files.getJSONObject(0).getString("relative").equals(name))||type.equals("folder")&&!directories.contains(name))throw new IOException("文件分享范围无效或大于 2 GB");
+    for(int i=0;i<files.length();i++){JSONObject f=files.getJSONObject(i);String p=relative(f.getString("relative")),fid=f.getString("id"),fname=LinkService.safeName(f.getString("name"));long size=f.getLong("size");if(!fid.matches("[a-fA-F0-9-]{36}")||!ids.add(fid)||size<0||!seen.add(p.toLowerCase(Locale.ROOT))||!p.substring(p.lastIndexOf('/')+1).equals(fname))throw new IOException("文件信息无效");total=Math.addExact(total,size);paths.add(p);normalized.put(obj("id",fid,"name",fname,"relative",p,"size",size));}
+    if(type.equals("file")&&(dirs.length()!=0||files.length()!=1||!files.getJSONObject(0).getString("relative").equals(name))||type.equals("folder")&&!directories.contains(name))throw new IOException("文件分享范围无效");
     for(String p:paths){if(!p.equals(name)&&!p.startsWith(name+"/"))throw new IOException("文件超出分享目录");int slash=p.lastIndexOf('/');if(slash!=-1&&!directories.contains(p.substring(0,slash)))throw new IOException("文件父目录无效");}
     return obj("id",id,"name",name,"type",type,"size",total,"files",normalized,"directories",dirs);
   }
@@ -95,7 +95,7 @@ final class StagingFiles {
             try{bytes=bulk!=null?bulk.next():Base64.getDecoder().decode(chunk.getString("data"));}catch(EOFException|java.net.SocketException|java.net.SocketTimeoutException e){if(bulk==null||retries++>=2)throw e;bulk.close();bulk=null;Thread.sleep(500);continue;}
             if(bytes.length==0||bytes.length>192*1024||offset+bytes.length>size||chunk!=null&&!Wire.hex(Wire.sha(bytes)).equals(chunk.getString("sha256")))throw new IOException("文件校验失败");checkActive(id);out.write(bytes);offset+=bytes.length;progress(r,total+offset);if(service.bulkRate()<32L*1024*1024)Thread.sleep(Math.min(1000,bytes.length*1000L/Math.max(8192,service.bulkRate())));
           }
-        }finally{readers.remove(id);if(bulk!=null){try{if(offset==size&&!cancelled.contains(id))bulk.complete(size);}finally{bulk.close();}}}total+=size;
+        }finally{readers.remove(id);if(bulk!=null){try{if(offset==size&&!cancelled.contains(id))bulk.complete(size);}finally{bulk.close();}}}total=Math.addExact(total,size);
       }
       service.requireClipboardPermission(service.peer(r.getString("source")));synchronized(this){checkActive(id);if(!partial.renameTo(destination))throw new IOException("无法完成接收文件");r.put("state","ready").put("received",total);save();}service.status="文件已接收到控制中心暂存区";try{service.peer(r.getString("source")).request("stage-complete",obj("id",offer.getString("id")));}catch(Exception ignored){}
     }catch(Exception e){delete(partial);throw e;}
@@ -110,7 +110,7 @@ final class StagingFiles {
     try{
       expire();service.requireClipboardPermission(peer);if(peer.info.optJSONObject("capabilities")==null||peer.info.getJSONObject("capabilities").optInt("staging")!=1)throw new IOException("请更新接收设备以使用暂存文件");if(uris.isEmpty()||uris.size()>100)throw new IOException("每次最多分享 100 个文件");
       for(Uri uri:uris){String name="shared-file";try(Cursor c=service.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&!c.isNull(0))name=c.getString(0);}name=LinkService.safeName(name);String id=UUID.randomUUID().toString(),fid=UUID.randomUUID().toString();File dir=new File(exportRoot,id);dir.mkdirs();File target=new File(dir,name);long size=0;
-        try(InputStream in=service.getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(target)){if(in==null)throw new IOException("无法读取分享文件");byte[] buffer=new byte[192*1024];int n;while((n=in.read(buffer))!=-1){size+=n;if(size>MAX)throw new IOException("文件不能大于 2 GB");out.write(buffer,0,n);}}catch(Exception e){delete(dir);throw e;}
+        try(InputStream in=service.getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(target)){if(in==null)throw new IOException("无法读取分享文件");byte[] buffer=new byte[192*1024];int n;while((n=in.read(buffer))!=-1){size+=n;out.write(buffer,0,n);}}catch(Exception e){delete(dir);throw e;}
         JSONObject offer=validate(obj("id",id,"name",name,"type","file","files",new JSONArray().put(obj("id",fid,"name",name,"relative",name,"size",size)),"directories",new JSONArray()));
         synchronized(this){pruneExports();if(exports.size()>=200){delete(dir);throw new IOException("发送记录已满，请取消旧任务后重试");}exports.put(id,obj("offer",offer,"target",peer.id,"targetName",peer.info.optString("name","设备"),"group",service.group.data.optString("id"),"until",System.currentTimeMillis()+7L*86400000,"created",System.currentTimeMillis(),"state","preparing","received",0));prepared.add(id);save();}
       }

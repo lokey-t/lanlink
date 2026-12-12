@@ -150,6 +150,7 @@ final class VideoPlayer implements AutoCloseable {
       MediaFormat format = MediaFormat.createVideoFormat("video/avc", width, height);
       format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, VideoWire.MAX);
       if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+      format.setInteger(MediaFormat.KEY_PRIORITY, 0);
       decoder = MediaCodec.createDecoderByType("video/avc");
       decoder.configure(format, target, null, 0);
       decoder.start();
@@ -254,7 +255,8 @@ final class VideoPlayer implements AutoCloseable {
           if (!legacy && connection == null && rtc==null) {
             JSONObject info=null;
             int maxFps = !jpegOnly && fastAvc ? 60 : 30;
-            JSONObject media = Wire.obj("h264", !jpegOnly, "audio", 1, "maxFps", maxFps);
+            // A hardware decoder that reaches 60 fps also takes the wider bitrate range.
+            JSONObject media = Wire.obj("h264", !jpegOnly, "audio", 1, "maxFps", maxFps, "maxBitrate", maxFps == 60 ? 20_000_000 : AdaptiveVideo.LEGACY_RATE);
             if(peer.fastPath==null&&peer.quicConn!=0&&System.currentTimeMillis()>rtcCooldown){
               try{long channel=new java.security.SecureRandom().nextInt()&0xffffffffL;if(channel==0)channel=1;rtc=LinkService.instance.quic.video(peer,channel);info=peer.request("videoOpen",new JSONObject(media.toString()).put("quic",channel));session=info.getString("id");if(info.optLong("quic")!=channel)throw new IOException("QUIC 串流协商失败");rtc.ready();}
               catch(Exception unavailable){if(rtc!=null)rtc.close();rtc=null;rtcCooldown=System.currentTimeMillis()+30000;if(session!=null){try{peer.request("videoStop",Wire.obj("id",session));}catch(Exception ignored){}session=null;}}

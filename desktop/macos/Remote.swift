@@ -11,6 +11,38 @@ struct PhoneDisplayState {
     }
 }
 
+/// Shared pixel buffer for decoded frames. The service writes BGRA pixels into
+/// this private file mapping, so pictures skip JPEG and Base64 conversion.
+final class RemoteVideoSurface {
+    static let capacity = 4096 * 2048 * 4
+    let path: String
+    private let memory: UnsafeMutableRawPointer
+    init?() {
+        let name = "LanLinkVideo-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + ".surface"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name).path
+        let descriptor = open(file, O_RDWR | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        guard ftruncate(descriptor, off_t(Self.capacity)) == 0,
+              let address = mmap(nil, Self.capacity, PROT_READ, MAP_SHARED, descriptor, 0), address != MAP_FAILED
+        else { unlink(file); return nil }
+        path = file; memory = address
+    }
+    /// Copies the current frame, so the next write cannot tear the displayed picture.
+    func image(width: Int, height: Int) -> NSImage? {
+        guard width > 0, height > 0, width <= 4096, height <= 4096, width * height * 4 <= Self.capacity else { return nil }
+        let pixels = Data(bytes: memory, count: width * height * 4)
+        let layout = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        guard let provider = CGDataProvider(data: pixels as CFData),
+              let picture = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: layout,
+                                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        return NSImage(cgImage: picture, size: NSSize(width: width, height: height))
+    }
+    deinit { munmap(memory, Self.capacity); unlink(path) }
+}
+
 struct RemoteView: View {
     @ObservedObject var model:Model;@State var text="";@State var textPopover=false; @State var sendingText=false; @State var textError=""
     @State private var phoneDisplay: PhoneDisplayState?

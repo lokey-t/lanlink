@@ -18,6 +18,9 @@ final class GroupLayout {
     JSONObject devices = service.authorizationDevices();
     if (service.deviceId != null && service.group != null && !service.group.isDissolved()) {
       try { devices.put(service.deviceId, obj("name", service.name, "platform", "android")); } catch (JSONException ignored) {}
+      // Bluetooth-only devices share the canvas; each names the computer holding its link.
+      JSONObject externals = service.externals.list();
+      for (Iterator<String> it = externals.keys(); it.hasNext();) { String id = it.next(); if (!devices.has(id)) try { devices.put(id, externals.get(id)); } catch (JSONException ignored) {} }
     }
     return devices;
   }

@@ -142,7 +142,7 @@ final class RootCapture implements AutoCloseable {
       public void setBitrate(int rate) {
         synchronized (RootCapture.this) {
           if (listener == target) {
-            bitrate = Math.max(500_000, Math.min(8_000_000, rate));
+            bitrate = Math.max(AdaptiveVideo.MIN_RATE, Math.min(AdaptiveVideo.MAX_RATE, rate));
             ratePending = true;
             RootCapture.this.notifyAll();
           }

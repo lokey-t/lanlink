@@ -3,7 +3,11 @@
 ## Build / verify
 
 - Windows desktop: `powershell -ExecutionPolicy Bypass -File desktop\windows\build.ps1 [-Output path\LanLink.exe]` (uses .NET Framework `csc.exe`).
-- Core: `npm test`, `npm run check`.
+- Core: `npm test`, `npm run check`. Set `LANLINK_FFMPEG` to an absolute `ffmpeg` path to run the codec tests and `node scripts/video-smoke.js [--quic|--rtc]`.
+- Windows UI self-test: `LanLink.exe --self-test --data <dir>` inside a packaged layout (copy `dist/LanLink-<version>-windows-x64`, then replace `LanLink.exe` and `src/`).
+- Android compile: in `android/`, `gradlew.bat --no-daemon --offline :app:compileDebugJavaWithJavac` with `JAVA_HOME=.tools/jdk/<jdk>` and `GRADLE_USER_HOME=.tools/gradle-home`.
+- macOS (on a Mac): `xcrun swiftc -typecheck -swift-version 5 -target arm64-apple-macos14.0 desktop/macos/*.swift`, the same for `native/macos/*.swift`, and `LANLINK_MAC_UI_TESTS=1 node --test tests/mac-remote.test.js` in a logged-in session. The Dock and UX probes need the foreground and fail over SSH.
+- Video bitrate ranges and the `maxBitrate` negotiation are duplicated in `src/adaptive-video.js`, Android `AdaptiveVideo.java` and `native/macos/StreamVideo.swift`; change them together.
 - The shell in this workspace is PowerShell; source files are UTF-8 without BOM — read them with `-Encoding UTF8`.
 
 ## Shared UI design tokens (Windows / macOS / Android)

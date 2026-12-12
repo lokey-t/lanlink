@@ -7,20 +7,24 @@ import path from 'node:path';
 
 // Requires an interactive macOS WindowServer. Keep ordinary headless/CI runs free
 // of AppKit windows; opt in when checking the native UI on a logged-in Mac.
-test('macOS remote window switches targets only after draining the prior session', { skip: process.platform !== 'darwin' || process.env.LANLINK_MAC_UI_TESTS !== '1', timeout: 120000 }, async t => {
+test('macOS remote windows stay open together and each releases only its own session', { skip: process.platform !== 'darwin' || process.env.LANLINK_MAC_UI_TESTS !== '1', timeout: 120000 }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lanlink-remote-probe-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const executable = path.join(root, 'probe'), fixture = path.join(root, 'host.mjs'), log = path.join(root, 'requests.jsonl');
   await writeFile(fixture, `import { createInterface } from 'node:readline';
-import { appendFileSync } from 'node:fs';
-let active = null;
+import { appendFileSync, closeSync, openSync, writeSync } from 'node:fs';
+let active = null; const surfaces = new Map();
+// Two by two red pixels in the window's BGRA layout.
+const pixels = Buffer.from([0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255]);
+function present(id) { const file = openSync(surfaces.get(id), 'r+'); try { writeSync(file, pixels, 0, pixels.length, 0); } finally { closeSync(file); } return {surface:true,width:2,height:2,codec:'h264',fps:60}; }
 createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line); appendFileSync(process.argv[2], JSON.stringify(request) + '\\n');
   const delay = request.method === 'control' && request.args.id === 'A' ? 250 : ['input', 'paste'].includes(request.method) ? 180 : request.method === 'stream-next' ? 20 : 1;
   setTimeout(() => {
     if (request.method === 'control') active = request.args.id;
+    if (request.method === 'stream-open' && request.args.surface) surfaces.set(request.args.id, request.args.surface);
     if (request.method === 'release' && (!request.args.id || active === request.args.id)) active = null;
-    const result = request.method === 'state' ? { active, peers: [], capabilities: { simulated: true } } : request.method === 'stream-next' ? {data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',codec:'h264',fps:30} : {};
+    const result = request.method === 'state' ? { active, peers: [], capabilities: { simulated: true } } : request.method === 'stream-next' && surfaces.has(request.args.id) ? present(request.args.id) : request.method === 'stream-next' ? {data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',codec:'h264',fps:30} : {};
     const error = ['input', 'paste'].includes(request.method) ? 'CONTROL_ENDED: previous device disconnected' : undefined;
     process.stdout.write(JSON.stringify({ id: request.id, result, error }) + '\\n');
   }, delay);
@@ -37,8 +41,14 @@ createInterface({ input: process.stdin }).on('line', line => {
   assert.match(await run(executable, [process.execPath, fixture, log]), /MAC_REMOTE_PROBE_OK/);
   const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const indexOf = (method, id) => requests.findIndex(request => request.method === method && request.args.id === id);
-  assert.equal(indexOf('control', 'B'), -1, 'superseded selections must not acquire control');
-  assert(indexOf('release', 'A') >= 0 && indexOf('release', 'A') < indexOf('control', 'C'), 'old delayed acquire is released before C starts');
-  assert(indexOf('release', 'C') >= 0 && indexOf('release', 'C') < indexOf('control', 'D'), 'old input work is drained before D starts');
-  assert(requests.filter(request => request.method === 'release').every(request => request.args.id), 'remote window cleanup always targets its own device');
+  const lastIndexOf = (method, id) => requests.findLastIndex(request => request.method === method && request.args.id === id);
+  assert(indexOf('control', 'A') >= 0 && indexOf('control', 'A') < indexOf('control', 'C'), 'both windows acquire control in the order they were selected');
+  assert(indexOf('stream-open', 'A') >= 0 && indexOf('stream-open', 'C') >= 0, 'every open window has its own stream');
+  const surfaceNames = requests.filter(request => request.method === 'stream-open').map(request => request.args.surface);
+  assert(surfaceNames.every(name => /\/LanLinkVideo-[a-f0-9]{32}\.surface$/.test(name)) && new Set(surfaceNames).size === surfaceNames.length, 'every window offers its own pixel surface');
+  assert(lastIndexOf('stream-next', 'A') > indexOf('control', 'C'), 'the first window keeps streaming after another window takes control');
+  assert(indexOf('release', 'A') === -1 || indexOf('release', 'A') > indexOf('control', 'C'), 'opening another device does not end the first session');
+  assert(indexOf('stream-close', 'C') >= 0, 'an ended session closes its own stream');
+  for (const id of ['A', 'B', 'D']) assert(indexOf('stream-close', id) > indexOf('stream-close', 'C'), 'other windows stay open until they are closed: ' + id);
+  assert(requests.filter(request => ['release', 'stream-close'].includes(request.method)).every(request => request.args.id), 'remote window cleanup always targets its own device');
 });
