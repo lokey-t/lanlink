@@ -2388,10 +2388,19 @@ public class MainActivity extends Activity {
   static String fileSize(long size){if(size<1024)return size+" B";if(size<1024*1024)return String.format(java.util.Locale.ROOT,"%.1f KB",size/1024.0);if(size<1024L*1024*1024)return String.format(java.util.Locale.ROOT,"%.1f MB",size/1048576.0);return String.format(java.util.Locale.ROOT,"%.2f GB",size/1073741824.0);}
   private String centerKey() {
     LinkService service = LinkService.instance;
-    StringBuilder value = new StringBuilder(service == null || service.staging == null
-        ? "" : service.staging.list().toString());
-    if (service != null && service.staging != null) value.append(service.staging.outgoingList());
-    value.append(clipboardHistoryKey());
+    if(centerSelection.equals("clipboard"))return clipboardHistoryKey();
+    StringBuilder value=new StringBuilder(centerSelection);
+    if(centerSelection.equals("files")&&service!=null&&service.staging!=null){
+      for(JSONArray rows:new JSONArray[]{service.staging.list(),service.staging.outgoingList()}){
+        for(int i=0;i<rows.length();i++){
+          JSONObject row=rows.optJSONObject(i);
+          String key=(row.has("targetName")?"out:":"in:")+row.optString("id");
+          TransferMeter meter=meters.get(key);
+          if(meter!=null)meter.update(row);
+          value.append(key).append(row.optString("state")).append(row.optString("error"));
+        }
+      }
+    }
     if (service != null && centerSelection.equals("touchpad")) {
       JSONObject devices = service.authorizationDevices();
       List<String> ids = new ArrayList<>();
@@ -2448,21 +2457,10 @@ public class MainActivity extends Activity {
     });
   }
   private void refreshCenter(){
-    if(centerContent==null)return;centerContent.removeAllViews();layout=centerContent;centerSignature=centerKey();
+    if(centerContent==null||!page.equals("center"))return;meters.clear();centerContent.removeAllViews();layout=centerContent;centerSignature=centerKey();
     if(centerSelection.equals("clipboard")){clipboardPage();return;}
     if(centerSelection.equals("touchpad")){touchpadDevicesPage();return;}
-    heading(Language.t("文件暂存区"),Language.t("发送进度与接收文件 · 支持取消和重试"));LinkService s=LinkService.instance;org.json.JSONArray list=s==null||s.staging==null?new org.json.JSONArray():s.staging.list();
-    renderOutgoing(s);
-    if(list.length()==0){LinearLayout empty=ui.card();empty.addView(ui.item("files",Language.t("暂存区是空的"),Language.t("其他设备发送的文件会出现在这里"),null,null));layout.addView(empty);return;}
-    for(int i=0;i<list.length();i++){if(i>0)ui.gap(layout,16);org.json.JSONObject r=list.optJSONObject(i);String id=r.optString("id"),state=r.optString("state");LinearLayout card=ui.card();String label=state.equals("ready")?Language.t("已接收"):state.equals("receiving")?Language.t("传输中 · ")+stagePercent(r)+"%":state.equals("pending")?Language.t("待传输"):state.equals("queued")?Language.t("等待传输"):state.equals("cancelled")?Language.t("已取消"):state.equals("stopping")?Language.t("正在取消…"):Language.t("传输失败");
-      card.addView(ui.item("files",r.optString("name"),r.optString("sourceName")+" · "+fileSize(r.optLong("size"))+" · "+new java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.ROOT).format(new java.util.Date(r.optLong("created"))),label,null));
-      if(state.equals("receiving"))addStageProgress(card,r);
-      if(!r.optString("error").isEmpty()){ui.gap(card,8);card.addView(ui.text(displayError(r.optString("error")),12,Ui.RED));}LinearLayout actions=ui.row();
-      if(state.equals("ready")){actions.addView(ui.button(Language.t("查看"),false,()->openStage(r)),new LinearLayout.LayoutParams(0,-2,1));View save=ui.button(Language.t("保存到…"),true,()->saveStage(r));LinearLayout.LayoutParams next=new LinearLayout.LayoutParams(0,-2,1);next.setMargins(ui.dp(10),0,0,0);actions.addView(save,next);}
-      else if(!state.equals("receiving")&&!state.equals("queued")&&!state.equals("stopping"))actions.addView(ui.button(state.equals("pending")?Language.t("开始传输"):Language.t("重新传输"),true,()->run(()->{link().staging.start(id);main.post(()->toast(Language.t("接收请求已提交")));})),new LinearLayout.LayoutParams(0,-2,1));
-      if(state.equals("receiving")||state.equals("queued")){actions.addView(ui.button(Language.t("取消传输"),false,()->run(()->{link().staging.cancel(id);main.post(this::refreshCenter);})),new LinearLayout.LayoutParams(0,-2,1));}
-      else if(!state.equals("stopping")){View remove=ui.button(Language.t("删除"),false,()->deleteStage(r));remove.setContentDescription(Language.t("删除暂存文件 ")+r.optString("name"));LinearLayout.LayoutParams space=new LinearLayout.LayoutParams(-2,-2);space.setMargins(ui.dp(10),0,0,0);actions.addView(remove,space);}ui.gap(card,12);card.addView(actions);layout.addView(card);
-    }
+    renderTransfers(LinkService.instance);
   }
   private void deleteStage(JSONObject row){
     String id=row.optString("id"),name=row.optString("name");
@@ -2480,23 +2478,214 @@ public class MainActivity extends Activity {
   private int stagePercent(JSONObject row) {
     return (int)Math.min(100, 100.0 * row.optLong("received") / Math.max(1, row.optLong("size")));
   }
-  private void addStageProgress(LinearLayout card, JSONObject row) {
-    ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-    bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.PURPLE));
-    bar.setProgress(stagePercent(row));
-    card.addView(bar);
+  private static final int PICK_STAGE_FILES = 705;
+  private String fileFilter="", clipFilter="";
+  private final Map<String,TransferMeter> meters = new HashMap<>();
+  private final android.util.LruCache<String,Bitmap> thumbnails = new android.util.LruCache<>(24);
+  private final ExecutorService thumbnailWorker = Executors.newSingleThreadExecutor();
+
+  private Button chatButton(String title, boolean primary, Runnable action) {
+    Button b=ui.button(Language.t(title),primary,action);
+    b.setTextSize(13);
+    b.setPadding(ui.dp(6),ui.dp(6),ui.dp(6),ui.dp(6));
+    b.setMinHeight(ui.dp(44));b.setMinimumHeight(ui.dp(44));
+    b.setBackground(ui.touch(primary?Ui.PURPLE:Color.TRANSPARENT,10));
+    return b;
   }
-  private void renderOutgoing(LinkService service){
-    if(service==null||service.staging==null)return;JSONArray outgoing=service.staging.outgoingList();
-    for(int i=0;i<outgoing.length();i++){JSONObject row=outgoing.optJSONObject(i);String id=row.optString("id"),state=row.optString("state");boolean active=state.equals("queued")||state.equals("sending")||state.equals("preparing");
-      String label=state.equals("completed")?Language.t("对方已接收"):state.equals("cancelled")?Language.t("已取消"):state.equals("failed")?Language.t("发送失败"):state.equals("preparing")?Language.t("准备发送"):state.equals("sending")?row.optLong("received")>=row.optLong("size")?Language.t("等待对方确认完成"):Language.t("发送中 · ")+stagePercent(row)+"%":Language.t("等待对方接收");
-      LinearLayout card=ui.card();card.setTag("outgoing-"+id);card.addView(ui.item("files",row.optString("name"),Language.t("发送到 ")+row.optString("targetName")+" · "+fileSize(row.optLong("size")),label,null));
-      if(state.equals("sending"))addStageProgress(card,row);
-      if(!row.optString("error").isEmpty()){ui.gap(card,8);card.addView(ui.text(displayError(row.optString("error")),12,Ui.RED));}LinearLayout buttons=ui.row();
-      if(active)buttons.addView(ui.button(Language.t("取消发送"),false,()->run(()->{link().staging.cancelOutgoing(id);main.post(this::refreshCenter);})),new LinearLayout.LayoutParams(0,-2,1));
-      else {if(!state.equals("completed"))buttons.addView(ui.button(Language.t("重新发送"),true,()->run(()->{link().staging.retryOutgoing(id);main.post(this::refreshCenter);})),new LinearLayout.LayoutParams(0,-2,1));buttons.addView(ui.button(Language.t("清除记录"),false,()->clearOutgoingStage(row)),new LinearLayout.LayoutParams(0,-2,1));}
-      ui.gap(card,12);card.addView(buttons);layout.addView(card);ui.gap(layout,16);
+
+  private void chatHeader(boolean files, Set<String> names) {
+    String selected=files?fileFilter:clipFilter;
+    if(!names.contains(selected)){if(files)fileFilter="";else clipFilter="";selected="";}
+    LinearLayout head=ui.row();
+    head.addView(ui.title(Language.t(files?"文件暂存区":"剪贴板"),22),new LinearLayout.LayoutParams(0,-2,1));
+    Button filter=chatButton("全部设备",false,()->{
+      List<String> options=new ArrayList<>(names);options.add(0,Language.t("全部设备"));
+      new AlertDialog.Builder(this).setItems(options.toArray(new String[0]),(dialog,index)->{
+        String value=index==0?"":options.get(index);
+        if(files)fileFilter=value;else clipFilter=value;
+        if(page.equals("center"))refreshCenter();else renderPage();
+      }).show();
+    });
+    filter.setMaxWidth(ui.dp(files?104:126));filter.setSingleLine();filter.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    filter.setText((selected.isEmpty()?Language.t("全部设备"):selected)+" ▾");
+    head.addView(filter);
+    if(files){
+      FrameLayout send=new FrameLayout(this);
+      send.setBackground(ui.touch(Ui.LILAC,12));
+      send.setContentDescription(Language.t("发送文件"));
+      send.setFocusable(true);
+      send.addView(ui.icon("plus",Ui.PURPLE),new FrameLayout.LayoutParams(ui.dp(24),ui.dp(24),Gravity.CENTER));
+      send.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+          .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),PICK_STAGE_FILES));
+      head.addView(send,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
     }
+    layout.addView(head);
+    if(!files)layout.addView(ui.text(Language.t("最近 10 分钟 · 最多 30 条文字记录"),13,Ui.MUTED));
+    ui.gap(layout,12);
+  }
+
+  // A single shell for clipboard and file records, mirrored around the device avatar.
+  private LinearLayout messageBubble(boolean mine,String name,String source,long at) {
+    LinearLayout row=ui.row(), group=ui.column(), body=ui.column();
+    row.setGravity(Gravity.TOP|(mine?Gravity.END:Gravity.START));
+    String glyph="monitor";
+    LinkService service=LinkService.instance;
+    Wire peer=service==null?null:service.peers.get(source);
+    if(mine||peer!=null&&"android".equals(peer.info.optString("platform")))glyph="phone";
+    FrameLayout avatar=new FrameLayout(this);
+    avatar.setBackground(ui.shape(Ui.LILAC,16));
+    avatar.addView(ui.icon(glyph,Ui.PURPLE),new FrameLayout.LayoutParams(ui.dp(18),ui.dp(18),Gravity.CENTER));
+    LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(ui.dp(32),ui.dp(32));
+    slot.topMargin=ui.dp(22);
+    if(!mine)row.addView(avatar,slot);
+    int side=mine?Gravity.END:Gravity.START;
+    group.setGravity(side);
+    String time=android.text.format.DateUtils.isToday(at)?"HH:mm":"MM-dd HH:mm";
+    TextView meta=ui.text(name+"   "+new java.text.SimpleDateFormat(time,Locale.getDefault()).format(new Date(at)),12,Ui.MUTED);
+    meta.setMaxLines(2);meta.setEllipsize(android.text.TextUtils.TruncateAt.END);meta.setGravity(side);
+    group.addView(meta);ui.gap(group,5);
+    android.graphics.drawable.GradientDrawable surface=ui.outlinedShape(mine?Ui.LILAC:Ui.CARD,16,mine?Ui.ACCENT_LINE:Ui.LINE);
+    float r=ui.dp(16),s=ui.dp(5),l=mine?r:s,h=mine?s:r;
+    surface.setCornerRadii(new float[]{l,l,h,h,r,r,r,r});
+    body.setBackground(surface);body.setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(5));
+    group.addView(body,new LinearLayout.LayoutParams(-1,-2));
+    LinearLayout.LayoutParams width=new LinearLayout.LayoutParams(0,-2,1);
+    int space=ui.dp(tabletLayout||phoneLandscape?72:10);
+    width.setMargins(mine?space:ui.dp(8),0,mine?ui.dp(8):space,0);
+    row.addView(group,width);if(mine)row.addView(avatar,slot);
+    layout.addView(row,new LinearLayout.LayoutParams(-1,-2));ui.gap(layout,14);
+    return body;
+  }
+
+  private View fileBadge(JSONObject row,boolean sending) {
+    String name=row.optString("name"),id=row.optString("id");
+    String ext=name.contains(".")?name.substring(name.lastIndexOf('.')+1).toUpperCase(Locale.ROOT):"";
+    boolean folder="folder".equals(row.optString("type"));
+    int color=ext.equals("PDF")?Ui.RED:folder||ext.matches("ZIP|7Z|RAR|TAR")?Ui.AMBER:Ui.PURPLE;
+    FrameLayout icon=new FrameLayout(this);icon.setBackground(ui.shape(sending?Ui.CARD:Ui.LILAC,10));icon.setClipToOutline(true);
+    if(folder||!ext.matches("[A-Z0-9]{1,5}"))icon.addView(ui.icon(folder?"files":"layers",color),new FrameLayout.LayoutParams(ui.dp(24),ui.dp(24),Gravity.CENTER));
+    else {
+      TextView label=ui.text(ext,11,color);label.setGravity(Gravity.CENTER);label.setTypeface(Typeface.DEFAULT_BOLD);
+      icon.addView(label,new FrameLayout.LayoutParams(-1,-1));
+    }
+    if(!folder&&ext.matches("JPG|JPEG|PNG|WEBP")&&row.optLong("size")<=32L*1024*1024) {
+      String key=(sending?"out:":"in:")+id;
+      ImageView photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+      icon.addView(photo,new FrameLayout.LayoutParams(-1,-1));
+      Bitmap cached=thumbnails.get(key);
+      if(cached!=null)photo.setImageBitmap(cached);
+      else if(row.optString("state").equals(sending?"sending":"ready")){
+        thumbnailWorker.execute(()->{
+          try{
+            StagingFiles store=LinkService.instance.staging;
+            File file=sending?new File(new File(store.exportRoot,id),name):store.file(id,row.getJSONArray("files").getJSONObject(0).getString("relative"));
+            if(sending&&!file.getCanonicalFile().getParentFile().equals(new File(store.exportRoot,id).getCanonicalFile()))return;
+            Bitmap bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),(decoder,info,src)->{
+              int edge=Math.max(info.getSize().getWidth(),info.getSize().getHeight());
+              decoder.setTargetSampleSize(Math.max(1,edge/160));
+            });
+            thumbnails.put(key,bitmap);
+            main.post(()->{if(alive)photo.setImageBitmap(bitmap);});
+          }catch(Exception ignored){ /* Keep the file type badge. */ }
+        });
+      }
+    }
+    return icon;
+  }
+
+  private final class TransferMeter {
+    final ProgressBar progress;
+    final TextView detail;
+    TransferMeter(LinearLayout body,JSONObject row) {
+      progress=new ProgressBar(MainActivity.this,null,android.R.attr.progressBarStyleHorizontal);
+      progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.PURPLE));
+      progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Ui.LINE));
+      body.addView(progress,new LinearLayout.LayoutParams(-1,ui.dp(16)));
+      detail=ui.text("",12,Ui.MUTED);body.addView(detail);update(row);
+    }
+    void update(JSONObject row) {
+      long size=row.optLong("size"),done=row.optLong("received"),rate=row.optLong("bytesPerSecond");
+      progress.setIndeterminate(size==0);progress.setProgress(stagePercent(row));
+      String text=stagePercent(row)+"% · "+fileSize(done)+" / "+fileSize(size);
+      if(rate>0&&done<size) text+="\n"+fileSize(rate)+"/s · "+Language.t("剩余 {0} 秒").replace("{0}",String.valueOf((long)Math.ceil((size-done)/(double)rate)));
+      detail.setText(text);
+    }
+  }
+  private void renderTransfers(LinkService service) {
+    List<JSONObject> rows=new ArrayList<>();
+    if(service!=null&&service.staging!=null) {
+      for(JSONArray records:new JSONArray[]{service.staging.list(),service.staging.outgoingList()}){
+        for(int i=0;i<records.length();i++){
+          JSONObject row=records.optJSONObject(i);rows.add(row);
+        }
+      }
+    }
+    transferHistory(rows);
+  }
+
+  void transferHistory(List<JSONObject> rows) {
+    Set<String> names=new TreeSet<>();
+    for(JSONObject row:rows)names.add(row.optString(row.has("targetName")?"targetName":"sourceName"));
+    chatHeader(true,names);
+    rows.sort((x,y)->Long.compare(y.optLong("created"),x.optLong("created")));
+    if(rows.isEmpty())layout.addView(ui.emptyState("files",Language.t("其他设备发送的文件会出现在这里"),140));
+    for(JSONObject row:rows){
+      boolean sending=row.has("targetName");
+      String peer=row.optString(sending?"targetName":"sourceName");
+      if(!fileFilter.isEmpty()&&!fileFilter.equals(peer))continue;
+      String state=row.optString("state"),id=row.optString("id");
+      LinearLayout body=messageBubble(sending,sending?Language.t("本机")+" → "+peer:peer,row.optString("source"),row.optLong("created"));
+      if(sending)body.setTag("outgoing-"+id);
+      LinearLayout top=ui.row(), text=ui.column();
+      top.addView(fileBadge(row,sending),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+      LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(0,-2,1);column.leftMargin=ui.dp(10);
+      top.addView(text,column);
+      TextView title=ui.title(row.optString("name"),15);title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+      text.addView(title);ui.gap(text,4);
+      boolean active=state.equals("sending")||state.equals("receiving");
+      String label;
+      switch(state){
+        case "ready":label="已接收";break;
+        case "completed":label="对方已接收";break;
+        case "sending":label="发送中";break;
+        case "receiving":label="正在接收文件…";break;
+        case "preparing":label="准备发送";break;
+        case "stopping":label="正在取消…";break;
+        case "cancelled":label="已取消";break;
+        case "failed":label=sending?"发送失败":"传输失败";break;
+        default:label=sending?"等待对方接收":state.equals("pending")?"待传输":"等待传输";
+      }
+      boolean complete=state.equals("ready")||state.equals("completed");
+      text.addView(ui.text((active?"":fileSize(row.optLong("size"))+" · ")+Language.t(label),12,complete?Ui.GREEN:state.equals("failed")?Ui.RED:Ui.PURPLE));
+      body.addView(top);
+      if(active)meters.put((sending?"out:":"in:")+id,new TransferMeter(body,row));
+      if(!row.optString("error").isEmpty()){ui.gap(body,6);body.addView(ui.text(displayError(row.optString("error")),12,Ui.RED));}
+      if(state.equals("stopping"))continue;
+      ui.gap(body,6);
+      LinearLayout buttons=ui.row();body.addView(buttons);
+      if(sending){
+        if(active||state.equals("queued")||state.equals("preparing"))
+          addChatAction(buttons,"取消发送",false,()->run(()->{link().staging.cancelOutgoing(id);main.post(this::refreshCenter);}));
+        else {
+          if(!complete)addChatAction(buttons,"重新发送",true,()->run(()->{link().staging.retryOutgoing(id);main.post(this::refreshCenter);}));
+          addChatAction(buttons,"清除记录",false,()->clearOutgoingStage(row));
+        }
+      }else if(active||state.equals("queued")){
+        addChatAction(buttons,"取消传输",false,()->run(()->{link().staging.cancel(id);main.post(this::refreshCenter);}));
+      }else{
+        if(complete){
+          addChatAction(buttons,"查看",false,()->openStage(row));
+          addChatAction(buttons,"保存到…",true,()->saveStage(row));
+        }else addChatAction(buttons,state.equals("pending")?"开始传输":"重新传输",true,()->run(()->{link().staging.start(id);main.post(()->toast(Language.t("接收请求已提交")));}));
+        addChatAction(buttons,"删除",false,()->deleteStage(row)).setContentDescription(Language.t("删除暂存文件 ")+row.optString("name"));
+      }
+    }
+  }
+
+  private Button addChatAction(LinearLayout row,String title,boolean primary,Runnable onClick) {
+    Button b=chatButton(title,primary,onClick);
+    row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+    return b;
   }
   private void touchpadDevicesPage() {
     heading(Language.t("触控板"), Language.t("将手机变成触控板，控制组内设备"));
@@ -2637,10 +2826,40 @@ public class MainActivity extends Activity {
   }
   private String clipboardHistoryKey(){LinkService service=LinkService.instance;if(service==null)return "starting";org.json.JSONArray list=service.groupClipboard.history();StringBuilder key=new StringBuilder();for(int i=0;i<list.length();i++)key.append(list.optJSONObject(i).optString("id")).append(';');return key.toString();}
   private void clipboardPage(){
-    heading(Language.t("剪贴板"),Language.t("最近 10 分钟 · 最多 30 条文字记录"));LinkService service=LinkService.instance;org.json.JSONArray list=service==null?new org.json.JSONArray():service.groupClipboard.history();clipboardHistorySignature=clipboardHistoryKey();
-    if(list.length()==0) layout.addView(ui.emptyState("clipboard", Language.t("暂无同步记录，复制文字后将在这里出现。"), tabletLayout ? 260 : 200));
-    for(int i=0;i<list.length();i++){
-      JSONObject record=list.optJSONObject(i);if(record==null)continue;String id=record.optString("id");LinearLayout card=ui.card();LinearLayout meta=ui.row();TextView source=ui.text(record.optString("name",Language.t("设备"))+" · "+new java.text.SimpleDateFormat("HH:mm:ss",Locale.getDefault()).format(new Date(record.optLong("at"))),12,Ui.MUTED);meta.addView(source,new LinearLayout.LayoutParams(0,-2,1));meta.addView(ui.button(Language.t("复制"),false,()->run(()->{link().groupClipboard.copy(id);main.post(()->toast(Language.t("已复制到本机剪贴板")));})));card.addView(meta);ui.gap(card,12);String value=record.optString("text");TextView text=ui.text(value.length()>2000?value.substring(0,2000):value,14,Ui.INK);text.setMaxLines(6);text.setEllipsize(android.text.TextUtils.TruncateAt.END);text.setTextIsSelectable(true);card.addView(text);if(value.length()>2000)card.addView(ui.text(Language.t("长文本预览 · 复制可获取完整内容"),12,Ui.MUTED));layout.addView(card);ui.gap(layout,12);
+    LinkService service=LinkService.instance;
+    JSONArray records=service==null?new JSONArray():service.groupClipboard.history();
+    clipboardHistorySignature=clipboardHistoryKey();
+    clipboardHistory(records,service==null?"":service.deviceId);
+  }
+
+  void clipboardHistory(JSONArray records, String localId) {
+    Set<String> names=new TreeSet<>();
+    for(int i=0;i<records.length();i++)names.add(records.optJSONObject(i).optString("name"));
+    chatHeader(false,names);
+    if(records.length()==0)layout.addView(ui.emptyState("clipboard",Language.t("暂无同步记录，复制文字后将在这里出现。"),tabletLayout?260:200));
+    for(int i=0;i<records.length();i++){
+      JSONObject record=records.optJSONObject(i);
+      String id=record.optString("id"),source=record.optString("source"),name=record.optString("name");
+      if(!clipFilter.isEmpty()&&!clipFilter.equals(name))continue;
+      boolean mine=source.equals(localId);
+      LinearLayout body=messageBubble(mine,mine?Language.t("本机"):name,source,record.optLong("at"));
+      String value=record.optString("text");
+      TextView text=ui.text(value.substring(0,Math.min(value.length(),2000)),15,
+          value.startsWith("https://")||value.startsWith("http://")?Ui.PURPLE:Ui.INK);
+      text.setMaxLines(6);text.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      text.setTextIsSelectable(true);body.addView(text);
+      if(value.length()>2000)body.addView(ui.text(Language.t("长文本预览 · 复制可获取完整内容"),12,Ui.MUTED));
+      Button copy=chatButton("复制",false,()->{});
+      copy.setOnClickListener(v->run(()->{
+        link().groupClipboard.copy(id);
+        main.post(()->{
+          copy.setText("✓ "+Language.t("已复制"));copy.setTextColor(Ui.GREEN);
+          copy.postDelayed(()->{copy.setText(Language.t("复制"));copy.setTextColor(Ui.PURPLE);},1500);
+          toast(Language.t("已复制到本机剪贴板"));
+        });
+      }));
+      LinearLayout.LayoutParams button=new LinearLayout.LayoutParams(-2,-2);button.gravity=Gravity.END;
+      body.addView(copy,button);
     }
     settingsFooter();
   }
@@ -3729,6 +3948,17 @@ public class MainActivity extends Activity {
 
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if(request==PICK_STAGE_FILES){
+      if(result==RESULT_OK&&data!=null){
+        Set<android.net.Uri> files=new LinkedHashSet<>();
+        if(data.getData()!=null)files.add(data.getData());
+        ClipData clips=data.getClipData();
+        if(clips!=null)for(int i=0;i<clips.getItemCount();i++)files.add(clips.getItemAt(i).getUri());
+        files.removeIf(uri->uri==null||!"content".equals(uri.getScheme()));
+        if(!files.isEmpty())chooseShareDevices(new ArrayList<>(files));
+      }
+      return;
+    }
     if (request == SAVE_LOGS) {
       File prepared = pendingLogExport;
       pendingLogExport = null;
@@ -3806,6 +4036,7 @@ public class MainActivity extends Activity {
   }
 
   protected void onDestroy() {
+    thumbnailWorker.shutdownNow();
     if (operationError != null) operationError.dismiss();
     alive = false;
     closePermissionDialog();

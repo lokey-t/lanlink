@@ -213,6 +213,12 @@ public final class PermissionFlowTest extends Instrumentation {
           startActivitySync(
               new Intent(getTargetContext(), MainActivity.class)
                   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      if (options != null && options.containsKey("chatProbe")) {
+        ChatProbe.run(this,(MainActivity)activity);
+        result.putString("stream","PASS: transfer and clipboard bubbles\n");
+        finish(Activity.RESULT_OK,result);
+        return;
+      }
       if (options != null && options.containsKey("timedToastProbe")) {
         checkTimedToast((MainActivity) activity);
         result.putString("stream", "PASS: compact timed toast, countdown, replacement and dismissal\n");

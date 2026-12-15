@@ -50,6 +50,54 @@
     }
   ],
   "messages": {
+    "全部设备": {
+      "en": "All devices",
+      "zh-Hant": "所有裝置",
+      "ja": "すべてのデバイス",
+      "ko": "모든 기기",
+      "de": "Alle Geräte",
+      "fr": "Tous les appareils",
+      "es": "Todos los dispositivos",
+      "pt": "Todos os dispositivos",
+      "it": "Tutti i dispositivi",
+      "ru": "Все устройства"
+    },
+    "拖入文件或文件夹": {
+      "en": "Drop files or folders here",
+      "zh-Hant": "拖入檔案或資料夾",
+      "ja": "ファイルやフォルダをドロップ",
+      "ko": "파일 또는 폴더 놓기",
+      "de": "Dateien oder Ordner ablegen",
+      "fr": "Déposer des fichiers ou dossiers",
+      "es": "Suelta archivos o carpetas",
+      "pt": "Solte arquivos ou pastas",
+      "it": "Trascina file o cartelle",
+      "ru": "Перетащите файлы или папки"
+    },
+    "剩余 {0} 秒": {
+      "en": "{0} s left",
+      "zh-Hant": "剩餘 {0} 秒",
+      "ja": "残り {0} 秒",
+      "ko": "{0}초 남음",
+      "de": "Noch {0} s",
+      "fr": "Encore {0} s",
+      "es": "Quedan {0} s",
+      "pt": "Restam {0} s",
+      "it": "Ancora {0} s",
+      "ru": "Осталось {0} с"
+    },
+    "已复制": {
+      "en": "Copied",
+      "zh-Hant": "已複製",
+      "ja": "コピー済み",
+      "ko": "복사됨",
+      "de": "Kopiert",
+      "fr": "Copié",
+      "es": "Copiado",
+      "pt": "Copiado",
+      "it": "Copiato",
+      "ru": "Скопировано"
+    },
     "Shizuku 运行身份不受支持": {"en": "Unsupported Shizuku identity", "zh-Hant": "Shizuku 執行身分不受支援"},
     "Shizuku 已授权，但用户服务启动超时，请重启 Shizuku 后重试或使用 ADB 授权。": {"en": "Shizuku is authorized, but its user service timed out. Restart Shizuku and retry, or use ADB authorization.", "zh-Hant": "Shizuku 已授權，但使用者服務啟動逾時，請重新啟動 Shizuku 後重試或使用 ADB 授權。"},
     "Shizuku 已授权，但控制通道连接超时，可使用 ADB 授权。": {"en": "Shizuku is authorized, but the control connection timed out. You can use ADB authorization.", "zh-Hant": "Shizuku 已授權，但控制通道連線逾時，可使用 ADB 授權。"},

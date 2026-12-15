@@ -21,6 +21,14 @@ export function validateStage(o){
   for(const p of [...directories,...files.map(f=>f.relative)]){const parent=path.posix.dirname(p);if(parent!=='.'&&!directories.includes(parent))throw Error('文件父目录无效');}
   return {id:o.id,name,type:o.type,size,files,directories};
 }
+// Monotonic, per-attempt timing stays out of persisted transfer records.
+const receiveStarts = new WeakMap();
+function receiveRate(row) {
+  if (row.state !== 'receiving' || !row.received) return 0;
+  const elapsed = performance.now() - receiveStarts.get(row);
+  return elapsed >= 300 ? Math.round(row.received * 1000 / elapsed) : 0;
+}
+
 export class Staging {
   constructor(service){this.service=service;this.rows=new Map();this.exports=new Map();this.sent=new Map();this.tasks=new Map();this.controllers=new Map();this.sharing=new Map();this.saving=new Set();this.ended=new Set();this.tail=Promise.resolve();this.write=Promise.resolve();}
   get root(){return path.join(this.service.dir,'staging');}
@@ -64,7 +72,7 @@ export class Staging {
   trimHistory(){const finished=[...this.sent.values()].filter(r=>!this.exports.has(r.id)).sort((a,b)=>b.created-a.created);for(const r of finished.slice(100))this.sent.delete(r.id);}
   outgoingList(){return [...this.sent.values()].sort((a,b)=>b.created-a.created).map(({rootLocation,...r})=>({...r,online:!!this.service.peers.get(r.target)&&!this.service.peers.get(r.target).closed}));}
   async close(){for(const controller of this.controllers.values())controller.abort();await Promise.allSettled([...this.tasks.values()]);await this.save();this.closed=true;}
-  list(){return [...this.rows.values()].sort((a,b)=>b.created-a.created).map(r=>({id:r.id,name:r.offer.name,type:r.offer.type,size:r.offer.size,count:r.offer.files.length,source:r.source,sourceName:r.sourceName,created:r.created,state:r.state==='pending'&&this.tasks.has(r.id)?'queued':r.state,error:r.error||'',received:r.received||0,online:!!this.service.peers.get(r.source)&&!this.service.peers.get(r.source).closed,files:r.offer.files.map(f=>({name:f.name,relative:f.relative,size:f.size}))}));}
+  list(){return [...this.rows.values()].sort((a,b)=>b.created-a.created).map(r=>({id:r.id,name:r.offer.name,type:r.offer.type,size:r.offer.size,count:r.offer.files.length,source:r.source,sourceName:r.sourceName,created:r.created,state:r.state==='pending'&&this.tasks.has(r.id)?'queued':r.state,error:r.error||'',received:r.received||0,bytesPerSecond:receiveRate(r),online:!!this.service.peers.get(r.source)&&!this.service.peers.get(r.source).closed,files:r.offer.files.map(f=>({name:f.name,relative:f.relative,size:f.size}))}));}
   prepare(paths,target){const work=(this.preparing||Promise.resolve()).catch(()=>{}).then(()=>this.prepareBatch(paths,target));this.preparing=work;return work;}
   async prepareBatch(paths,target){
     const s=this.service,p=s.getPeer(target);s.authorize(p,'clipboard');if(p.info?.capabilities?.staging!==1)throw Error('请先更新接收设备以使用暂存文件');
@@ -110,7 +118,7 @@ export class Staging {
   }
   async download(id,signal,resume){
     if(this.closed||this.service.closing)throw Error('传输已取消');const r=this.rows.get(id);if(!r)throw Error('暂存文件不存在');if(r.state==='ready')return {message:'文件已接收'};
-    const s=this.service,p=s.getPeer(r.source);s.authorize(p,'clipboard');r.state='receiving';r.received=0;r.error='';await withAbort(p.request('stage-begin',{id:r.offer.id,resume},4000),signal);signal?.throwIfAborted();r.started=true;await this.save();s.emit('change');
+    const s=this.service,p=s.getPeer(r.source);s.authorize(p,'clipboard');r.state='receiving';r.received=0;receiveStarts.set(r,performance.now());r.error='';await withAbort(p.request('stage-begin',{id:r.offer.id,resume},4000),signal);signal?.throwIfAborted();r.started=true;await this.save();s.emit('change');
     const folder=path.join(this.root,r.id),partial=folder+'.part';
     try{
       await rm(partial,{recursive:true,force:true});await rm(folder,{recursive:true,force:true});await mkdir(partial,{recursive:true});

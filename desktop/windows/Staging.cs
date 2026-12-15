@@ -12,50 +12,175 @@ using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace LanLink.Desktop {
+  // File transfers and clipboard records share geometry, typography and device placement.
+  static class ChatRow {
+    public static ComboBox Filter(MainWindow window){
+      return new ComboBox{Style=(Style)window.FindResource("SoftChoice"),MinWidth=140,MaxWidth=190,Margin=new Thickness(6,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+    }
+    public static void Populate(ComboBox box,IEnumerable<string> names){
+      var items=new[]{Locale.T("全部设备")}.Concat(names.Where(n=>n!="").Distinct().OrderBy(n=>n)).ToArray();
+      if(box.Items.Cast<string>().SequenceEqual(items))return;
+      string current=box.SelectedItem as string;
+      box.ItemsSource=items;box.SelectedIndex=Math.Max(0,Array.IndexOf(items,current));
+    }
+    public static Grid Wrap(FrameworkElement content,TextBlock meta,bool mine,bool phone){
+      var side=mine?HorizontalAlignment.Right:HorizontalAlignment.Left;
+      var row=new Grid{Margin=new Thickness(0,0,8,16)};
+      var avatar=new Border{Background=MainWindow.Brush("#ECEEFC"),Width=36,Height=36,CornerRadius=new CornerRadius(18),
+        HorizontalAlignment=side,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,23,0,0),Child=MainWindow.DeviceGlyph(new Device{Platform=phone?"android":"win32"},20)};
+      row.Children.Add(avatar);
+      var group=new StackPanel{HorizontalAlignment=side,MaxWidth=500,Margin=new Thickness(mine?24:46,0,mine?46:24,0)};
+      meta.HorizontalAlignment=side;meta.Margin=new Thickness(4,0,4,5);group.Children.Add(meta);
+      group.Children.Add(new Border{Background=MainWindow.Brush(mine?"#ECEEFC":"#FFFFFF"),BorderBrush=MainWindow.Brush(mine?"#C7CDF2":"#DFE5EF"),
+        BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(mine?16:5,mine?5:16,16,16),Padding=new Thickness(16,12,16,12),Child=content});
+      row.Children.Add(group);return row;
+    }
+    public static void Compact(Button b){
+      b.Padding=new Thickness(9,4,9,4);b.MinWidth=0;b.MinHeight=30;b.FontSize=12;b.Margin=new Thickness(0,4,6,0);
+    }
+    public static string Time(double ms){
+      var date=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(ms).ToLocalTime();
+      return date.ToString(date.Date==DateTime.Today?"HH:mm":"MM-dd HH:mm");
+    }
+  }
+
   public sealed class StagingPage : Grid {
-    readonly MainWindow main; readonly StackPanel list=new StackPanel(),outgoing=new StackPanel();
-    readonly TextBlock status=MainWindow.Text("",12,"#65748B"),empty=MainWindow.LText("暂存区是空的。收到文件后可选择“保存到…”或拖到文件夹。",14,"#65748B"),sentEmpty=MainWindow.LText("暂无发送任务",14,"#65748B");
-    readonly Dictionary<string,StageCard> cards=new Dictionary<string,StageCard>(); readonly Dictionary<string,StageCard> sentCards=new Dictionary<string,StageCard>(); bool loading,preview;
-    public int RowCount {get{return cards.Count;}} public void SetPreview(object data){preview=true;Display(data);}
-    sealed class StageCard {public Border View;public ProgressBar Bar;public TextBlock Name,Progress,Info,Error;public StackPanel Actions;public object Data;public string State,LocalError="";public bool Busy;}
+    readonly MainWindow main;
+    readonly StackPanel list=new StackPanel();
+    readonly ComboBox filter;
+    readonly TextBlock status=MainWindow.Text("",12,"#C04A5C"),empty=MainWindow.LText("暂存区是空的。收到文件后可选择“保存到…”或拖到文件夹。",14,"#65748B");
+    readonly Dictionary<string,StageCard> cards=new Dictionary<string,StageCard>();
+    bool loading,preview;
+    public int RowCount {get{return cards.Values.Count(c=>!c.Sending);}}
+    public void SetPreview(object data){preview=true;Display(data);}
+    sealed class StageCard {
+      public Grid View; public ProgressBar Bar; public TextBlock Name,Progress,Info,Error,Meta;
+      public Border Icon; public WrapPanel Actions;public object Data;public string State,Peer,LocalError="";
+      public bool Busy,Sending,Requested; public double Created;
+    }
     public StagingPage(MainWindow owner){
-      main=owner;RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition());
-      var top=new DockPanel{Margin=new Thickness(0,0,0,22)};var refresh=MainWindow.LButton("刷新",()=>main.Run(Refresh));DockPanel.SetDock(refresh,Dock.Right);top.Children.Add(refresh);var title=new StackPanel();title.Children.Add(MainWindow.LText("暂存文件",26));status.Visibility=Visibility.Collapsed;status.TextWrapping=TextWrapping.Wrap;status.Margin=new Thickness(0,8,0,0);title.Children.Add(status);top.Children.Add(title);Children.Add(top);
-      var body=new StackPanel();body.Children.Add(MainWindow.LText("收到的文件",18));list.Margin=new Thickness(0,14,0,0);body.Children.Add(list);empty.TextWrapping=TextWrapping.Wrap;body.Children.Add(empty);var sentTitle=MainWindow.LText("发送任务",18);sentTitle.Margin=new Thickness(0,28,0,14);body.Children.Add(sentTitle);body.Children.Add(outgoing);body.Children.Add(sentEmpty);
+      main=owner;filter=ChatRow.Filter(owner);
+      RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});RowDefinitions.Add(new RowDefinition());
+      RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+      var top=new DockPanel{Margin=new Thickness(0,0,0,14)};
+      var refresh=MainWindow.LButton("刷新",()=>main.Run(Refresh));DockPanel.SetDock(refresh,Dock.Right);top.Children.Add(refresh);
+      DockPanel.SetDock(filter,Dock.Right);top.Children.Add(filter);filter.SelectionChanged+=delegate{FilterRows();};
+      var title=new StackPanel();title.Children.Add(MainWindow.LText("暂存文件",26));status.Visibility=Visibility.Collapsed;
+      status.TextWrapping=TextWrapping.Wrap;title.Children.Add(status);top.Children.Add(title);Children.Add(top);
+      var body=new StackPanel();body.Children.Add(list);empty.TextWrapping=TextWrapping.Wrap;body.Children.Add(empty);
       var scroll=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};SetRow(scroll,1);Children.Add(scroll);
+      var send=MainWindow.LButton("发送文件",delegate{
+        var picker=new OpenFileDialog{Multiselect=true};
+        if(picker.ShowDialog(main)==true)main.ShareFromStaging(picker.FileNames);
+      });
+      send.Style=(Style)main.FindResource("Primary");
+      var footer=new DockPanel();DockPanel.SetDock(send,Dock.Right);footer.Children.Add(send);
+      footer.Children.Add((UIElement)WindowShell.Label("拖入文件或文件夹","upload"));
+      var drop=new Border{CornerRadius=new CornerRadius(16),Padding=new Thickness(16,8,10,8),Margin=new Thickness(0,10,0,0),
+        Background=MainWindow.Brush("#FFFFFF"),BorderBrush=MainWindow.Brush("#C7CDF2"),BorderThickness=new Thickness(1),Child=footer,AllowDrop=true};
+      drop.DragOver+=(s,e)=>{e.Handled=true;e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)?DragDropEffects.Copy:DragDropEffects.None;};
+      drop.Drop+=(s,e)=>{e.Handled=true;var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null&&paths.Length>0)main.ShareFromStaging(paths);};
+      SetRow(drop,2);Children.Add(drop);
     }
     public static string Size(double size){return size<1024?size+" B":size<1048576?(size/1024).ToString("0.0")+" KB":size<1073741824?(size/1048576).ToString("0.0")+" MB":(size/1073741824).ToString("0.00")+" GB";}
     public async Task Refresh(){
       if(loading||preview)return;loading=true;
-      try{var incoming=main.Client.Call("stage-list");var sent=main.Client.Call("stage-outgoing-list");await Task.WhenAll(incoming,sent);if(!preview){status.Text="";status.Visibility=Visibility.Collapsed;Display(await incoming);var data=await sent;DisplayRows(Json.Get(data,"outgoing") as IEnumerable ?? Json.Get(data,"files") as IEnumerable ?? data as IEnumerable ?? new object[0],true);}}
+      try{var data=await main.Client.Call("stage-list");if(!preview){status.Visibility=Visibility.Collapsed;Display(data);}}
       catch(Exception ex){status.Visibility=Visibility.Visible;status.Text=MainWindow.DisplayError(ex.Message)+Locale.T(" 点击刷新重试。");}
       finally{loading=false;}
     }
-    public void Display(object data){DisplayRows(Json.Get(data,"files") as IEnumerable??new object[0],false);}
-    StageCard MakeCard(string id,bool sending){
-      var card=new StageCard{ Name=MainWindow.Text("",17), Progress=MainWindow.Text("",12,"#5B6BD5"),Info=MainWindow.Text("",12,"#65748B"),Error=MainWindow.Text("",12,"#C04A5C"),Actions=new StackPanel{Orientation=Orientation.Horizontal}};
-      var content=new StackPanel();var head=new DockPanel();DockPanel.SetDock(card.Progress,Dock.Right);head.Children.Add(card.Progress);card.Name.TextWrapping=TextWrapping.Wrap;head.Children.Add(card.Name);content.Children.Add(head);card.Info.Margin=new Thickness(0,8,0,12);card.Info.TextWrapping=TextWrapping.Wrap;content.Children.Add(card.Info);card.Bar=new ProgressBar{Height=6,Maximum=1,Margin=new Thickness(0,0,0,12),Foreground=MainWindow.Brush("#5B6BD5"),Background=MainWindow.Brush("#ECEEFC")};content.Children.Add(card.Bar);content.Children.Add(card.Actions);card.Error.TextWrapping=TextWrapping.Wrap;card.Error.Margin=new Thickness(0,12,0,0);content.Children.Add(card.Error);
-      card.View=new Border{Child=content,Background=MainWindow.Brush("#FFFFFF"),CornerRadius=new CornerRadius(20),Padding=new Thickness(22),Margin=new Thickness(0,0,0,14),BorderBrush=MainWindow.Brush("#DFE5EF"),BorderThickness=new Thickness(1)};
-      (sending?sentCards:cards).Add(id,card);(sending?outgoing:list).Children.Add(card.View);return card;
+    void FilterRows(){
+      foreach(var c in cards.Values)c.View.Visibility=filter.SelectedIndex<=0||c.Peer==(string)filter.SelectedItem?Visibility.Visible:Visibility.Collapsed;
     }
-    static string StateLabel(object row,bool sending){
-      string state=Json.Text(row,"state");double received=Json.Number(row,"received",0),size=Json.Number(row,"size",0);
-      if(!sending && (state=="receiving" || state=="sending"))return Locale.Format("传输中 {0}%",Math.Min(100,Math.Max(0,100*received/Math.Max(1,size))).ToString("0"));
-      return Locale.T(UiText.TransferState(state,sending,received,size));
-    }
-    void DisplayRows(IEnumerable data,bool sending){
-      var entries=sending?sentCards:cards;var panel=sending?outgoing:list;var seen=new HashSet<string>();
-      foreach(var row in data){string id=Json.Text(row,"id"),state=Json.Text(row,"state");seen.Add(id);StageCard card;if(!entries.TryGetValue(id,out card))card=MakeCard(id,sending);card.Data=row;card.Name.Text=Json.Text(row,"name");card.Progress.Text=StateLabel(row,sending);
-        card.Bar.Visibility=(state=="sending"||state=="receiving")?Visibility.Visible:Visibility.Collapsed;
-        card.Bar.Value=Math.Min(1,Math.Max(0,Json.Number(row,"received",0)/Math.Max(1,Json.Number(row,"size",0))));
-        card.Info.Text=(sending?Locale.T("发送到 ")+Json.Text(row,"targetName"):Locale.T("来自 ")+Json.Text(row,"sourceName"))+" · "+Size(Json.Number(row,"size",0))+" · "+(Json.Text(row,"type")=="folder"?Locale.T("文件夹"):Locale.T("文件"))+" · "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(Json.Number(row,"created",0)).ToLocalTime().ToString("MM-dd HH:mm");
-        if(!card.Busy){if(card.State!=state){card.State=state;card.LocalError="";BuildActions(card,id,sending);}card.Error.Text=card.LocalError!=""?card.LocalError:MainWindow.DisplayErrorOrEmpty(Json.Text(row,"error"));}
+    public void Display(object data){
+      var seen=new HashSet<string>();
+      foreach(bool sending in new[]{false,true}){
+        foreach(var row in Json.Get(data,sending?"outgoing":"files") as IEnumerable??new object[0]){
+          string id=Json.Text(row,"id"),key=(sending?"out:":"in:")+id;seen.Add(key);
+          StageCard card;
+          if(!cards.TryGetValue(key,out card))cards.Add(key,card=MakeCard(row,sending));
+          UpdateCard(card,row,id);
+        }
       }
-      foreach(string id in entries.Keys.Where(id=>!seen.Contains(id)).ToArray()){if(entries[id].Busy)continue;panel.Children.Remove(entries[id].View);entries.Remove(id);}
-      (sending?sentEmpty:empty).Visibility=entries.Count==0?Visibility.Visible:Visibility.Collapsed;
+      foreach(var key in cards.Keys.Where(k=>!seen.Contains(k)&&!cards[k].Busy).ToArray()){
+        list.Children.Remove(cards[key].View);cards.Remove(key);
+      }
+      int i=0;
+      foreach(var card in cards.Values.OrderByDescending(c=>c.Created)){
+        if(list.Children.Count<=i||list.Children[i]!=card.View){
+          list.Children.Remove(card.View);list.Children.Insert(i,card.View);
+        }
+        i++;
+      }
+      ChatRow.Populate(filter,cards.Values.Select(c=>c.Peer));FilterRows();
+      empty.Visibility=cards.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
-    Button ActionButton(StageCard card,string title,Func<Task> action){var button=MainWindow.LButton(title,()=>main.Run(()=>Perform(card,action)));button.Margin=new Thickness(0,0,10,0);card.Actions.Children.Add(button);return button;}
-    async Task Perform(StageCard card,Func<Task> action){if(card.Busy)return;card.Busy=true;card.Actions.IsEnabled=false;card.LocalError="";card.Error.Text="";try{await action();}catch(Exception ex){card.LocalError=MainWindow.DisplayError(ex.Message);card.Error.Text=card.LocalError;}finally{card.Busy=false;card.Actions.IsEnabled=true;}await Refresh();}
+    StageCard MakeCard(object row,bool sending){
+      var c=new StageCard{Sending=sending,Name=MainWindow.Text(Json.Text(row,"name"),15),Progress=MainWindow.Text("",12,"#5B6BD5"),
+        Info=MainWindow.Text("",12,"#65748B"),Meta=MainWindow.Text("",12,"#65748B"),Error=MainWindow.Text("",12,"#C04A5C"),Actions=new WrapPanel()};
+      c.Name.TextWrapping=TextWrapping.Wrap;c.Name.FontWeight=FontWeights.SemiBold;
+      var stack=new StackPanel{MinWidth=300};var head=new DockPanel();
+      string ext=System.IO.Path.GetExtension(c.Name.Text).TrimStart('.').ToUpperInvariant();
+      bool folder=Json.Text(row,"type")=="folder";
+      var badge=MainWindow.Text(ext,12,ext=="PDF"?"#C04A5C":ext=="ZIP"?"#9A6E1F":"#5B6BD5");
+      badge.FontWeight=FontWeights.Bold;badge.HorizontalAlignment=HorizontalAlignment.Center;
+      c.Icon=new Border{Width=46,Height=46,CornerRadius=new CornerRadius(10),Background=MainWindow.Brush(ext=="PDF"?"#FBE9EC":ext=="ZIP"?"#FBF1DE":sending?"#FFFFFF":"#ECEEFC"),
+        Margin=new Thickness(0,0,12,0),ClipToBounds=true,Child=folder||ext.Length==0||ext.Length>5?WindowShell.Glyph(folder?"files":"file",24):badge};
+      head.Children.Add(c.Icon);
+      var labels=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+      labels.Children.Add(c.Name);c.Progress.Margin=new Thickness(0,4,0,0);labels.Children.Add(c.Progress);
+      head.Children.Add(labels);stack.Children.Add(head);
+      c.Bar=new ProgressBar{BorderThickness=new Thickness(0),Height=7,Maximum=1,Margin=new Thickness(0,10,0,0),Foreground=MainWindow.Brush("#5B6BD5"),Background=MainWindow.Brush("#DFE5EF")};
+      stack.Children.Add(c.Bar);c.Info.TextWrapping=TextWrapping.Wrap;c.Info.Margin=new Thickness(0,6,0,0);stack.Children.Add(c.Info);
+      c.Error.TextWrapping=TextWrapping.Wrap;stack.Children.Add(c.Error);stack.Children.Add(c.Actions);
+      c.View=ChatRow.Wrap(stack,c.Meta,sending,!sending&&main.IsPhone(Json.Text(row,"source")));return c;
+    }
+    static readonly System.Threading.SemaphoreSlim imageSlots=new System.Threading.SemaphoreSlim(2);
+    async Task Thumbnail(StageCard card,string id){
+      await imageSlots.WaitAsync();
+      try{
+        var response=await main.Client.Call("stage-thumbnail",new{id=id,sending=card.Sending});
+        var file=Json.Text(response,"path");if(String.IsNullOrEmpty(file))return;
+        var bitmap=await Task.Run(delegate{
+          using(var stream=File.OpenRead(file)){
+            if(stream.Length>32*1024*1024)return null;
+            var probe=System.Windows.Media.Imaging.BitmapFrame.Create(stream,System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,System.Windows.Media.Imaging.BitmapCacheOption.None);
+            if((long)probe.PixelWidth*probe.PixelHeight>64000000||probe.PixelHeight>probe.PixelWidth*12L)return null;
+            stream.Position=0;
+            var img=new System.Windows.Media.Imaging.BitmapImage();img.BeginInit();
+            img.CacheOption=System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;img.StreamSource=stream;
+            img.DecodePixelWidth=120;img.EndInit();img.Freeze();return img;
+          }
+        });
+        if(bitmap!=null)card.Icon.Child=new Image{Source=bitmap,Stretch=Stretch.UniformToFill};
+      }catch(Exception){ /* The typed badge remains if the original is no longer available. */ }
+      finally{imageSlots.Release();}
+    }
+    void UpdateCard(StageCard c,object row,string id){
+      c.Data=row;c.Created=Json.Number(row,"created",0);c.Peer=Json.Text(row,c.Sending?"targetName":"sourceName");
+      c.Meta.Text=(c.Sending?Locale.T("本机")+" → ":"")+c.Peer+"   "+ChatRow.Time(c.Created);
+      string state=Json.Text(row,"state");bool active=state=="sending"||state=="receiving";
+      double size=Json.Number(row,"size",0),done=Json.Number(row,"received",0),rate=Json.Number(row,"bytesPerSecond",0);
+      c.Bar.Visibility=c.Info.Visibility=active?Visibility.Visible:Visibility.Collapsed;
+      c.Bar.IsIndeterminate=active&&(size<=0||(c.Sending&&done==0));
+      c.Bar.Value=Math.Min(1,Math.Max(0,done/Math.Max(1,size)));
+      string label=Locale.T(UiText.TransferState(state,c.Sending,done,size));
+      if(active&&!c.Bar.IsIndeterminate)label=Locale.T(c.Sending?"发送中 · ":"传输中 · ")+(100*c.Bar.Value).ToString("0")+"%";
+      c.Progress.Text=(active?"":Size(size)+"   ·   ")+label;
+      c.Progress.Foreground=MainWindow.Brush(state=="ready"||state=="completed"?"#2F8566":state=="failed"?"#C04A5C":"#5B6BD5");
+      c.Info.Text=c.Bar.IsIndeterminate?Size(size):Size(done)+" / "+Size(size);
+      if(rate>0&&done<size)c.Info.Text+="    "+Size(rate)+"/s  ·  "+Locale.Format("剩余 {0} 秒",Math.Ceiling((size-done)/rate).ToString());
+      if(!preview&&!c.Requested&&(state=="ready"||c.Sending)&&System.Text.RegularExpressions.Regex.IsMatch(c.Name.Text,@"\.(png|jpe?g|webp)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)){
+        c.Requested=true;main.Run(()=>Thumbnail(c,id));
+      }
+      if(!c.Busy){
+        if(c.State!=state){c.State=state;c.LocalError="";BuildActions(c,id,c.Sending);}
+        c.Error.Text=c.LocalError!=""?c.LocalError:MainWindow.DisplayErrorOrEmpty(Json.Text(row,"error"));
+        c.Error.Visibility=c.Error.Text==""?Visibility.Collapsed:Visibility.Visible;
+      }
+    }
+    Button ActionButton(StageCard card,string title,Func<Task> action){var button=MainWindow.LButton(title,()=>main.Run(()=>Perform(card,action)));ChatRow.Compact(button);card.Actions.Children.Add(button);return button;}
+    async Task Perform(StageCard card,Func<Task> action){if(card.Busy)return;card.Busy=true;card.Actions.IsEnabled=false;card.LocalError="";card.Error.Text="";try{await action();}catch(Exception ex){card.LocalError=MainWindow.DisplayError(ex.Message);card.Error.Text=card.LocalError;card.Error.Visibility=Visibility.Visible;}finally{card.Busy=false;card.Actions.IsEnabled=true;}await Refresh();}
     void BuildActions(StageCard card,string id,bool sending){
       card.Actions.Children.Clear();string state=card.State;
       if(sending){

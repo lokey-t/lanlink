@@ -54,6 +54,12 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
     },
     'stage-start':a=>{if(!service.staging.rows.has(a.id))throw Error('暂存文件不存在');service.staging.start(a.id).catch(e=>service.log(e.message));return {message:'接收请求已提交'};},
     'stage-ready':a=>service.staging.ready(a.id),
+    'stage-thumbnail':async a=>{
+      if (!nativeVideoSurface) throw Error('仅限本机');
+      const item = a.sending ? service.staging.sent.get(a.id) : await service.staging.ready(a.id);
+      if (!item || item.type !== 'file' || !/\.(png|jpe?g|webp)$/i.test(item.name)) return {};
+      return {path:a.sending ? item.rootLocation : item.path};
+    },
     'stage-remove':a=>service.staging.remove(a.id),
     'clipboard-upload':()=>service.clipboardSync.uploadNow(),
     'clipboard-download':()=>service.clipboardSync.downloadNow(),

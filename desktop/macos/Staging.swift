@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -107,22 +108,189 @@ import UniformTypeIdentifiers
     }
 }
 
-struct StagingView:View {
-    @ObservedObject var model:Model
-    var body:some View {
-        VStack(alignment:.leading,spacing:20) {
-            HStack { Text(L("暂存文件")).font(.system(size:26,weight:.semibold)); Spacer(); Button(L("刷新")) { Task { await model.refreshStaging() } } }
-            Text(L("接收文件 · 使用“保存到…”或拖到文件夹保存")).font(.caption).foregroundStyle(.secondary)
-            ScrollView { LazyVStack(spacing:14) {
-                if !model.outgoingFiles.isEmpty {
-                    Text(L("发送记录")).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(model.outgoingFiles, id: \.masterChoiceID) { row in OutgoingStagingCard(model: model, row: row) }
-                    Divider(); Text(L("接收文件")).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if model.stagedFiles.isEmpty { Text(L("暂存区是空的，其他设备发送的文件会出现在这里。")).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(20) }
-                ForEach(model.stagedFiles,id:\.masterChoiceID) { row in StagingCard(model:model,row:row) }
-            } }
+struct ChatBubble<Content: View>: View {
+    let mine: Bool
+    let phone: Bool
+    let name: String
+    let timestamp: Double
+    @ViewBuilder var content: () -> Content
+
+    private var avatar: some View {
+        Image(systemName: phone ? "iphone" : "desktopcomputer")
+            .font(.system(size: 17)).foregroundStyle(Palette.muted)
+            .frame(width: 36, height: 36).background(Palette.accentSoft, in: Circle()).padding(.top, 21)
+    }
+    var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: mine ? 16 : 5, bottomLeadingRadius: 16,
+                                           bottomTrailingRadius: 16, topTrailingRadius: mine ? 5 : 16)
+        let date = Date(timeIntervalSince1970: timestamp / 1000)
+        HStack(alignment: .top, spacing: 10) {
+            if mine { Spacer(minLength: 24) } else { avatar }
+            VStack(alignment: mine ? .trailing : .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    Text(name).lineLimit(1)
+                    if !Calendar.current.isDateInToday(date) { Text(date, style: .date) }
+                    Text(date, style: .time)
+                }.font(.caption).foregroundStyle(Palette.muted).padding(.horizontal, 4)
+                content().padding(.horizontal, 16).padding(.vertical, 12)
+                    .background(mine ? Palette.accentSoft : Palette.card, in: shape)
+                    .overlay(shape.strokeBorder(mine ? Palette.accentLine : Palette.line))
+            }.frame(maxWidth: 500, alignment: mine ? .trailing : .leading)
+            if mine { avatar } else { Spacer(minLength: 24) }
+        }.frame(maxWidth: .infinity)
+    }
+}
+
+struct ChatDeviceMenu: View {
+    let names: [String]
+    @Binding var selected: String
+    var body: some View {
+        Menu {
+            Button(L("全部设备")) { selected = "" }
+            ForEach(Array(Set(names)).sorted(), id: \.self) { name in
+                Button(name) { selected = name }
+            }
+        } label: {
+            Text(selected.isEmpty ? L("全部设备") : selected).lineLimit(1)
+        }.frame(width: 144)
+        .onChange(of: names, initial: true) { _, values in
+            if !values.contains(selected) { selected = "" }
+        }
+    }
+}
+
+private struct Transfer: Identifiable {
+    let row: [String:Any]
+    let sending: Bool
+    var id: String { (sending ? "out:" : "in:") + row.masterChoiceID }
+    var peer: String { row[sending ? "targetName" : "sourceName"] as? String ?? L("设备") }
+    var created: Double { row["created"] as? Double ?? 0 }
+}
+
+struct StagingView: View {
+    @ObservedObject var model: Model
+    @State private var filter = ""
+    private var transfers: [Transfer] {
+        let incoming = model.stagedFiles.map { Transfer(row: $0, sending: false) }
+        let outgoing = model.outgoingFiles.map { Transfer(row: $0, sending: true) }
+        return (incoming + outgoing).sorted { $0.created > $1.created }
+    }
+    private func pickFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { model.chooseShareDevice(panel.urls) }
+    }
+    var body: some View {
+        let items = transfers
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(L("暂存文件")).font(.system(size: 26, weight: .semibold))
+                Spacer()
+                ChatDeviceMenu(names: items.map(\.peer), selected: $filter)
+                Button(L("刷新")) { Task { await model.refreshStaging() } }
+            }
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    if items.isEmpty {
+                        Text(L("暂存区是空的，其他设备发送的文件会出现在这里。")).foregroundStyle(Palette.muted).padding(20)
+                    }
+                    ForEach(items.filter { filter.isEmpty || $0.peer == filter }) { item in
+                        let source = item.row["source"] as? String
+                        let phone = !item.sending && model.devices.contains { $0.id == source && $0.platform == "android" }
+                        ChatBubble(mine: item.sending, phone: phone,
+                                   name: item.sending ? L("本机") + " → " + item.peer : item.peer, timestamp: item.created) {
+                            if item.sending { OutgoingStagingCard(model: model, row: item.row) }
+                            else { StagingCard(model: model, row: item.row) }
+                        }
+                    }
+                }.padding(.trailing, 8)
+            }
+            HStack {
+                Label(L("拖入文件或文件夹"), systemImage: "tray.and.arrow.down").foregroundStyle(Palette.muted)
+                Spacer()
+                Button(action: pickFiles) { Label(L("发送文件"), systemImage: "plus") }
+                    .buttonStyle(.borderedProminent).tint(Palette.accent).controlSize(.large)
+            }.padding(12).background(Palette.card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.accentLine, style: StrokeStyle(dash: [5,4])))
+            .dropDestination(for: URL.self) { urls, _ in
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                model.chooseShareDevice(files)
+                return true
+            }
         }.buttonStyle(FlatButtonStyle()).task { await model.refreshStaging() }
+    }
+}
+
+private struct TransferHeader: View {
+    @ObservedObject var model: Model
+    let row: [String:Any]
+    let sending: Bool
+    let status: String
+    @State private var thumbnail: NSImage?
+    private var name: String { row["name"] as? String ?? L("文件") }
+    private var ext: String { (name as NSString).pathExtension.uppercased() }
+    private var state: String { row["state"] as? String ?? "" }
+    private func bytes(_ n: Double) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+    }
+    private var badge: some View {
+        ZStack {
+            if let thumbnail {
+                Image(nsImage: thumbnail).resizable().scaledToFill()
+            } else if row["type"] as? String == "folder" {
+                Image(systemName: "folder.fill").font(.title).foregroundStyle(Palette.warning)
+            } else if ext.isEmpty || ext.count > 5 {
+                Image(systemName: "doc").font(.title).foregroundStyle(Palette.accent)
+            } else {
+                Text(ext).font(.system(size: 12, weight: .bold)).minimumScaleFactor(0.7)
+                    .foregroundStyle(ext == "PDF" ? Palette.danger : ext == "ZIP" ? Palette.warning : Palette.accent)
+            }
+        }.frame(width: 46, height: 46).background(sending ? Palette.card : Palette.accentSoft)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .task(id: state) {
+            guard thumbnail == nil, sending || state == "ready", ["PNG","JPG","JPEG","WEBP"].contains(ext),
+                  (row["size"] as? Double ?? 0) <= 33554432,
+                  let result = try? await model.call("stage-thumbnail", ["id": row.masterChoiceID, "sending": sending]),
+                  let path = result["path"] as? String else { return }
+            let image = await Task.detached(priority: .utility) { () -> CGImage? in
+                guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+                let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 160] as CFDictionary
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, opts)
+            }.value
+            if let image, !Task.isCancelled { thumbnail = NSImage(cgImage: image, size: .zero) }
+        }
+    }
+    var body: some View {
+        let size = row["size"] as? Double ?? 0
+        let done = row["received"] as? Double ?? 0
+        let rate = row["bytesPerSecond"] as? Double ?? 0
+        let complete = ["ready","completed","complete"].contains(state)
+        let active = state == "receiving" || state == "sending"
+        HStack(spacing: 12) {
+            badge
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.headline).lineLimit(3).truncationMode(.middle).help(name)
+                Text((active ? "" : bytes(size) + "  ·  ") + L(status)).font(.caption)
+                    .foregroundStyle(complete ? Palette.success : state == "failed" ? Palette.danger : Palette.accent)
+            }
+        }
+        if active {
+            if size <= 0 || (sending && done == 0) {
+                ProgressView().progressViewStyle(.linear).tint(Palette.accent)
+            } else {
+                ProgressView(value: min(size, max(0,done)), total: size).tint(Palette.accent)
+                HStack {
+                    Text(bytes(done) + " / " + bytes(size))
+                    Spacer()
+                    if rate > 0 && done < size {
+                        Text(bytes(rate) + "/s · " + LF("剩余 {0} 秒", String(Int(ceil((size-done)/rate)))))
+                    }
+                }.font(.caption).foregroundStyle(Palette.muted)
+            }
+        }
     }
 }
 struct StagingCard:View {
@@ -131,10 +299,8 @@ struct StagingCard:View {
     var state:String { row["state"] as? String ?? "pending" }
     var status:String { if state=="ready" { return "已接收" }; if state=="receiving" { let received=row["received"] as? Double ?? 0,size=max(1,row["size"] as? Double ?? 0); return LF("传输中 · {0}%", String(Int(received*100/size))) }; return state=="pending" ? "待传输":state=="queued" ? "等待传输":state=="cancelled" ? "已取消":"传输失败" }
     var body:some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack { Image(systemName:row["type"] as? String=="folder" ? "folder":"doc").foregroundStyle(Palette.accent); Text(row["name"] as? String ?? "文件").font(.headline).lineLimit(2); Spacer(); Text(L(status)).font(.caption).foregroundStyle(.secondary) }
-            HStack { Text(row["sourceName"] as? String ?? "设备"); Text(ByteCountFormatter.string(fromByteCount:Int64(row["size"] as? Double ?? 0),countStyle:.file)); Text(Date(timeIntervalSince1970:(row["created"] as? Double ?? 0)/1000),style:.time) }.font(.caption).foregroundStyle(.secondary)
-            if state == "receiving" { ProgressView(value: row["received"] as? Double ?? 0, total: max(1, row["size"] as? Double ?? 0)).tint(Palette.accent) }
+        VStack(alignment:.leading,spacing:10) {
+            TransferHeader(model:model,row:row,sending:false,status:status)
             HStack(spacing:12) {
                 if state=="ready" {
                     Button(L("保存到…")) { model.saveStaged(row) }
@@ -146,7 +312,7 @@ struct StagingCard:View {
             }.disabled(model.stageBusy.contains(id))
             if state == "ready" { StagedDragOut(model: model, id: id).frame(width: 160, height: 30).disabled(model.stageBusy.contains(id)) }
             if let error=row["error"] as? String,!error.isEmpty { Text(Model.displayMessage(error)).font(.caption).foregroundStyle(Palette.danger) }
-        }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(Palette.card,in:RoundedRectangle(cornerRadius:20)).overlay(RoundedRectangle(cornerRadius:20).stroke(Palette.line))
+        }.frame(minWidth:280,alignment:.leading).buttonStyle(.borderless)
     }
 }
 
@@ -166,16 +332,14 @@ struct OutgoingStagingCard: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Text(row["name"] as? String ?? "文件").font(.headline); Spacer(); Text(L(status)).font(.caption) }
-            Text(LF("发送到“{0}”", row["targetName"] as? String ?? L("设备")) + " · " + ByteCountFormatter.string(fromByteCount: Int64(row["size"] as? Double ?? 0), countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-            if state == "sending" { ProgressView(value: row["received"] as? Double ?? 0, total: max(1, row["size"] as? Double ?? 0)).tint(Palette.accent) }
+            TransferHeader(model:model,row:row,sending:true,status:status)
             if let error = row["error"] as? String, !error.isEmpty { Text(Model.displayMessage(error)).font(.caption).foregroundStyle(Palette.danger) }
             HStack {
                 if state == "failed" || state == "cancelled" { Button(L("重新发送")) { model.stageAction("stage-outgoing-retry", id) } }
                 if !["ready", "completed", "complete", "cancelled"].contains(state) { Button(L("取消发送")) { model.stageAction("stage-outgoing-cancel", id) } }
                 if ["failed", "cancelled", "completed", "complete", "ready"].contains(state) { Button(L("清除记录")) { model.clearOutgoing(row) } }
             }.disabled(model.stageBusy.contains(id))
-        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(Palette.card, in: RoundedRectangle(cornerRadius: 18))
+        }.frame(minWidth:280,alignment:.leading).buttonStyle(.borderless)
     }
 }
 

@@ -3,6 +3,26 @@ import {mkdtemp,mkdir,writeFile,readFile,rm,stat} from 'node:fs/promises';import
 import {Service} from '../src/service.js';import {newToken} from '../src/identity.js';import {validateStage,Staging} from '../src/staging.js';
 import {quicPath} from '../src/quic-native.js';
 import {createActions} from '../src/actions.js';
+
+test('chat thumbnails use local file records and never expose paths in transfer lists',async t=>{
+  const {a,b,dir}=await pair(t);
+  const image=path.join(dir,'photo.jpg'),text=path.join(dir,'notes.txt');
+  await writeFile(image,'fixture');await writeFile(text,'fixture');
+  await a.staging.share(b.config.id,[image,text]);
+  await until(()=>b.staging.list().filter(row=>row.state==='ready').length===2);
+  const send=createActions(a,{nativeVideoSurface:true}),receive=createActions(b,{nativeVideoSurface:true});
+  const {outgoing}=await send('stage-list'),{files}=await receive('stage-list');
+  const id=outgoing.find(row=>row.name==='photo.jpg').id;
+  assert(!JSON.stringify([files,outgoing]).includes('rootLocation'));
+  assert.equal((await send('stage-thumbnail',{id,sending:true})).path,image);
+  await assert.rejects(createActions(a)('stage-thumbnail',{id,sending:true}));
+  for(const row of files){
+    assert.equal(row.bytesPerSecond,0);
+    const result=await receive('stage-thumbnail',{id:row.id});
+    if(row.name==='photo.jpg')assert.equal(result.path,(await b.staging.ready(row.id)).path);
+    else assert.deepEqual(result,{});
+  }
+});
 const pause=ms=>new Promise(r=>setTimeout(r,ms));async function until(f){const end=Date.now()+6000;while(!f()){if(Date.now()>end)throw Error('timeout');await pause(10);}}
 class Native extends EventEmitter{constructor(){super();this.calls=[];this.capabilities={clipboard:true,input:true,screen:true,host:true};}async start(){}async call(m,a){this.calls.push({m,a});return m==='clipboardGet'?{text:'untouched',files:[]}:{};}close(){}}
 test('new group preview closes old inbox, stale decisions do nothing, and accepted downloads continue',async t=>{

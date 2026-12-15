@@ -1500,10 +1500,53 @@ struct Home: View {
     .frame(minWidth: 900, minHeight: 678)
     }
 }
-struct ClipboardHistoryView:View{
-    @ObservedObject var model:Model
-    var records:[[String:Any]]{model.clipboardSettings["history"] as? [[String:Any]] ?? []}
-    var body:some View{VStack(alignment:.leading,spacing:20){Text(L("剪贴板")).font(.system(size:26,weight:.semibold));Text(L("最近 10 分钟 · 最多 30 条文字 · 新内容在前")).font(.caption).foregroundStyle(.secondary);ScrollView{VStack(spacing:12){if records.isEmpty{Text(L("暂无同步记录，复制文字后将在这里出现。")).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)};ForEach(records,id: \.masterChoiceID){record in VStack(alignment:.leading,spacing:14){HStack{Text(record["name"] as? String ?? "设备").font(.caption).foregroundStyle(.secondary);Text(Date(timeIntervalSince1970:(record["at"] as? Double ?? 0)/1000),style:.time).font(.caption).foregroundStyle(.secondary);Spacer();Button(L("复制")){model.clipboardAction("clipboard-copy",["id":record["id"] as? String ?? ""])}};Text(record["text"] as? String ?? "").lineLimit(6).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading);if (record["length"] as? Int ?? 0)>2000{Text(L("长文本预览 · 复制可获取完整内容")).font(.caption).foregroundStyle(.secondary)}}.padding(20).background(Palette.card,in:RoundedRectangle(cornerRadius:18)).overlay(RoundedRectangle(cornerRadius:18).stroke(Palette.line))}}}.buttonStyle(FlatButtonStyle())}}
+struct ClipboardHistoryView: View {
+    @ObservedObject var model: Model
+    @State private var filter = ""
+    var records: [[String:Any]] { model.clipboardSettings["history"] as? [[String:Any]] ?? [] }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(L("剪贴板")).font(.system(size: 26,weight: .semibold))
+                Spacer()
+                ChatDeviceMenu(names: records.compactMap { $0["name"] as? String }, selected: $filter)
+                Button(L("刷新")) { Task { await model.refresh() } }
+            }
+            Text(L("最近 10 分钟 · 最多 30 条文字 · 新内容在前")).font(.caption).foregroundStyle(Palette.muted)
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    if records.isEmpty {
+                        Text(L("暂无同步记录，复制文字后将在这里出现。")).foregroundStyle(Palette.muted)
+                    }
+                    ForEach(records.filter { filter.isEmpty || ($0["name"] as? String) == filter }, id: \.masterChoiceID) { record in
+                        clipboardBubble(record)
+                    }
+                }.padding(.trailing,8)
+            }
+        }.buttonStyle(FlatButtonStyle())
+    }
+
+    private func clipboardBubble(_ record: [String:Any]) -> some View {
+        let source = record["source"] as? String ?? ""
+        let mine = !source.isEmpty && source == (model.state["id"] as? String)
+        let phone = !mine && model.devices.contains { $0.id == source && $0.platform == "android" }
+        let name = mine ? L("本机") : (record["name"] as? String ?? L("设备"))
+        let text = record["text"] as? String ?? ""
+        return ChatBubble(mine: mine, phone: phone, name: name, timestamp: record["at"] as? Double ?? 0) {
+            HStack(spacing: 18) {
+                VStack(alignment: .leading,spacing: 6) {
+                    Text(text).lineLimit(6).textSelection(.enabled)
+                        .foregroundStyle(text.hasPrefix("https://") || text.hasPrefix("http://") ? Palette.accent : Palette.ink)
+                    if (record["length"] as? Int ?? 0) > 2000 {
+                        Text(L("长文本预览 · 复制可获取完整内容")).font(.caption).foregroundStyle(Palette.muted)
+                    }
+                }
+                Button { model.clipboardAction("clipboard-copy",["id":record.masterChoiceID]) }
+                    label: { Label(L("复制"),systemImage:"doc.on.doc") }
+                    .buttonStyle(.plain).foregroundStyle(Palette.accent).fixedSize()
+            }
+        }
+    }
 }
 struct BuildInformationView: View {
     let build: [String: Any]

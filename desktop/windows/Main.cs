@@ -1228,8 +1228,50 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       popup.Closed+=delegate{timer.Stop();};
       clipboardToast=popup;popup.IsOpen=true;timer.Start();
     }
-    void ShowClipboardPage(){Navigate(clipboardNavigation);HideContent();if(clipboardPage==null){clipboardPage=SimplePage("剪贴板",out clipboardBody);((Grid)pageSurface.Child).Children.Add(clipboardPage);}clipboardPage.Visibility=Visibility.Visible;clipboardSignature="";RefreshClipboardPage();}
-    void RefreshClipboardPage(){var history=Json.Get(Json.Get(State,"clipboardSettings"),"history") as IEnumerable ?? new object[0];string sig=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(history);if(sig==clipboardSignature)return;clipboardSignature=sig;clipboardBody.Children.Clear();var hint=LText("最近 10 分钟 · 最多 30 条文字 · 新内容在前",13,"#65748B");hint.Margin=new Thickness(0,0,0,18);clipboardBody.Children.Add(hint);int count=0;foreach(var entry in history){count++;string id=Json.Text(entry,"id");var card=new StackPanel();var meta=new DockPanel();var copy=LButton("复制",()=>Run(async()=>{var result=await Client.Call("clipboard-copy",new{id=id});Toast(Json.Text(result,"message"));}));DockPanel.SetDock(copy,Dock.Right);meta.Children.Add(copy);double at=Json.Number(entry,"at",0);meta.Children.Add(Text(Json.Text(entry,"name")+" · "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(at).ToLocalTime().ToString("HH:mm:ss"),12,"#65748B"));card.Children.Add(meta);var content=Text(Json.Text(entry,"text"),14);content.TextWrapping=TextWrapping.Wrap;content.MaxHeight=120;content.Margin=new Thickness(0,14,0,4);card.Children.Add(content);if(Json.Number(entry,"length",0)>2000)card.Children.Add(LText("长文本预览 · 复制可获取完整内容",12,"#65748B"));clipboardBody.Children.Add(new Border{CornerRadius=new CornerRadius(18),Background=MainWindow.Brush("#FFFFFF"),BorderBrush=Brush("#DFE5EF"),BorderThickness=new Thickness(1),Padding=new Thickness(20),Margin=new Thickness(0,0,0,12),Child=card});}if(count==0)clipboardBody.Children.Add(LText("暂无同步记录，复制文字后将在这里出现。",14,"#65748B"));}
+    ComboBox clipboardFilter;
+    internal bool IsPhone(string id){return devices.Any(d=>d.Id==id&&d.Platform=="android");}
+    internal void ShareFromStaging(string[] paths){
+      var picker=new FileShareWindow(this,paths,devices);picker.Show();picker.Activate();
+    }
+    void ShowClipboardPage(){
+      Navigate(clipboardNavigation);HideContent();
+      if(clipboardPage==null){
+        clipboardPage=SimplePage("剪贴板",out clipboardBody);
+        clipboardFilter=ChatRow.Filter(this);clipboardFilter.HorizontalAlignment=HorizontalAlignment.Right;
+        clipboardFilter.VerticalAlignment=VerticalAlignment.Top;
+        clipboardFilter.SelectionChanged+=delegate{if(!updatingClipboard)RefreshClipboardPage();};
+        clipboardPage.Children.Add(clipboardFilter);((Grid)pageSurface.Child).Children.Add(clipboardPage);
+      }
+      clipboardPage.Visibility=Visibility.Visible;clipboardSignature="";RefreshClipboardPage();
+    }
+    bool updatingClipboard;
+    void RefreshClipboardPage(){
+      var history=(Json.Get(Json.Get(State,"clipboardSettings"),"history") as IEnumerable??new object[0]).Cast<object>().ToArray();
+      string sig=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(history)+":"+clipboardFilter.SelectedIndex;
+      if(sig==clipboardSignature)return;
+      updatingClipboard=true;
+      try{ChatRow.Populate(clipboardFilter,history.Select(e=>Json.Text(e,"name")));}finally{updatingClipboard=false;}
+      clipboardSignature=sig;clipboardBody.Children.Clear();
+      var hint=LText("最近 10 分钟 · 最多 30 条文字 · 新内容在前",13,"#65748B");hint.Margin=new Thickness(0,0,0,16);clipboardBody.Children.Add(hint);
+      foreach(var entry in history){
+        string id=Json.Text(entry,"id"),source=Json.Text(entry,"source"),name=Json.Text(entry,"name"),value=Json.Text(entry,"text");
+        if(clipboardFilter.SelectedIndex>0&&name!=(string)clipboardFilter.SelectedItem)continue;
+        bool mine=source!=""&&source==Json.Text(State,"id");
+        var meta=Text((mine?Locale.T("本机"):name)+"   "+ChatRow.Time(Json.Number(entry,"at",0)),12,"#65748B");
+        var card=new StackPanel{MinWidth=230};var line=new DockPanel();
+        Button copy=null;
+        copy=LButton("复制",()=>Run(async()=>{
+          var result=await Client.Call("clipboard-copy",new{id=id});Toast(Json.Text(result,"message"));
+          copy.Content="✓ "+Locale.T("已复制");copy.IsEnabled=false;await Task.Delay(1400);copy.Content=Locale.T("复制");copy.IsEnabled=true;
+        }));
+        ChatRow.Compact(copy);copy.Margin=new Thickness(14,0,0,0);DockPanel.SetDock(copy,Dock.Right);line.Children.Add(copy);
+        var content=Text(value,14,value.StartsWith("https://")||value.StartsWith("http://")?"#5B6BD5":"#202C43");
+        content.TextWrapping=TextWrapping.Wrap;content.MaxHeight=120;line.Children.Add(content);card.Children.Add(line);
+        if(Json.Number(entry,"length",0)>2000)card.Children.Add(LText("长文本预览 · 复制可获取完整内容",12,"#65748B"));
+        clipboardBody.Children.Add(ChatRow.Wrap(card,meta,mine,!mine&&IsPhone(source)));
+      }
+      if(history.Length==0)clipboardBody.Children.Add(LText("暂无同步记录，复制文字后将在这里出现。",14,"#65748B"));
+    }
     void MarkSettingsDirty() { if (loadingSettings) return; settingsDirty = true; settingsStatus.Text = Locale.T("有未保存的更改 · 切换页面会保留草稿"); }
     void LoadSettingsDraft() {
       loadingSettings = true; UpdateLanguageChoice();
@@ -1589,8 +1631,14 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       controlledBanner.Visibility = Visibility.Collapsed;
       stagingNavigation.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));await stagingPage.Refresh();
       if(stagingPage.Visibility!=Visibility.Visible||devicePage.Visibility!=Visibility.Collapsed)throw new Exception("Staging must be an embedded sidebar page");
-      var stageFixture=new {files=new[]{new{id="preview-ready",name="季度汇总与项目资料.zip",state="ready",type="file",sourceName="小米 15 · 界面示例",size=5200011,created=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds,error="",received=5200011,count=1},new{id="preview-pending",name="待传输文件夹",state="pending",type="folder",sourceName="MacBook Pro · 界面示例",size=1800011,created=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds,error="",received=0,count=3}}};stagingPage.SetPreview(new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(stageFixture)));
-      await Dispatcher.InvokeAsync(delegate{UpdateLayout();},DispatcherPriority.Render);if(stagingPage.RowCount!=2)throw new Exception("Ready and pending staging cards must be visible");SavePreview((FrameworkElement)Content,"native-staging.png");
+      double nowMs=(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds;
+      var stageFixture=new {files=new object[]{
+        new{id="preview-progress",name="设计素材.zip",state="receiving",type="file",sourceName="MacBook Pro",size=524288000,created=nowMs,received=356515840,bytesPerSecond=20971520},
+        new{id="preview-ready",name="项目说明.pdf",state="ready",type="file",sourceName="小米 15",size=2500011,created=nowMs-300000,received=2500011},
+        new{id="preview-pending",name="待传输文件夹",state="pending",type="folder",sourceName="MacBook Pro",size=1800011,created=nowMs-400000,received=0}},
+        outgoing=new[]{new{id="preview-out",name="湖畔日落.jpg",state="completed",type="file",targetName="MacBook Pro",size=6000011,created=nowMs-120000,received=6000011}}};
+      stagingPage.SetPreview(new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(stageFixture)));
+      await Dispatcher.InvokeAsync(delegate{UpdateLayout();},DispatcherPriority.Render);if(stagingPage.RowCount!=3)throw new Exception("Ready and pending staging cards must be visible");SavePreview((FrameworkElement)Content,"native-staging.png");
       FileShareShell.Enqueue(new[]{System.IO.Path.Combine(DataDir,"文件 测试.txt"),System.IO.Path.Combine(DataDir,"资料文件夹")});var queued=FileShareShell.Drain().ToArray();if(queued.Length!=1||queued[0].Length!=2||FileShareShell.Drain().Any())throw new Exception("Shell share IPC must preserve multi-path Unicode payloads and drain once");
       var sharePreview=new FileShareWindow(this,new[]{System.IO.Path.Combine(DataDir,"季度汇总.zip")},devices);sharePreview.Show();await Dispatcher.InvokeAsync(delegate{sharePreview.UpdateLayout();},DispatcherPriority.Render);SavePreview((FrameworkElement)sharePreview.Content,"native-file-share.png");sharePreview.Close();
       informationNavigation.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -1698,7 +1746,14 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       clipboardUploadOption.IsChecked=false;await SaveSettings();if(clipboardQuick.Visibility!=Visibility.Visible || clipboardShortcutOption.IsChecked!=true)throw new Exception("A saved shortcut choice must return when an automatic direction is disabled");
       await Client.Call("clipboard",new{text="界面示例 · 已同步的文字可以一键复制。"});State=await Client.Call("state");ShowClipboardPage();
       if(clipboardBody.Children.Count<2 || clipboardPage.Visibility!=Visibility.Visible || devicePage.Visibility!=Visibility.Collapsed)throw new Exception("Clipboard history must have its own navigation page");
+      var clipboardSettings=Json.Map(Json.Get(State,"clipboardSettings"));var realHistory=Json.Get(clipboardSettings,"history");
+      var sampleMessages=new[]{new{id="preview-a",source="remote",name="MacBook Pro",at=nowMs,text="周五下午三点开会，记得带上最新的设计稿。"},
+        new{id="preview-b",source=Json.Text(State,"id"),name="本机",at=nowMs-60000,text="https://example.com/design"},
+        new{id="preview-c",source="remote",name="工作电脑",at=nowMs-120000,text="npm run build"}};
+      var serializerPreview=new System.Web.Script.Serialization.JavaScriptSerializer();
+      clipboardSettings["history"]=serializerPreview.DeserializeObject(serializerPreview.Serialize(sampleMessages));RefreshClipboardPage();
       await Dispatcher.InvokeAsync(delegate{UpdateLayout();},DispatcherPriority.Render);SavePreview((FrameworkElement)Content,"native-clipboard.png");
+      clipboardSettings["history"]=realHistory;RefreshClipboardPage();
       var records=Json.Get(Json.Get(State,"clipboardSettings"),"history") as IEnumerable;string clipboardRecord="";foreach(var record in records){clipboardRecord=Json.Text(record,"id");break;}var copied=await Client.Call("clipboard-copy",new{id=clipboardRecord});if(Json.Text(copied,"message")=="")throw new Exception("Copy history must provide a Toast result");
       await ManualClipboard("clipboard-download");await Dispatcher.InvokeAsync(delegate{UpdateLayout();},DispatcherPriority.Render);SavePreview((FrameworkElement)Content,"native-clipboard-toast.png");if(clipboardToast==null || !clipboardToast.IsOpen)throw new Exception("Manual sync Toast missing");clipboardToast.IsOpen=false;
       Settings();clipboardUploadOption.IsChecked=true;clipboardDownloadOption.IsChecked=true;clipboardShortcutOption.IsChecked=false;await SaveSettings();
