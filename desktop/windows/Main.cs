@@ -180,6 +180,11 @@ namespace LanLink.Desktop {
       permissionsNavigation.Content=WindowShell.Label("本组设备权限","permissions");adbNavigation.Content=WindowShell.Label("安卓授权","adb");
       foreach(var item in new[] { stagingNavigation, permissionsNavigation, adbNavigation, qualityNavigation }) { item.HorizontalContentAlignment=HorizontalAlignment.Left; item.Height=46; item.Margin=new Thickness(0,0,0,8); item.BorderThickness=new Thickness(0); item.Background=Brushes.Transparent; nav.Children.Add(item); }
       clipboardNavigation=Button("",ShowClipboardPage);clipboardNavigation.Content=WindowShell.Label("剪贴板","clipboard");clipboardNavigation.HorizontalContentAlignment=HorizontalAlignment.Left;clipboardNavigation.Height=46;clipboardNavigation.Background=Brushes.Transparent;clipboardNavigation.BorderThickness=new Thickness(0);clipboardNavigation.Margin=new Thickness(0,0,0,8);nav.Children.Add(clipboardNavigation);
+      audioNavigation=Button("",ShowAudio);
+      audioNavigation.Content=WindowShell.Label("音频共享","wave");
+      audioNavigation.HorizontalContentAlignment=HorizontalAlignment.Left;
+      audioNavigation.BorderThickness=new Thickness(0);
+      audioNavigation.Background=Brushes.Transparent;audioNavigation.Margin=new Thickness(0,0,0,8);nav.Children.Add(audioNavigation);
       var settings = Button("", Settings); settingsNavigation = settings; settings.Content = WindowShell.Label("设置", "settings"); settings.HorizontalContentAlignment = HorizontalAlignment.Left; settings.Height = 46; settings.BorderThickness = new Thickness(0); settings.Background = Brushes.Transparent; nav.Children.Add(settings);
       developerOptionsNavigation = Button("", ShowDeveloperOptions);
       developerOptionsNavigation.Content = WindowShell.Label("开发者选项", "settings");
@@ -189,7 +194,7 @@ namespace LanLink.Desktop {
       developerOptionsNavigation.Margin = new Thickness(0, 8, 0, 0);
       developerOptionsNavigation.Visibility = File.Exists(DeveloperOptionsPath) ? Visibility.Visible : Visibility.Collapsed;
       nav.Children.Add(developerOptionsNavigation);
-      foreach(var navigation in new[]{homeNavigation,stagingNavigation,permissionsNavigation,adbNavigation,clipboardNavigation,qualityNavigation,settingsNavigation,informationNavigation,developerOptionsNavigation}){navigation.Height=double.NaN;navigation.MinHeight=46;navigation.Padding=new Thickness(8,6,8,6);}
+      foreach(var navigation in new[]{homeNavigation,stagingNavigation,permissionsNavigation,adbNavigation,clipboardNavigation,audioNavigation,qualityNavigation,settingsNavigation,informationNavigation,developerOptionsNavigation}){navigation.Height=double.NaN;navigation.MinHeight=46;navigation.Padding=new Thickness(8,6,8,6);}
       bodySurface = new Border { CornerRadius = new CornerRadius(22), Background = Brush("#F9FBFE"), Padding = new Thickness(26, 25, 26, 12), Margin = new Thickness(0, 0, 16, 16) }; Grid.SetColumn(bodySurface, 1); grid.Children.Add(bodySurface); pageSurface = bodySurface;
       var pageLayout = new Grid(); pageLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); pageLayout.RowDefinitions.Add(new RowDefinition()); bodySurface.Child = pageLayout;
       var notification = new DockPanel(); restartServiceButton = LButton("重启设备服务", () => Run(RestartService)); restartServiceButton.Visibility = Visibility.Collapsed; restartServiceButton.Margin = new Thickness(12,0,0,0); DockPanel.SetDock(restartServiceButton,Dock.Right); notification.Children.Add(restartServiceButton);
@@ -362,7 +367,7 @@ namespace LanLink.Desktop {
           else NotifyTransient(Locale.T("已安装更新")+" "+Json.Text(updateResult,"version"));
         }
         if(renderUpdate!=null)renderUpdate(updateInfo);
-RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardSettings"),"showShortcuts")?Visibility.Visible:Visibility.Collapsed;if(clipboardPage!=null && clipboardPage.Visibility==Visibility.Visible)RefreshClipboardPage();
+RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardSettings"),"showShortcuts")?Visibility.Visible:Visibility.Collapsed;if(clipboardPage!=null && clipboardPage.Visibility==Visibility.Visible)RefreshClipboardPage();
         var shutdownAt = Json.Number(State, "shutdownAt", 0);
         shutdownNotice = shutdownAt > 0 ? Locale.T("收到关机请求，请点击本机设备菜单中的“取消关机”撤销。剩余 ") + Math.Max(0, Math.Ceiling((shutdownAt - (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds) / 1000)) + Locale.T(" 秒") : "";
         UpdateNotificationBanner();
@@ -882,8 +887,9 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       if (active != informationNavigation) developerUnlockClicks = 0;
       if (developerOptionsPage != null) developerOptionsPage.Visibility = Visibility.Collapsed;
       if(qualityPage!=null)qualityPage.Visibility=Visibility.Collapsed;
-      foreach(var item in new[] {homeNavigation,permissionsNavigation,adbNavigation,settingsNavigation,informationNavigation,clipboardNavigation,stagingNavigation,qualityNavigation,developerOptionsNavigation}) if(item!=null) item.Background=item==active?Brush("#E1E4FA"):Brushes.Transparent;
+      foreach(var item in new[] {homeNavigation,permissionsNavigation,adbNavigation,settingsNavigation,informationNavigation,clipboardNavigation,audioNavigation,stagingNavigation,qualityNavigation,developerOptionsNavigation}) if(item!=null) item.Background=item==active?Brush("#E1E4FA"):Brushes.Transparent;
       if(stagingPage!=null)stagingPage.Visibility=Visibility.Collapsed;
+      if(audioPage!=null)audioPage.Visibility=Visibility.Collapsed;
       if(clipboardPage!=null)clipboardPage.Visibility=Visibility.Collapsed;
       if(adbHub!=null) adbHub.Visibility=Visibility.Collapsed;
       if(informationPage!=null) informationPage.Visibility=Visibility.Collapsed;
@@ -1744,6 +1750,21 @@ RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(State,"clipboardS
       Settings();clipboardUploadOption.IsChecked=true;clipboardDownloadOption.IsChecked=true;await SaveSettings();
       if(clipboardShortcutOption.Visibility!=Visibility.Collapsed || clipboardQuick.Visibility!=Visibility.Collapsed)throw new Exception("Both automatic directions must hide the shortcut preference and home actions");
       clipboardUploadOption.IsChecked=false;await SaveSettings();if(clipboardQuick.Visibility!=Visibility.Visible || clipboardShortcutOption.IsChecked!=true)throw new Exception("A saved shortcut choice must return when an automatic direction is disabled");
+      ShowAudio();UpdateLayout();
+      if(audioPage.Visibility!=Visibility.Visible || audioBody.Children.Count<2 || devicePage.Visibility!=Visibility.Collapsed)throw new Exception("Audio route page did not render");
+      var audioOriginal=Json.Get(State,"audioRoutes");
+      var audioSerializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+      Json.Map(State)["audioRoutes"]=audioSerializer.DeserializeObject(audioSerializer.Serialize(new object[]{
+        new{id="study",name="书房电脑",local=true,ready=true,mic="study",@out="study",controller=""},
+        new{id="living",name="客厅电脑",ready=true,mic="study",@out="study",controller="study"},
+        new{id="mobile",name="随身笔记本",ready=true,mic="mobile",@out="mobile",controller=""}
+      }));
+      RefreshAudio();UpdateLayout();
+      var firstCard=(DockPanel)audioBody.Children.OfType<Border>().First().Child;
+      if(((StackPanel)firstCard.Children[2]).Children.Count!=2)throw new Exception("Expected two pairs at controller");
+      if(audioBody.Children.OfType<Border>().Count()!=3)throw new Exception("Missing audio device rows");
+      SavePreview((FrameworkElement)Content,"native-audio.png");
+      Json.Map(State)["audioRoutes"]=audioOriginal;
       await Client.Call("clipboard",new{text="界面示例 · 已同步的文字可以一键复制。"});State=await Client.Call("state");ShowClipboardPage();
       if(clipboardBody.Children.Count<2 || clipboardPage.Visibility!=Visibility.Visible || devicePage.Visibility!=Visibility.Collapsed)throw new Exception("Clipboard history must have its own navigation page");
       var clipboardSettings=Json.Map(Json.Get(State,"clipboardSettings"));var realHistory=Json.Get(clipboardSettings,"history");

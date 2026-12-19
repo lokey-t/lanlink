@@ -314,6 +314,12 @@ func ensureInputTap() {
 @main struct BridgeMain {
 static func main() {
 if CommandLine.arguments.dropFirst().first == "--video-capture" { StreamVideo.run(CommandLine.arguments.dropFirst(2)) }
+if CommandLine.arguments.contains("--audio-probe") { exit(StreamAudio.virtualDevice() == nil ? 2 : 0) }
+if CommandLine.arguments.contains("--audio-mic") { StreamAudio.microphone() }
+if CommandLine.arguments.contains("--audio-virtual") {
+ do { try StreamAudio.play(virtual: true) } catch { exit(1) }
+ exit(0)
+}
 if CommandLine.arguments.contains("--audio-capture") { StreamAudio.capture() }
 if CommandLine.arguments.contains("--audio-play") {
  do { try StreamAudio.play() } catch { exit(1) }

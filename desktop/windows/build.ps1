@@ -15,6 +15,7 @@ $refs += (Join-Path $PSScriptRoot 'UiLocale.cs')
 $refs += (Join-Path $PSScriptRoot 'EdgeGlow.cs')
 $refs += (Join-Path $PSScriptRoot 'Startup.cs')
 $refs += (Join-Path $PSScriptRoot 'Staging.cs')
+$refs += (Join-Path $PSScriptRoot 'AudioSharing.cs')
 $refs += (Join-Path $PSScriptRoot 'ConnectionQuality.cs')
 $refs += (Join-Path $PSScriptRoot 'FileDragEdges.cs')
 $version = (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version

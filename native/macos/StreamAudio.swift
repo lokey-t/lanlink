@@ -1,6 +1,8 @@
 import AppKit
 import AVFoundation
 import CoreMedia
+import CoreAudio
+import AudioToolbox
 import ScreenCaptureKit
 
 enum StreamAudio {
@@ -68,9 +70,65 @@ enum StreamAudio {
         }
     }
 
-    static func play() throws {
+    static func virtualDevice() -> AudioDeviceID? {
+        var prop = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &prop, 0, nil, &size) == noErr else { return nil }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.stride)
+        guard AudioObjectGetPropertyData(system, &prop, 0, nil, &size, &ids) == noErr else { return nil }
+        prop.mSelector = kAudioObjectPropertyName
+        for id in ids {
+            var name: Unmanaged<CFString>?
+            var bytes = UInt32(MemoryLayout.size(ofValue: name))
+            if AudioObjectGetPropertyData(id, &prop, 0, nil, &bytes, &name) == noErr,
+               let value = name?.takeRetainedValue(), (value as String) == "BlackHole 2ch" { return id }
+        }
+        return nil
+    }
+
+    static func microphone() -> Never {
+        AVCaptureDevice.requestAccess(for: .audio) { allowed in
+            guard allowed else { exit(1) }
+            let engine = AVAudioEngine()
+            let node = engine.inputNode
+            let source = node.outputFormat(forBus: 0)
+            guard source.sampleRate > 0, source.channelCount > 0,
+                  let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 2, interleaved: true),
+                  let converter = AVAudioConverter(from: source, to: target) else { exit(1) }
+            node.installTap(onBus: 0, bufferSize: 960, format: source) { input, _ in
+                var sent = false
+                var error: NSError?
+                let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * sampleRate / source.sampleRate)) + 64
+                guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+                let result = converter.convert(to: output, error: &error) { _, status in
+                    if sent { status.pointee = .noDataNow; return nil }
+                    sent = true
+                    status.pointee = .haveData
+                    return input
+                }
+                guard result != .error else { exit(1) }
+                if let data = output.audioBufferList.pointee.mBuffers.mData, output.frameLength > 0 {
+                    FileHandle.standardOutput.write(Data(bytes: data, count: Int(output.frameLength) * 4))
+                }
+            }
+            do { try engine.start() } catch { exit(1) }
+            withExtendedLifetime(engine) { while true { Thread.sleep(forTimeInterval: 10) } }
+        }
+        dispatchMain()
+    }
+
+    static func play(virtual: Bool = false) throws {
         let input = FileHandle.standardInput
         let engine = AVAudioEngine()
+        if virtual {
+            guard var device = virtualDevice(), let unit = engine.outputNode.audioUnit,
+                  AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                       0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr
+            else { throw CocoaError(.fileNoSuchFile) }
+        }
         let player = AVAudioPlayerNode()
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
         engine.attach(player)

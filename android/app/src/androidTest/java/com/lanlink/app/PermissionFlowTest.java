@@ -213,6 +213,21 @@ public final class PermissionFlowTest extends Instrumentation {
           startActivitySync(
               new Intent(getTargetContext(), MainActivity.class)
                   .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TASK));
+      if (options != null && options.containsKey("audioProbe")) {
+        MainActivity app=(MainActivity)activity;
+        for(int i=0;i<80&&(LinkService.instance==null||LinkService.instance.audioSharing==null);i++)Thread.sleep(100);
+        Field page=MainActivity.class.getDeclaredField("page");page.setAccessible(true);page.set(app,"center");
+        Method render=MainActivity.class.getDeclaredMethod("renderPage");render.setAccessible(true);
+        runOnMainSync(()->{try{render.invoke(app);}catch(Exception e){throw new RuntimeException(e);}});
+        waitForIdleSync();
+        View root=app.getWindow().getDecorView();
+        click(root,"音频共享");waitForIdleSync();
+        check(find(root,"一起移动输入和输出")!=null,"paired grip missing");
+        capture("audio-page");
+        AudioProbe.run(app,options);
+        result.putString("stream","PASS: audio page, real desktop PCM, consent, profiles and stale revision\n");
+        finish(Activity.RESULT_OK,result);return;
+      }
       if (options != null && options.containsKey("chatProbe")) {
         ChatProbe.run(this,(MainActivity)activity);
         result.putString("stream","PASS: transfer and clipboard bubbles\n");

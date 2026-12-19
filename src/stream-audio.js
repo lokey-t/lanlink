@@ -11,15 +11,25 @@ const helper = fileURLToPath(new URL('../native/windows/audio.ps1', import.meta.
 const macBridge = fileURLToPath(new URL('../native/macos/LanLinkBridge', import.meta.url));
 export const audioAvailable = () => process.platform === 'win32' ? existsSync(helper)
   : process.platform === 'darwin' && existsSync(macBridge);
-function audioProcess(capture) {
+export function probeVirtualInput() {
+  return new Promise(resolve => {
+    const p = process.platform==='darwin'
+      ? spawn(macBridge,['--audio-probe'],{stdio:'ignore'})
+      : spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',helper,'-Probe'],{stdio:'ignore',windowsHide:true});
+    const timeout=setTimeout(()=>p.kill(),6000);
+    const finish=ok=>{clearTimeout(timeout);resolve(ok);};
+    p.once('error',()=>finish(false));p.once('exit',code=>finish(code===0));
+  });
+}
+function audioProcess(capture, kind = 'out') {
   const stdio = capture ? ['ignore', 'pipe', 'ignore'] : ['pipe', 'ignore', 'ignore'];
-  if (process.platform === 'darwin') return spawn(macBridge, [capture ? '--audio-capture' : '--audio-play'], { stdio });
+  if (process.platform === 'darwin') return spawn(macBridge, [kind === 'mic' ? (capture ? '--audio-mic' : '--audio-virtual') : (capture ? '--audio-capture' : '--audio-play')], { stdio });
   return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', helper, ...(capture ? ['-Capture'] : [])],
+    '-File', helper, ...(capture ? ['-Capture'] : []), ...(kind === 'mic' ? ['-Microphone'] : [])],
     { windowsHide: true, stdio });
 }
 
-export async function serveAudio(host, authorize) {
+export async function serveAudio(host, authorize, kind = "out", open = audioProcess) {
   const secret = randomBytes(32), sockets = new Set();
   let active, closed = false;
   const server = net.createServer(async socket => {
@@ -49,7 +59,7 @@ export async function serveAudio(host, authorize) {
       heartbeat = setInterval(() => {
         try { authorize(); send('ping', Buffer.alloc(0)); } catch { socket.destroy(); }
       }, 1000);
-      capture = audioProcess(true);
+      capture = open(true,kind);
       capture.once('error', () => socket.destroy());
       capture.once('exit', () => socket.destroy());
       capture.stdout.on('data', chunk => {
@@ -78,7 +88,7 @@ export async function serveAudio(host, authorize) {
   };
 }
 
-export async function playAudio(routes, signal) {
+export async function playAudio(routes, signal, kind = "out", status = ()=>{}, open = audioProcess) {
   let attempt = 0;
   while (!signal.aborted) {
     let connection, player;
@@ -86,7 +96,7 @@ export async function playAudio(routes, signal) {
       const route = routes[attempt++ % routes.length];
       connection = await connectVideo(route.host, route.info, signal, true);
       if (signal.aborted) break;
-      player = audioProcess(false);
+      player = open(false,kind);
       const stop = () => connection.socket.destroy();
       player.once('error', stop);
       player.once('exit', stop);
@@ -95,11 +105,11 @@ export async function playAudio(routes, signal) {
         const frame = await connection.next();
         if (frame.codec === 'ping') continue;
         if (frame.codec !== 'pcm') break;
-        if (player.stdin.writableLength < PCM_PACKET_BYTES * 3) player.stdin.write(frame.data);
+        if (player.stdin.writableLength < PCM_PACKET_BYTES * 3) { player.stdin.write(frame.data); status(true); }
       }
     } catch { /* The video session can continue while audio reconnects. */ }
     finally {
-      connection?.socket.destroy();
+      status(false);connection?.socket.destroy();
       await stopVideoProcess(player);
     }
     try { await delay(1500, undefined, { signal }); } catch { break; }

@@ -399,6 +399,10 @@ final class Ui {
           line(c, 8, 11, 16, 11);
           line(c, 8, 15, 14, 15);
           break;
+        case "audio":
+          line(c,2,10,2,14);line(c,6,6,6,18);line(c,10,3,10,21);
+          line(c,14,7,14,17);line(c,18,5,18,19);line(c,22,10,22,14);
+          break;
         case "touchpad":
           rect(c, 2, 3, 22, 21, 4);
           line(c, 3, 16, 21, 16);

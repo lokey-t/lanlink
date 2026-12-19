@@ -19,6 +19,7 @@ namespace LanLink {
     interface IEndpoints {
       void EnumEndpoints(int flow, uint mask, out IntPtr devices);
       void GetDefaultAudioEndpoint(int flow, int role, out IEndpoint endpoint);
+      void GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IEndpoint endpoint);
     }
 
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -55,17 +56,39 @@ namespace LanLink {
       void ReleaseBuffer(uint frames, uint flags);
     }
 
-    public static void Run(bool capture) {
+    // Only an explicitly identified virtual playback endpoint can receive a mic.
+    // Never fall back to the user's speakers.
+    public static string Cable() {
+      using (var devices = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render")) {
+        if (devices == null) return null;
+        foreach (var id in devices.GetSubKeyNames()) {
+          using (var dev = devices.OpenSubKey(id))
+          using (var props = dev == null ? null : dev.OpenSubKey("Properties")) {
+            if (props == null || Convert.ToInt32(dev.GetValue("DeviceState",0)) != 1) continue;
+            var name = props.GetValue("{a45c254e-df1c-4efd-8020-67d146a850e0},14") as string;
+            if (name != null && name.StartsWith("CABLE Input (VB-Audio",StringComparison.OrdinalIgnoreCase))
+              return "{0.0.0.00000000}." + id;
+          }
+        }
+      }
+      return null;
+    }
+
+    public static void Run(bool capture, bool microphone) {
       var enumerator = (IEndpoints)new EndpointEnumerator();
       IEndpoint endpoint;
-      enumerator.GetDefaultAudioEndpoint(0, 0, out endpoint);
+      if (!capture && microphone) {
+        var cable = Cable();
+        if (cable == null) throw new InvalidOperationException("Install VB-CABLE before using remote microphone input");
+        enumerator.GetDevice(cable, out endpoint);
+      } else enumerator.GetDefaultAudioEndpoint(microphone ? 1 : 0, 0, out endpoint);
       object instance;
       var iid = typeof(IAudioClient).GUID;
       endpoint.Activate(ref iid, 23, IntPtr.Zero, out instance);
       var client = (IAudioClient)instance;
       var format = new WaveFormat {Tag=1,Channels=2,Rate=48000,BytesPerSecond=192000,Alignment=4,Bits=16};
       const uint convert = 0x88000000;
-      client.Initialize(0, convert | (capture ? 0x20000U : 0U), 400000, 0, ref format, IntPtr.Zero);
+      client.Initialize(0, convert | (capture && !microphone ? 0x20000U : 0U), 400000, 0, ref format, IntPtr.Zero);
       if (capture) Capture(client); else Play(client);
     }
 

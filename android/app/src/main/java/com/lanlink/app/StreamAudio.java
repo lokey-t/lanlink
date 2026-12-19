@@ -18,6 +18,7 @@ final class StreamAudio {
     private final JSONObject info;
     private volatile boolean closed;
     private volatile VideoWire wire;
+    volatile boolean playing;
     private final Thread worker;
 
     Player(String host, JSONObject info) {
@@ -46,12 +47,14 @@ final class StreamAudio {
           output.play();
           while (!closed) {
             VideoWire.Frame frame = connection.next(true);
+            if (frame.audio) playing=true;
             if (frame.audio && output.write(frame.data, 0, PACKET, AudioTrack.WRITE_NON_BLOCKING) < 0)
               throw new IOException("声音播放设备不可用");
           }
         } catch (Exception ignored) {
           // Audio failures do not close the picture or input session.
         } finally {
+          playing=false;
           wire = null;
           if (output != null) output.release();
         }
@@ -84,7 +87,10 @@ final class StreamAudio {
     private volatile Socket sourceSocket;
     private volatile ServerSocket sourceServer;
 
-    Host(LinkService service, Wire peer) throws IOException {
+    private final String kind;
+    Host(LinkService service, Wire peer) throws IOException { this(service,peer,null); }
+    Host(LinkService service, Wire peer, String kind) throws IOException {
+      this.kind=kind;
       this.service = service;
       this.peer = peer;
       new Thread(this::run, "lanlink-audio-host").start();
@@ -113,25 +119,55 @@ final class StreamAudio {
     }
 
     private void capture(VideoWire connection) throws Exception {
-      RootCapture capture = service.requireRemoteAudio(peer);
+      if(kind!=null && !service.audioSharing.canSend(peer,kind))return;
+      if("mic".equals(kind)){microphone(connection);return;}
+      RootCapture capture = kind==null ? service.requireRemoteAudio(peer) : null;
       byte[] localSecret = VideoWire.random();
       try (ServerSocket receiver = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
         sourceServer = receiver;
         if (closed) return;
         receiver.setSoTimeout(3500);
-        capture.startAudio(receiver.getLocalPort(), Wire.hex(localSecret));
+        if(kind==null)capture.startAudio(receiver.getLocalPort(), Wire.hex(localSecret));
+        else service.shell.request(Wire.obj("method","startSharedAudio","port",receiver.getLocalPort(),"secret",Wire.hex(localSecret)));
         try (Socket accepted = receiver.accept()) {
           sourceSocket = accepted;
           if (closed) return;
           try (VideoWire input = VideoWire.accept(accepted, localSecret)) {
             while (!closed) {
               VideoWire.Frame frame = input.next(true);
-              if (service.requireRemoteAudio(peer) != capture) return;
+              if (kind==null ? service.requireRemoteAudio(peer)!=capture : !service.audioSharing.canSend(peer,kind)) return;
               connection.send(frame);
             }
           }
         }
       } finally { sourceSocket = null; sourceServer = null; }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private void microphone(VideoWire connection) throws Exception {
+      if(!service.audioSharing.canSend(peer,"mic"))return;
+      int minimum=android.media.AudioRecord.getMinBufferSize(RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
+      android.media.AudioRecord record=new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC,
+          RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,Math.max(PACKET*2,minimum));
+      try {
+        record.startRecording();
+        byte[] mono=new byte[PACKET/2],stereo=new byte[PACKET];
+        while(!closed && service.audioSharing.canSend(peer,"mic")){
+          int offset=0;
+          while(offset<mono.length&&!closed){
+            int n=record.read(mono,offset,mono.length-offset);
+            if(n<=0)return;
+            offset+=n;
+          }
+          if(closed || !service.audioSharing.canSend(peer,"mic"))return;
+          for(int i=0;i<mono.length;i+=2){
+            stereo[2*i]=stereo[2*i+2]=mono[i];
+            stereo[2*i+1]=stereo[2*i+3]=mono[i+1];
+          }
+          VideoWire.Frame packet=new VideoWire.Frame(stereo,1,1,false,false);
+          packet.audio=true;connection.send(packet);
+        }
+      }finally{record.release();}
     }
 
     public void close() {

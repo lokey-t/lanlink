@@ -228,7 +228,7 @@ export class VideoHost {
       const info={protocol:1,id,port:session.server.address().port,key:secret.toString('hex')};
       if(quicVideo){session.rtc=s.quic.video(peer,options.quic);session.active=session.rtc;info.quic=options.quic;session.server.close();session.rtc.onSendDrop=()=>{if(Date.now()-(session.keyAt||0)>1000){session.keyAt=Date.now();session.restart?.();}};startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}
       else if(typeof options.rtc==='string' && options.rtc.length<200000){session.rtc=new RtcVideo();info.rtc=await session.rtc.answer(options.rtc);session.rtc.ready().then(()=>{s.authorize(peer,'screen');if(!this.sessions.has(id))return;session.active=session.rtc;session.server.close();startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}).catch(fail);}
-      if (options.audio === 1 && !s.native.disabled && audioAvailable()) {
+      if (options.audio === 1 && options.audioRouting !== 1 && !s.native.disabled && audioAvailable()) {
         try {
           const audio = await serveAudio(s.options.host || '0.0.0.0', () => {
             if (!this.sessions.has(id)) throw Error('会话已结束');
@@ -268,7 +268,7 @@ export class VideoViewer {
     // Pictures above 1920 are only requested for a raw pixel surface: converting
     // them to JPEG for a compatibility window costs more than the detail gains.
     const cores = availableParallelism();
-    const media = { h264: !!exe && !jpegOnly, maxFps: cores >= 4 ? 60 : 30, maxBitrate: cores >= 8 ? VIDEO_RATE.max : cores >= 4 ? 20000000 : VIDEO_RATE.legacy, maxSide: cores >= 8 && typeof surfaceName === 'string' ? 2560 : 1920, ...(audio && audioAvailable() ? { audio: 1 } : {}) };
+    const media = { audioRouting: 1, h264: !!exe && !jpegOnly, maxFps: cores >= 4 ? 60 : 30, maxBitrate: cores >= 8 ? VIDEO_RATE.max : cores >= 4 ? 20000000 : VIDEO_RATE.legacy, maxSide: cores >= 8 && typeof surfaceName === 'string' ? 2560 : 1920, ...(audio && audioAvailable() ? { audio: 1 } : {}) };
     if(!peer.fastLink&&peer.quicConn&&(this.rtcCooldown.get(id)||0)<Date.now()){try{const channel=randomBytes(4).readUInt32BE()||1;rtc=this.service.quic.video(peer,channel);info=await peer.request('videoOpen',{...media,quic:channel});check();if(info.quic!==channel)throw Error('QUIC 串流未协商');}catch{rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}
     const preferRtc=!rtc&&!this.service.options?.noRtc && !peer.fastLink && peer.info?.capabilities?.rtcVideo===1 && (this.rtcCooldown.get(id)||0)<Date.now();
     if(preferRtc){try{rtc=new RtcVideo();info=await peer.request('videoOpen',{...media,rtc:await rtc.offer()});check();if(!info.rtc)throw Error('对方未提供 RTC');await rtc.accept(info.rtc);await rtc.ready();check();}catch(error){rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}

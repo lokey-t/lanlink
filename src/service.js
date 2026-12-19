@@ -24,6 +24,7 @@ import { InputTransport, selectTransport } from './input-transport.js';
 import { Pairing } from './pairing.js';
 import { Group } from './group.js';
 import { Consent, permissionNames } from './consent.js';
+import { AudioSharing } from './audio-sharing.js';
 import { VideoHost, VideoViewer } from './video.js';
 import { permissionReport, showPermissionGuide, receivePermissionToggle } from './permissions.js';
 import { AdbManager } from './adb.js';
@@ -62,7 +63,7 @@ export class Service extends EventEmitter {
     this.inboundGeneration=0; this.preparedInbound=new WeakMap(); this.stoppedInbound=new WeakMap();
     this.adb = new AdbManager(this); this.links = new LinkManager(this);this.quic=new QuicManager(this); this.adbGuide = new AdbGuide(this); this.access = new Access(this);
     this.outgoingIntents = new Set(); this.screenViewers = new Map(); this.screenTargets = new Map(); this.returning = 0; this.messageTasks = new Set();
-    this.videoHost = new VideoHost(this); this.videoViewer = new VideoViewer(this);this.bulk=new BulkHost(this);
+    this.audioSharing = new AudioSharing(this); this.videoHost = new VideoHost(this); this.videoViewer = new VideoViewer(this);this.bulk=new BulkHost(this);
     this.inputTransport = new InputTransport(this);
     this.externals = new ExternalDevices(this);
     if (this.config.master === undefined && Object.values(this.config.edges || {}).some(Boolean)) this.config.master = true;
@@ -120,7 +121,7 @@ export class Service extends EventEmitter {
       }
       if (prior && !prior.closed) { const preferOutgoing = this.config.id < peer.remote.id; if (peer.outgoing === preferOutgoing && prior.outgoing !== preferOutgoing) { this.peers.set(peer.remote.id, peer); prior.close(); } else { peer.close(); return; } }
       this.peers.set(peer.remote.id, peer); this.links.wrap(peer); peer.lastSeen = Date.now(); this.log('已建立加密连接');
-      this.clipboardSync.sendInventory(peer);if (this.config.permissions.clipboard && this.canShareClipboard(peer.remote.id) && this.clipboardSync.latest?.source === this.config.id) peer.send({ type: 'clipboard', offer: this.clipboardSync.latest });
+      this.audioSharing.schedule(); this.clipboardSync.sendInventory(peer);if (this.config.permissions.clipboard && this.canShareClipboard(peer.remote.id) && this.clipboardSync.latest?.source === this.config.id) peer.send({ type: 'clipboard', offer: this.clipboardSync.latest });
     });
     peer.on('message', m => {
       this.trackTask(this.message(peer, m).catch(e => this.log(e.message)));
@@ -128,7 +129,7 @@ export class Service extends EventEmitter {
     peer.on('closed', () => {
       this.sockets.delete(peer);
       if (this.peers.get(peer.remote?.id) !== peer) return;
-      this.peers.delete(peer.remote.id);this.staging.disconnected(peer.remote.id);
+      this.peers.delete(peer.remote.id);this.audioSharing.schedule();this.staging.disconnected(peer.remote.id);
       this.screenViewers.delete(peer.remote.id); this.screenTargets.delete(peer.remote.id);
       for (const intent of this.outgoingIntents) if (intent.id === peer.remote.id) intent.cancelled = true;
       if (this.controlIntent?.id === peer.remote.id || this.controlIntent?.hostId === peer.remote.id) this.controlIntent.cancelled = true;
@@ -253,6 +254,7 @@ export class Service extends EventEmitter {
     if(!this.currentPeer(peer))return;
     peer.lastSeen = Date.now();
     if (this.group.excluded(peer.remote.id)) { peer.close(); return; }
+    if (m.type === 'audio-state') return this.audioSharing.receive(peer,m);
     if (m.type === 'group-dissolved') { await this.group.acceptDissolution(m.notice); return; }
     if (m.type === 'group-members') { await this.group.merge(m);if(!this.currentPeer(peer))return;await initializeMaster(this);await initializeLayout(this);return; }
     if (m.type === 'group-removed') { await this.leaveGroup(); return; }
@@ -317,6 +319,7 @@ export class Service extends EventEmitter {
   async handle(peer, method, a) {
     if (this.group.excluded(peer.remote.id)) throw Error('设备已移出组');
     if (!this.currentPeer(peer)) throw Error('设备连接已结束');
+    if (method === 'audio-route') return this.audioSharing.change(a,peer);
     if (method === 'hid-link-status') {
       await this.inputTransport.refresh();
       return { connected:this.currentPeer(peer) && this.inputTransport.connected(peer.remote.id),
@@ -387,9 +390,9 @@ export class Service extends EventEmitter {
       if (this.owner && this.owner.id !== peer.remote.id && this.owner.until > Date.now()) throw new Error('CONTROL_CONFLICT: 设备正在被其他来源控制');
       if (method === 'prepare') return { ready: true };
       this.preparedInbound.delete(peer);
-      this.clearInboundEdge();this.owner = { id: peer.remote.id, until: Date.now() + 4000, pointer:a.pointer===true, transport:bluetooth?'bluetooth':'network', game:a.game===true&&a.pointer===true&&!bluetooth, edgeSession:session, glowSeq:0 }; return this.native.capabilities;
+      this.clearInboundEdge();this.owner = { id: peer.remote.id, until: Date.now() + 4000, pointer:a.pointer===true, screen:a.screen===true, transport:bluetooth?'bluetooth':'network', game:a.game===true&&a.pointer===true&&!bluetooth, edgeSession:session, glowSeq:0 }; this.audioSharing.schedule(); return this.native.capabilities;
     }
-    if (method === 'release') { if(a.edgeSession && (this.owner?.id!==peer.remote.id||this.owner.edgeSession!==a.edgeSession))return {}; this.screenViewers.delete(peer.remote.id); if (this.owner?.id === peer.remote.id) { if(!a.edgeExit || !this.inboundEdge(peer,a.edgeExit,true))this.clearInboundEdge();this.owner = null; await this.native.call('release'); } return {}; }
+    if (method === 'release') { if(a.edgeSession && (this.owner?.id!==peer.remote.id||this.owner.edgeSession!==a.edgeSession))return {}; this.screenViewers.delete(peer.remote.id); if (this.owner?.id === peer.remote.id) { if(!a.edgeExit || !this.inboundEdge(peer,a.edgeExit,true))this.clearInboundEdge();this.owner = null; this.audioSharing.schedule(); await this.native.call('release'); } return {}; }
     if (method === 'keepControl') { this.requireOwner(peer, true, a.edgeSession); if (this.owner.transport !== 'bluetooth') await this.native.call('heartbeat'); return {}; }
     if (method === 'input') {
       this.requireOwner(peer); const input = gameInput(this, validateInput(a));
@@ -850,6 +853,7 @@ export class Service extends EventEmitter {
     return this.getPeer(id).request('paste', { offer: this.clipboard }, 120000);
   }
   async tick() {
+    this.audioSharing.tick();
     this.staging.tick().catch(()=>{});
     this.access.poll().catch(()=>{});
     this.externals.tick();
@@ -899,14 +903,14 @@ export class Service extends EventEmitter {
   }
   configure(run){const work=(this.configurationWork||Promise.resolve()).catch(()=>{}).then(run);this.configurationWork=work;return work;}
   settings(a) {return this.configure(()=>applySettings(this,a));}
-  state() { return { gameMode:this.config.gameMode===true,externalDevices:this.externals.list(),externalAdd:this.externals.addNotice(),mouseDevices:mouseDevices(this),inputTransport:this.inputTransport.state(), update:this.updater?.state(),updateChannel:this.updater?.channel()??'stable',autoCheckUpdates:this.config.autoCheckUpdates!==false, buildInfo, language:languagePreference(this.config.language), theme:['system','dark','light'].includes(this.config.theme)?this.config.theme:'system', clipboardSettings:this.clipboardSync.state(), masterId:masterSelection(this)?.id||(this.config.master?this.config.id:""), masterDevices:masterChoices(this), edgeGlowHideAway:!!this.config.edgeGlowHideAway, switchMode:this.config.switchMode||"dwell", edgeHotkey:this.config.edgeHotkey||"ctrl-alt", edgeGlowEnabled: this.config.edgeGlow !== false, edgeTransition: this.edgeTransition, id: this.config.id, name: this.config.name, groupId: this.group.data.id, groupEstablished: this.group.established, groupMemberCount: Object.keys(this.group.data.members).length, account: this.group.data.id, controlEnded: this.controlEnded, fallbackNotice: this.fallbackNotice, stageIncoming:this.staging.incoming(), adbGuide: this.adbGuide.notice, adbAuthorization: this.adb.authorizationNotice(), accessNotice: this.access.notice, viewers: [...new Set([...this.videoHost.sessions.values()].map(s => s.peer.remote.id).concat(this.liveScreens(this.screenViewers)))], port: this.port, dwell: this.config.dwell ?? 100, edges: layoutEdges(this), reachableEdges:reachableLayoutEdges(this), layout:layoutSelection(this),layoutDevices:layoutDevices(this),consentRequests: this.consent.list(), deviceGrants: this.config.deviceGrants, permissionNotice: this.permissionNotice, permissions: this.config.permissions, master: !!this.config.master, capabilities: this.native.capabilities, knownDevices: this.config.knownDevices || {}, peers: [...this.peers].map(([id, p]) => ({ id, ...p.info, address: p.socket.remoteAddress, transport: this.links.status(p), access: p.access || {status:"未就绪",permissions:{}} })), active: this.active, pendingControl: this.controlIntent?.id, owner: this.owner?.id, shutdownAt: this.shutdownAt, transfer: this.transfer, clipboard: this.clipboard ? { source: this.clipboard.source, files: this.clipboard.files.length, textLength: this.clipboard.text.length } : null, logs: this.logs }; }
+  state() { return { audioRoutes:this.audioSharing.state(),gameMode:this.config.gameMode===true,externalDevices:this.externals.list(),externalAdd:this.externals.addNotice(),mouseDevices:mouseDevices(this),inputTransport:this.inputTransport.state(), update:this.updater?.state(),updateChannel:this.updater?.channel()??'stable',autoCheckUpdates:this.config.autoCheckUpdates!==false, buildInfo, language:languagePreference(this.config.language), theme:['system','dark','light'].includes(this.config.theme)?this.config.theme:'system', clipboardSettings:this.clipboardSync.state(), masterId:masterSelection(this)?.id||(this.config.master?this.config.id:""), masterDevices:masterChoices(this), edgeGlowHideAway:!!this.config.edgeGlowHideAway, switchMode:this.config.switchMode||"dwell", edgeHotkey:this.config.edgeHotkey||"ctrl-alt", edgeGlowEnabled: this.config.edgeGlow !== false, edgeTransition: this.edgeTransition, id: this.config.id, name: this.config.name, groupId: this.group.data.id, groupEstablished: this.group.established, groupMemberCount: Object.keys(this.group.data.members).length, account: this.group.data.id, controlEnded: this.controlEnded, fallbackNotice: this.fallbackNotice, stageIncoming:this.staging.incoming(), adbGuide: this.adbGuide.notice, adbAuthorization: this.adb.authorizationNotice(), accessNotice: this.access.notice, viewers: [...new Set([...this.videoHost.sessions.values()].map(s => s.peer.remote.id).concat(this.liveScreens(this.screenViewers)))], port: this.port, dwell: this.config.dwell ?? 100, edges: layoutEdges(this), reachableEdges:reachableLayoutEdges(this), layout:layoutSelection(this),layoutDevices:layoutDevices(this),consentRequests: this.consent.list(), deviceGrants: this.config.deviceGrants, permissionNotice: this.permissionNotice, permissions: this.config.permissions, master: !!this.config.master, capabilities: this.native.capabilities, knownDevices: this.config.knownDevices || {}, peers: [...this.peers].map(([id, p]) => ({ id, ...p.info, address: p.socket.remoteAddress, transport: this.links.status(p), access: p.access || {status:"未就绪",permissions:{}} })), active: this.active, pendingControl: this.controlIntent?.id, owner: this.owner?.id, shutdownAt: this.shutdownAt, transfer: this.transfer, clipboard: this.clipboard ? { source: this.clipboard.source, files: this.clipboard.files.length, textLength: this.clipboard.text.length } : null, logs: this.logs }; }
   async stopInbound() {
     if(this.stoppingInbound)return;
     this.stoppingInbound=true;
     this.inboundGeneration++;
     const owner=this.owner;
     const viewers=new Set([...this.videoHost.sessions.values()].map(s=>s.peer.remote.id).concat(this.liveScreens(this.screenViewers)));
-    this.screenViewers.clear();this.clearInboundEdge();this.owner=null;
+    this.screenViewers.clear();this.clearInboundEdge();this.owner=null;this.audioSharing.schedule();
     try {
       for (const [id,peer] of this.peers) {
         const activeSession=owner?.id===id?owner.edgeSession:null;
@@ -925,6 +929,7 @@ export class Service extends EventEmitter {
     } finally { this.stoppingInbound=false;this.emit('change'); }
   }
   async groupChanged() {
+    this.audioSharing.reset();
     this.changingGroup = true;this.externals.reset();await applyLocalMouse(this);this.inputTransport.masterChanged();await initializeMaster(this);await initializeLayout(this);await this.quic.reset();this.bulk.closeAll();
     try {
     if (this.controlIntent) this.controlIntent.cancelled = true; for (const intent of this.outgoingIntents) intent.cancelled = true; this.screenTargets.clear(); this.screenViewers.clear(); this.fallbackNotice = null;
@@ -942,5 +947,5 @@ export class Service extends EventEmitter {
   async leaveGroup() {
     this.pairing?.hide(); const { newToken } = await import('./identity.js'); this.config.token = newToken(); delete this.config.group; this.group.close(); this.group = new Group(this);this.clipboardSync=new ClipboardSync(this); this.config.knownDevices = {}; this.config.deviceGrants = {}; this.config.edges = {};delete this.config.layout;delete this.config.masterSelection;this.config.master=false;await initializeMaster(this);await initializeLayout(this);await saveConfig(this.dir, this.config); await this.groupChanged(); this.group.start(); this.log('本设备已移出组，需要重新配对');
   }
-  async close() { this.updater?.close(); this.closing = true;for(const item of this.connecting.values())item.socket.destroy();this.quic.close();this.bulk.closeAll(); clearInterval(this.adbTimer); clearInterval(this.linkTimer); await this.links.close(); this.group.close(); clearInterval(this.heartbeat); clearInterval(this.edgeTimer); this.cancelShutdown(); await Promise.all([this.videoHost.closeAll(), this.videoViewer.closeAll()]); await this.returnLocal(); this.stopDiscovery?.(); await this.pairing?.close(); for (const p of this.sockets) p.close(); if (this.server) await new Promise(r => this.server.close(r)); await Promise.allSettled([...this.messageTasks]); await this.native.close(); await this.staging.close(); await saveConfig(this.dir, this.config); }
+  async close() { this.audioSharing.close(); this.updater?.close(); this.closing = true;for(const item of this.connecting.values())item.socket.destroy();this.quic.close();this.bulk.closeAll(); clearInterval(this.adbTimer); clearInterval(this.linkTimer); await this.links.close(); this.group.close(); clearInterval(this.heartbeat); clearInterval(this.edgeTimer); this.cancelShutdown(); await Promise.all([this.videoHost.closeAll(), this.videoViewer.closeAll()]); await this.returnLocal(); this.stopDiscovery?.(); await this.pairing?.close(); for (const p of this.sockets) p.close(); if (this.server) await new Promise(r => this.server.close(r)); await Promise.allSettled([...this.messageTasks]); await this.native.close(); await this.staging.close(); await saveConfig(this.dir, this.config); }
 }

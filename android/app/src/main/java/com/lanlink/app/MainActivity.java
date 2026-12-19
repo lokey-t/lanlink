@@ -2388,6 +2388,7 @@ public class MainActivity extends Activity {
   static String fileSize(long size){if(size<1024)return size+" B";if(size<1024*1024)return String.format(java.util.Locale.ROOT,"%.1f KB",size/1024.0);if(size<1024L*1024*1024)return String.format(java.util.Locale.ROOT,"%.1f MB",size/1048576.0);return String.format(java.util.Locale.ROOT,"%.2f GB",size/1073741824.0);}
   private String centerKey() {
     LinkService service = LinkService.instance;
+    if(centerSelection.equals("audio"))return service==null||service.audioSharing==null?"audio":service.audioSharing.rows().toString();
     if(centerSelection.equals("clipboard"))return clipboardHistoryKey();
     StringBuilder value=new StringBuilder(centerSelection);
     if(centerSelection.equals("files")&&service!=null&&service.staging!=null){
@@ -2430,8 +2431,8 @@ public class MainActivity extends Activity {
     functions.setClipChildren(true);
     functions.setClipToPadding(true);
     functions.setGravity(Gravity.CENTER);
-    String[] keys = {"files", "clipboard", "touchpad"};
-    String[] titles = {Language.t("文件暂存区"), Language.t("剪贴板"), Language.t("触控板")};
+    String[] keys = {"files", "clipboard", "audio", "touchpad"};
+    String[] titles = {Language.t("文件暂存区"), Language.t("剪贴板"), Language.t("音频共享"), Language.t("触控板")};
     for (int i = 0; i < keys.length; i++) {
       final String key = keys[i];
       View tile = ui.controlTile(key, titles[i], key.equals(centerSelection), phoneLandscape, () -> {
@@ -2458,6 +2459,14 @@ public class MainActivity extends Activity {
   }
   private void refreshCenter(){
     if(centerContent==null||!page.equals("center"))return;meters.clear();centerContent.removeAllViews();layout=centerContent;centerSignature=centerKey();
+    if(centerSelection.equals("audio")){
+      LinkService s=LinkService.instance;
+      if(s!=null&&s.audioSharing!=null)new AudioPanel(this,ui,s.audioSharing,a->run(()->{
+        s.audioSharing.change(a,null);
+        main.post(()->{toast("音频设置已保存");if(centerSelection.equals("audio"))refreshCenter();});
+      })).render(layout);
+      return;
+    }
     if(centerSelection.equals("clipboard")){clipboardPage();return;}
     if(centerSelection.equals("touchpad")){touchpadDevicesPage();return;}
     renderTransfers(LinkService.instance);

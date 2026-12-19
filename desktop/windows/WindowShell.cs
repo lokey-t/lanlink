@@ -48,6 +48,9 @@ namespace LanLink.Desktop {
         case "refresh": geometry="M20,9 A8,8 0 1 0 20,15 M20,4 L20,9 L15,9"; break;
         case "clipboard-upload": geometry="M8,5 L5,5 Q3,5 3,7 L3,20 Q3,22 5,22 L14,22 Q16,22 16,20 L16,18 M7,2 L12,2 Q13,2 13,3 L13,6 L6,6 L6,3 Q6,2 7,2 M6,11 L11,11 M6,15 L10,15 M19,15 L19,4 M15,8 L19,4 L23,8";break;
         case "clipboard-download": geometry="M8,5 L5,5 Q3,5 3,7 L3,20 Q3,22 5,22 L14,22 Q16,22 16,20 L16,18 M7,2 L12,2 Q13,2 13,3 L13,6 L6,6 L6,3 Q6,2 7,2 M6,11 L11,11 M6,15 L10,15 M19,4 L19,15 M15,11 L19,15 L23,11";break;
+        case "audio-mic": geometry="M9,5 A3,3 0 0 1 15,5 L15,12 A3,3 0 0 1 9,12 Z M5,10 L5,12 A7,7 0 0 0 19,12 L19,10 M12,19 L12,22 M9,22 L15,22";break;
+        case "audio-out": geometry="M3,9 L7,9 L12,4 L12,20 L7,15 L3,15 Z M16,8 Q20,12 16,16 M19,5 Q25,12 19,19";break;
+        case "wave": geometry="M2,10 L2,14 M6,6 L6,18 M10,3 L10,21 M14,7 L14,17 M18,5 L18,19 M22,10 L22,14"; break;
         case "clipboard": geometry="M8,6 L5,6 L5,21 L19,21 L19,6 L16,6 M9,3 L15,3 L15,8 L9,8 Z M8,12 L16,12 M8,16 L14,16"; break;
         case "plus": geometry = "M12,5 L12,19 M5,12 L19,12"; break;
         case "close": geometry = "M6,6 L18,18 M6,18 L18,6"; break;

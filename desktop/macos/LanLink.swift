@@ -477,6 +477,9 @@ struct Device: Identifiable, Equatable {
             Task { try? await Task.sleep(nanoseconds: 130_000_000_000); if let promise = pending.removeValue(forKey: id) { promise.resume(throwing: failure("操作超时")) } }
         }
     }
+    var sharingMicrophone: Bool {
+        (state["audioRoutes"] as? [[String:Any]] ?? []).contains { $0["micSharing"] as? Bool == true }
+    }
     var clipboardSettings:[String:Any]{state["clipboardSettings"] as? [String:Any] ?? [:]}
     func clipboardAction(_ method: String, _ args: [String: Any] = [:]) {
         Task {
@@ -1418,6 +1421,7 @@ struct Home: View {
                     SidebarItem(title: L("安卓授权"), icon: "iphone.gen3.radiowaves.left.and.right", selected: model.sidebarPage == "adb") { navigate("adb") }
                     SidebarItem(title: L("连接质量分析"), icon: "chart.xyaxis.line", selected: model.sidebarPage == "quality") { navigate("quality") }
                     SidebarItem(title: L("剪贴板"), icon: "doc.on.clipboard", selected: model.sidebarPage == "clipboard") { navigate("clipboard") }
+                    SidebarItem(title: L(model.sharingMicrophone ? "麦克风共享中" : "音频共享"), icon: "waveform", selected: model.sidebarPage == "audio") { navigate("audio") }
                     SidebarItem(title: L("设置"), icon: "gearshape", selected: model.sidebarPage == "settings") { navigate("settings") }
                     if model.developerOptionsEnabled {
                         SidebarItem(title: L("开发者选项"), icon: "hammer", selected: model.sidebarPage == "developer") { navigate("developer") }
@@ -1445,6 +1449,7 @@ struct Home: View {
             if model.sidebarPage=="quality"{ConnectionQualityView(model:model)}
             if model.sidebarPage=="staging"{StagingView(model:model)}
             if model.sidebarPage=="clipboard"{ClipboardHistoryView(model:model)}
+            if model.sidebarPage=="audio"{AudioSharingView(model:model)}
             if model.sidebarPage == "information" { InformationView(model: model) }
             if model.sidebarPage == "developer", model.developerOptionsEnabled {
                 DeveloperOptionsView(model:model) {

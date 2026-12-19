@@ -38,6 +38,12 @@ public class LinkService extends Service implements Wire.Listener {
   private final ScheduledExecutorService clock = Executors.newScheduledThreadPool(2);
   private final Handler main = new Handler(Looper.getMainLooper());
   private SharedPreferences prefs;
+  volatile AudioSharing audioSharing;
+  String audioController() {
+    String id=owner;
+    return id!=null && ownerScreen && !ownerPointer && ownerUntil>System.currentTimeMillis() && peers.containsKey(id) ? id : "";
+  }
+  boolean audioViewing(String id) { return id.equals(outgoingViewer) && id.equals(active); }
   ShizukuAuthorization shizuku;
   private RemoteDisplay remoteDisplay;
   BackgroundRecovery backgroundRecovery;
@@ -59,7 +65,7 @@ public class LinkService extends Service implements Wire.Listener {
   public volatile String status = "正在启动", active;
   private volatile String owner;
   private boolean ownerFallbackAccepted;
-  private volatile boolean ownerPointer;
+  private volatile boolean ownerPointer,ownerScreen;
   private String ownerEdgeSession;
   private long ownerGlowSeq;
   private volatile long glowGeneration;
@@ -531,6 +537,7 @@ public class LinkService extends Service implements Wire.Listener {
             }
           });
     running = true;
+    audioSharing = new AudioSharing(this,prefs);
     jobs.execute(this::network);
     clock.scheduleAtFixedRate(this::tick, 1, 1, TimeUnit.SECONDS);
     networkCallback =
@@ -1028,6 +1035,7 @@ public class LinkService extends Service implements Wire.Listener {
     if (p.id == null || peers.get(p.id) != p || !p.connected || !p.matchesGroupToken(token)) return;
     String type = m.optString("type");
     try {
+      if(type.equals("audio-state")){if(audioSharing!=null)audioSharing.receive(p,m.optJSONObject("route"));return;}
       if(type.equals("edge-glow")){inboundEdge(p,m,false);return;}
       if (type.equals("cursor")) {
         if (peers.get(p.id) != p || !p.id.equals(active)) return;
@@ -1178,6 +1186,7 @@ public class LinkService extends Service implements Wire.Listener {
   JSONObject handle(Wire p, String method, JSONObject a) throws Exception {
     if (p.id == null || peers.get(p.id) != p || !p.matchesGroupToken(token)) throw new IOException("设备连接已结束");
     if (group != null && group.excluded(p.id)) throw new IOException("设备已移出组");
+    if(method.equals("audio-route") && audioSharing!=null)return audioSharing.change(a,p);
     if (method.equals("runtime-logs")) return obj("logs", runtimeLogs.snapshot());
     if (method.equals("permission-guide-open") || method.equals("permission-toggle")) {
       String key = a.optString("permission");
@@ -1324,7 +1333,7 @@ public class LinkService extends Service implements Wire.Listener {
       VideoHost stream = null;
       try {
         // RTC negotiation may take seconds; never hold the input/screen service monitor here.
-        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1, a == null ? 30 : a.optInt("maxFps",30), a == null ? 0 : a.optLong("maxBitrate", 0));
+        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1 && a.optInt("audioRouting")!=1, a == null ? 30 : a.optInt("maxFps",30), a == null ? 0 : a.optLong("maxBitrate", 0));
         synchronized (this) {
           if (openingVideoHosts.get(p.id) != ticket || peers.get(p.id) != p)
             throw new IOException("CONTROL_ENDED: 屏幕请求已取消或设备连接已改变");
@@ -1390,6 +1399,7 @@ public class LinkService extends Service implements Wire.Listener {
           owner = p.id;
           ownerFallbackAccepted = a.optBoolean("fallbackAccepted");
           ownerPointer = pointerMode;
+          ownerScreen = a.optBoolean("screen");
           ownerEdgeSession = session;
           preparedInbound.remove(p);
           ownerGlowSeq = 0;
@@ -1885,6 +1895,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   private void tick() {
+    if(audioSharing!=null)audioSharing.tick();
     if (shizuku != null) shizuku.poll();
     if(staging!=null)staging.poll();
     groupClipboard.poll();for(Wire peer:peers.values())try{groupClipboard.inventory(peer);}catch(Exception ignored){}
@@ -2302,6 +2313,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public void forgetDevice(String id) {
+    if(audioSharing!=null)audioSharing.forget(id);
     JSONObject known = knownDevices();
     known.remove(id);
     prefs.edit().putString("known_devices", known.toString()).apply();
@@ -2310,6 +2322,7 @@ public class LinkService extends Service implements Wire.Listener {
 
   public void groupChanged() {
     releaseControl();
+    if(audioSharing!=null)audioSharing.reset();
     peers.clear(); // Old-key traffic is no longer authorized while its update reply drains.
     try { groupLayout.reconcile(); } catch (IOException error) { status = error.getMessage(); }
     if(staging!=null)try{staging.clearExports();}catch(Exception ignored){}
@@ -2417,6 +2430,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public void onDestroy() {
+    if(audioSharing!=null)audioSharing.close();
     if (backgroundRecovery != null) backgroundRecovery.stopped();
     if(staging!=null)staging.close();
     getSystemService(NotificationManager.class).cancel(17);

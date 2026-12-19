@@ -29,7 +29,7 @@ node scripts/build-info.js
 sh native/macos/build.sh
 sh scripts/build-quic-macos.sh
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources/runtime"
-xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework SwiftUI -framework ServiceManagement desktop/macos/LanLink.swift desktop/macos/SharedLayout.swift desktop/macos/Localization.swift desktop/macos/SingleInstance.swift desktop/macos/Remote.swift desktop/macos/AdbGuide.swift desktop/macos/Staging.swift desktop/macos/ConnectionQuality.swift -o "$BUNDLE/Contents/MacOS/LanLink"
+xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework SwiftUI -framework ServiceManagement desktop/macos/LanLink.swift desktop/macos/SharedLayout.swift desktop/macos/Localization.swift desktop/macos/SingleInstance.swift desktop/macos/Remote.swift desktop/macos/AdbGuide.swift desktop/macos/Staging.swift desktop/macos/ConnectionQuality.swift desktop/macos/AudioSharing.swift -o "$BUNDLE/Contents/MacOS/LanLink"
 for name in src vendor; do cp -R "$name" "$BUNDLE/Contents/Resources/"; done
 node scripts/package-node-modules.js "$BUNDLE/Contents/Resources" "darwin_$ARCH"
 mkdir -p "$BUNDLE/Contents/Library/LaunchAgents"
@@ -71,7 +71,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<EOF
 <key>LanLinkInstanceProtocol</key><integer>1</integer>
 <key>CFBundleName</key><string>LanLink</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>LanLink uses Bluetooth to share your keyboard and mouse with targets you bind.</string>
-<key>NSAudioCaptureUsageDescription</key><string>LanLink shares system playback audio during an authorized remote screen session.</string>
+<key>NSMicrophoneUsageDescription</key><string>Share this microphone with a device you explicitly authorize.</string>
+<key>NSAudioCaptureUsageDescription</key><string>LanLink shares system playback audio with an authorized device.</string>
 <key>CFBundleExecutable</key><string>LanLink</string>
 <key>CFBundleIconFile</key><string>LanLink</string>
 <key>CFBundlePackageType</key><string>APPL</string>

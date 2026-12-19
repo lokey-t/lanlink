@@ -19,6 +19,7 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
   const qualityAction = run => async args => { await quality.load(); return run(args); };
   const actions = {
     state: () => service.state(),
+    'audio-route': a => service.audioSharing.change(a),
     'connection-quality': a => analyzeConnection(service.peers.get(a.id)),
     'quality-state': qualityAction(() => quality.state()),
     'quality-start': qualityAction(a => quality.start(a.id)),

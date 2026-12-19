@@ -27,6 +27,7 @@ public final class ShellAgent {
   private static float x = 100, y = 100;
   private static long downTime = 0, lease = 0;
   private static Process videoProcess;
+  private static AdbAudioCapture sharedAudio;
 
   public static int keyCode(String code) {
     if (code.matches("Key[A-Z]")) return KeyEvent.keyCodeFromString("KEYCODE_" + code.substring(3));
@@ -231,6 +232,14 @@ public final class ShellAgent {
     if(method.equals("inputBatch")){
       org.json.JSONArray inputs=m.getJSONArray("inputs");if(inputs.length()<1||inputs.length()>64)throw new IOException("批量输入过多");
       for(int i=0;i<inputs.length();i++){JSONObject a=inputs.getJSONObject(i);String kind=a.getString("kind");if(!kind.equals("move")&&!kind.equals("relative"))throw new IOException("无效批量输入");handle(obj("method","input","args",a,"width",m.getInt("width"),"height",m.getInt("height"),"pointer",m.optBoolean("pointer",true)));}return;
+    }
+    if (method.equals("startSharedAudio")) {
+      int port=m.getInt("port");
+      String secret=m.getString("secret");
+      if(!AdbAudioCapture.supported() || port<1 || port>65535 || !secret.matches("[a-f0-9]{64}"))
+        throw new IOException("ADB audio unavailable");
+      sharedAudio=new AdbAudioCapture(port,secret,sharedAudio);
+      return;
     }
     if (method.equals("startVideo")) {
       int port = m.getInt("port");
