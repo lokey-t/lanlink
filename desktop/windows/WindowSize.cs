@@ -12,7 +12,7 @@ namespace LanLink.Desktop {
       try {
         var data=new JavaScriptSerializer().DeserializeObject(File.ReadAllText(file));double width=Json.Number(data,"width",0),height=Json.Number(data,"height",0),left=Json.Number(data,"left",double.NaN),top=Json.Number(data,"top",double.NaN);
         foreach(double n in new[]{width,height,left,top})if(double.IsNaN(n)||double.IsInfinity(n))return false;
-        if(window is RemoteWindow){height+=RemoteWindow.BarHeight;top-=38;}
+        if(window is RemoteWindow){height+=((RemoteWindow)window).BarHeight;top-=38;}
         if(width<window.MinWidth || height<window.MinHeight || width>20000 || height>20000)return false;
         var source=PresentationSource.FromVisual(window);var matrix=source==null?System.Windows.Media.Matrix.Identity:source.CompositionTarget.TransformFromDevice;
         Rect area=SystemParameters.WorkArea;double best=0;var saved=new Rect(left,top,width,height);
@@ -23,7 +23,7 @@ namespace LanLink.Desktop {
     }
     public static void SaveRemote(Window window,string file) {
       try {var bounds=window.WindowState==WindowState.Normal?new Rect(window.Left,window.Top,window.Width,window.Height):window.RestoreBounds;if(bounds.IsEmpty || bounds.Width<window.MinWidth || bounds.Height<window.MinHeight)return;var remote=window as RemoteWindow;
-        if(remote!=null){bounds.Width-=remote.SideWidth;bounds.Height-=RemoteWindow.BarHeight;bounds.Y+=38;}
+        if(remote!=null){bounds.Width-=remote.SideWidth;bounds.Height-=remote.BarHeight;bounds.Y+=38;}
         File.WriteAllText(file,new JavaScriptSerializer().Serialize(new{width=bounds.Width,height=bounds.Height,left=bounds.Left,top=bounds.Top,sidebarCollapsed=window is RemoteWindow && ((RemoteWindow)window).SidebarCollapsed}));}catch{}
     }
     public static bool RemoteCollapsed(string file){try{var value=Json.Get(new JavaScriptSerializer().DeserializeObject(File.ReadAllText(file)),"sidebarCollapsed");return value is bool?(bool)value:true;}catch{return true;}}

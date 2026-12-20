@@ -56,7 +56,19 @@ node scripts/icon.js
 node scripts/build-info.js
 sh native/macos/build.sh
 sh scripts/build-quic-macos.sh
+node scripts/build-audio.js
+node scripts/build-core.js
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources/runtime"
+cp native/audio-engine/target/release/liblanlink_audio.dylib "$BUNDLE/Contents/Resources/runtime/"
+cp native/core/target/release/liblanlink_core.dylib "$BUNDLE/Contents/Resources/runtime/"
+codesign --force --sign - "$BUNDLE/Contents/Resources/runtime/liblanlink_core.dylib"
+codesign --force --sign - "$BUNDLE/Contents/Resources/runtime/liblanlink_audio.dylib"
+if [ -z "$NOTARY_PROFILE" ] || [ -n "${LANLINK_MIC_INSTALLER_IDENTITY:-}" ]; then
+  LANLINK_MIC_IDENTITY="$SIGN_IDENTITY" sh scripts/build-mic-macos.sh
+  cp dist/virtual-mic/LanLinkMic.pkg "$BUNDLE/Contents/Resources/"
+else
+  echo 'Skipping optional microphone package. Set LANLINK_MIC_INSTALLER_IDENTITY to include it.' >&2
+fi
 xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework SwiftUI -framework ServiceManagement desktop/macos/LanLink.swift desktop/macos/SharedLayout.swift desktop/macos/Localization.swift desktop/macos/SingleInstance.swift desktop/macos/Remote.swift desktop/macos/AdbGuide.swift desktop/macos/Staging.swift desktop/macos/ConnectionQuality.swift desktop/macos/AudioSharing.swift -o "$BUNDLE/Contents/MacOS/LanLink"
 for name in src vendor; do cp -R "$name" "$BUNDLE/Contents/Resources/"; done
 node scripts/package-node-modules.js "$BUNDLE/Contents/Resources" "darwin_$ARCH"

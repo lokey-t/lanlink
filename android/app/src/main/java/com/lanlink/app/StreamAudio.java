@@ -1,24 +1,104 @@
 package com.lanlink.app;
 
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.Build;
+import android.os.SystemClock;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.ArrayDeque;
 import org.json.JSONObject;
 
 final class StreamAudio {
   static final int RATE = 48_000;
   static final int PACKET = VideoWire.PCM_PACKET_BYTES;
+  static final int PACKET_FRAMES = PACKET / 4;
+
+  // REMOTE_SUBMIX can arrive attenuated by the phone's media volume, then
+  // the destination applies its own output volume. Undo only the first stage.
+  static final class MediaLevel {
+    private final AudioManager manager;
+    private long nextCheck;
+    private double requested = 1, gain = 1;
+
+    MediaLevel(AudioManager manager) { this.manager=manager; }
+
+    private double mediaGain() {
+      if (manager == null) return 1;
+      try {
+        int stream=AudioManager.STREAM_MUSIC;
+        int index=manager.getStreamVolume(stream);
+        if (index<=0 || manager.isStreamMute(stream)) return 1;
+        float db;
+        try {
+          db=manager.getStreamVolumeDb(stream,index,AudioDeviceInfo.TYPE_REMOTE_SUBMIX);
+        } catch (IllegalArgumentException unsupportedDevice) {
+          // Android 15 can route to the submix but reject it in this API.
+          db=manager.getStreamVolumeDb(stream,index,AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+        }
+        return Float.isFinite(db) && db<0 ? Math.min(48,Math.pow(10,-db/20)) : 1;
+      } catch (RuntimeException unsupported) { return 1; }
+    }
+
+    void apply(byte[] data) {
+      long now=SystemClock.elapsedRealtime();
+      if (now>=nextCheck) {
+        double value=mediaGain();
+        if (value!=requested) gain=requested=value;
+        nextCheck=now+500;
+      }
+      if (gain<=1) return;
+      int peak=0;
+      for(int i=0;i<data.length;i+=2)
+        peak=Math.max(peak,Math.abs((data[i]&255)|(data[i+1]<<8)));
+      if (peak<=1) return;
+      // A vendor may already supply full-level samples. Never clip or
+      // amplify that route again while the volume index is unchanged.
+      if (peak*gain>32767+gain) { gain=1; return; }
+      double factor=Math.min(gain,32767.0/peak);
+      for(int i=0;i<data.length;i+=2) {
+        int sample=(int)Math.round(((data[i]&255)|(data[i+1]<<8))*factor);
+        data[i]=(byte)sample;data[i+1]=(byte)(sample>>8);
+      }
+    }
+  }
+
+  // AudioTrack.write can stall for a route change or a slow audio clock.
+  // Keep draining TCP in sequence, but never play through a backlog afterwards.
+  static final class PlaybackQueue {
+    private final ArrayDeque<VideoWire.Frame> packets = new ArrayDeque<>(2);
+    private boolean ended;
+    synchronized void offer(VideoWire.Frame frame) {
+      frame.queuedAt = SystemClock.elapsedRealtime();
+      if (packets.size()==2) packets.removeFirst();
+      packets.addLast(frame);
+      notifyAll();
+    }
+    synchronized VideoWire.Frame take() throws InterruptedException, IOException {
+      while (!ended) {
+        if (packets.isEmpty()) { wait(); continue; }
+        VideoWire.Frame frame = packets.removeFirst();
+        if (SystemClock.elapsedRealtime() - frame.queuedAt <= 80) return frame;
+      }
+      throw new IOException("音频连接已结束");
+    }
+    synchronized void end() { ended=true; notifyAll(); }
+  }
 
   static final class Player implements AutoCloseable {
     private final String host;
     private final JSONObject info;
     private volatile boolean closed;
     private volatile VideoWire wire;
-    volatile boolean playing;
+    // Source timestamp of the last packet accepted by AudioTrack. Never
+    // subtract this from the phone clock (the clocks need not agree).
+    volatile long playedThrough;
+    boolean playing() { return playedThrough != 0; }
     private final Thread worker;
 
     Player(String host, JSONObject info) {
@@ -35,6 +115,18 @@ final class StreamAudio {
         try (VideoWire connection = connect(attempts++)) {
           wire = connection;
           if (closed) return;
+          PlaybackQueue queue = new PlaybackQueue();
+          Thread reader = new Thread(() -> {
+            try {
+              while (!closed && !connection.socket.isClosed()) {
+                VideoWire.Frame frame = connection.next(true);
+                if (frame.audio) queue.offer(frame);
+              }
+            } catch (Exception ignored) {
+              // Wake the player for reconnect even when no more PCM arrives.
+            } finally { queue.end(); }
+          }, "lanlink-audio-reader");
+          reader.start();
           int minimum = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
           output = new AudioTrack.Builder()
               .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -44,20 +136,30 @@ final class StreamAudio {
               .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
               .setBufferSizeInBytes(Math.max(PACKET * 2, minimum))
               .build();
+          output.setBufferSizeInFrames(PACKET_FRAMES * 2);
+          if (Build.VERSION.SDK_INT >= 31)
+            output.setStartThresholdInFrames(Math.min(PACKET_FRAMES * 2,output.getBufferSizeInFrames()));
           output.play();
           while (!closed) {
-            VideoWire.Frame frame = connection.next(true);
-            if (frame.audio) playing=true;
-            if (frame.audio && output.write(frame.data, 0, PACKET, AudioTrack.WRITE_NON_BLOCKING) < 0)
-              throw new IOException("声音播放设备不可用");
+            VideoWire.Frame frame = queue.take();
+            // AudioTrack may accept only part of a packet. Dropping the suffix
+            // produces an audible step and shifts subsequent sample boundaries.
+            int offset = 0;
+            while (offset < PACKET && !closed) {
+              int n = output.write(frame.data, offset, PACKET - offset, AudioTrack.WRITE_BLOCKING);
+              if (n <= 0) throw new IOException("声音播放设备不可用");
+              offset += n;
+            }
+            if (!closed) playedThrough = frame.time;
           }
         } catch (Exception ignored) {
           // Audio failures do not close the picture or input session.
         } finally {
-          playing=false;
+          playedThrough=0;
           wire = null;
           if (output != null) output.release();
         }
+        if (closed) return;
         try { Thread.sleep(1500); } catch (InterruptedException ignored) { break; }
       }
     }
@@ -133,9 +235,11 @@ final class StreamAudio {
           sourceSocket = accepted;
           if (closed) return;
           try (VideoWire input = VideoWire.accept(accepted, localSecret)) {
+            MediaLevel level=new MediaLevel(service.getSystemService(AudioManager.class));
             while (!closed) {
               VideoWire.Frame frame = input.next(true);
               if (kind==null ? service.requireRemoteAudio(peer)!=capture : !service.audioSharing.canSend(peer,kind)) return;
+              if (frame.audio) level.apply(frame.data);
               connection.send(frame);
             }
           }

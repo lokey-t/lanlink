@@ -52,8 +52,15 @@ final class QuicManager implements AutoCloseable {
     if(type.equals("video")){QuicVideo video=videos.get(conn+":"+e.optLong("channel"));if(video!=null)video.receive(e);return;}
     if(type.equals("stats")){QuicMotion.Pacing pacing=motionRates.get(conn);if(pacing!=null&&e.has("queued"))pacing.feedback(null,e.optLong("queued"));for(QuicVideo video:videos.values())if(video.conn==conn)video.queued=e.optLong("queued");return;}
     if(p==null||!valid(p)||p.quicConn!=conn)return;
-    if(type.equals("datagram")){try{JSONObject motion=new JSONObject(new String(decode(e),java.nio.charset.StandardCharsets.UTF_8));if(motion.has("qualityPing")){replyQualityDatagram(conn,motion.optString("qualityPing"));return;}p.quicInputs.add(motion,()->{try{if(valid(p)&&p.quicConn==conn)applyMotion(p,motion);}catch(Exception ignored){}});}catch(Exception ignored){}return;}
-    if(type.equals("request")){try{JSONObject message=new JSONObject(new String(decode(e),java.nio.charset.StandardCharsets.UTF_8));String method=message.getString("method");if(AuxLink.CONTROL.contains(method)||method.equals("prepare"))p.quicInputs.add(null,()->incoming(p,e,message));else service.jobs.execute(()->incoming(p,e,message));}catch(Exception error){drop(p);}}
+    if(type.equals("datagram")){try{JSONObject motion=new JSONObject(new String(decode(e),java.nio.charset.StandardCharsets.UTF_8));if(motion.has("qualityPing")){replyQualityDatagram(conn,motion.optString("qualityPing"));return;}enqueueMotion(p,conn,motion);}catch(Exception ignored){}return;}
+    if(type.equals("request")){try{
+      JSONObject message=new JSONObject(new String(decode(e),java.nio.charset.StandardCharsets.UTF_8));
+      String method=message.getString("method");
+      JSONObject args=message.optJSONObject("args");
+      if(args!=null && args.optJSONObject("__motion")!=null)
+        args.getJSONObject("__motion").put("__receivedAt",android.os.SystemClock.elapsedRealtime());
+      if(AuxLink.CONTROL.contains(method)||method.equals("prepare"))p.quicInputs.add(null,()->incoming(p,e,message));else service.jobs.execute(()->incoming(p,e,message));
+    }catch(Exception error){drop(p);}}
   }
   void replyQualityDatagram(long conn, String token) {
     if (!token.matches("[a-f0-9]{16}")) return;
@@ -64,13 +71,27 @@ final class QuicManager implements AutoCloseable {
     nativeEngine.callAsync("datagram",Wire.obj("conn",conn,
         "data",encode(Wire.bytes(Wire.obj("qualityAck",token).toString())),"timeout",800));
   }
-  void motion(long conn,byte[] bytes){Wire p=connections.get(conn);if(p==null||!valid(p)||p.quicConn!=conn)return;try{JSONObject m=QuicMotion.decode(bytes);p.quicInputs.add(m,()->{try{if(valid(p)&&p.quicConn==conn)applyMotion(p,m);}catch(Exception ignored){}});}catch(Exception ignored){}}
+  void motion(long conn,byte[] bytes){Wire p=connections.get(conn);if(p==null||!valid(p)||p.quicConn!=conn)return;try{enqueueMotion(p,conn,QuicMotion.decode(bytes));}catch(Exception ignored){}}
+  private void enqueueMotion(Wire p, long conn, JSONObject motion) throws JSONException {
+    // Includes time spent waiting for a preceding reliable button or key.
+    motion.put("__receivedAt", android.os.SystemClock.elapsedRealtime());
+    p.quicInputs.add(motion, () -> {
+      try { if (valid(p) && p.quicConn == conn) applyMotion(p, motion); }
+      catch (Exception ignored) {}
+    });
+  }
   void applyMotion(Wire p,JSONObject motion)throws Exception{
     if(motion.has("afterInput")){long after=motion.getLong("afterInput");if(!motion.optString("epoch").equals(p.quicRx.epoch)||after<0||after>p.inputRx+1)return;if(after>p.inputRx){if(p.heldMotion==null||motion.optLong("seq")>p.heldMotion.optLong("seq"))p.heldMotion=motion;return;}}
-    service.motionInputs(p,p.quicRx.accept(motion));}
+    service.motionInputs(p,motion);}
   void incoming(Wire p,JSONObject e,JSONObject message){byte[] response;String method=message.optString("method");try{
     if(!valid(p)||p.quicConn!=e.getLong("conn"))throw new IOException("QUIC 会话已结束");JSONObject a=message.getJSONObject("args");
-    if(method.equals("acquire")||method.equals("inputReset")||method.equals("release")){String epoch=a.optString("__motionEpoch",null);if(epoch==null||epoch.length()!=36)throw new IOException("鼠标会话无效");p.quicRx.reset(epoch);p.inputRx=0;p.heldMotion=null;a.remove("__motionEpoch");}
+    if(method.equals("acquire")||method.equals("inputReset")||method.equals("release")){
+      String epoch=a.optString("__motionEpoch",null);
+      if(epoch==null||epoch.length()!=36)throw new IOException("鼠标会话无效");
+      p.quicRx.reset(epoch);
+      if(a.optInt("__motionHistoryMs")==32)p.quicRx.historyMs=32;
+      p.inputRx=0;p.heldMotion=null;a.remove("__motionEpoch");a.remove("__motionHistoryMs");
+    }
     if(method.equals("input")&&a.has("__inputSeq"))service.requireOwner(p);
     long sequence=a.optLong("__inputSeq",-1);if(a.has("__inputSeq")&&(sequence!=p.inputRx+1||!a.optString("__inputEpoch").equals(p.quicRx.epoch)))throw new IOException("输入顺序无效");a.remove("__inputSeq");a.remove("__inputEpoch");
     if(a.has("__motion")){applyMotion(p,a.getJSONObject("__motion"));a.remove("__motion");}

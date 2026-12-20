@@ -7,12 +7,15 @@ import path from 'node:path';
 import {QuicManager} from '../src/quic.js';
 import { ffmpegPath, chooseEncoder, encoderArgs, AnnexBParser } from '../src/video-codec.js';
 import { VideoHost, VideoViewer } from '../src/video.js';
+import { connectVideo } from '../src/video-wire.js';
+import { VideoFeedback } from '../src/adaptive-video.js';
 const exe = ffmpegPath(); if (!exe) throw Error('Set LANLINK_FFMPEG to an absolute executable path');
 const encoder = await chooseEncoder(exe); if (!encoder) throw Error('No H.264 encoder');
 const peer = { remote: { id: 'video-fixture' } };
+const mobile = process.argv.includes('--cadence');
 let dimensions = process.argv.includes('--android') && process.argv.includes('--hd') ? [1280,720] : [320,240];
-const cadence = process.argv.includes('--android') && process.argv.includes('--wide') ? 60 : 30;
 const source = (_native, _h264, emit, failure, options = {}) => {
+  const cadence = mobile ? options.targetFps : process.argv.includes('--android') && process.argv.includes('--wide') ? 60 : 30;
   const [width,height]=dimensions;
   const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${cadence}`, '-vf', 'realtime', '-an', '-c:v', encoder, ...encoderArgs(encoder, options.bitrate), '-bf', '0', '-g', String(cadence), '-b:v', String(options.bitrate || 4000000), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const parser = new AnnexBParser((data, key) => emit({ data, key, codec: 'h264', width, height })); p.stdout.on('data', d => parser.push(d)); p.stderr.on('data', d => process.stderr.write(d)); p.on('error', failure);
@@ -42,8 +45,48 @@ if(process.argv.includes('--quic')){
   }
 }
 if(process.argv.includes('--rtc'))control.info={capabilities:{rtcVideo:1}};
-if (process.argv.includes('--android')) {
+if (mobile) {
+  // Reproduce a fast phone's negotiation. Measure complete AVC frames before
+  // decoding so a slow desktop JPEG conversion cannot skew delivery gaps.
+  dimensions = [1920,1080];
+  const channel = quicClient ? quicClient.quic.video(control, 1) : null;
+  let connection, timer;
+  try {
+    const info = await host.open(peer, {h264:true, maxFps:60, maxBitrate:20_000_000, quic:channel ? 1 : undefined});
+    connection = channel || await connectVideo('127.0.0.1', info);
+    const session = host.sessions.get(info.id), feedback = new VideoFeedback(Date.now, () => performance.now());
+    if (channel) channel.onNeedKey = () => host.keep(peer, info.id, {needKey:true});
+    const gaps = [], windows = [];
+    let last;
+    timer = setInterval(() => {
+      const report = feedback.report();
+      // One short delay peak every seven seconds, without sustained backlog.
+      report.rttMs = 10;
+      if (windows.length % 7 === 2) report.delayMs = Math.max(95, report.delayMs);
+      host.keep(peer, info.id, report);
+      windows.push({frames:report.frames, fps:session.sourceFps, mbps:session.sourceRate/1e6, peak:report.delayMs});
+    }, 1000);
+    while (windows.length < 18) {
+      const frame = await connection.next();
+      feedback.receive(frame);
+      if (frame.codec === 'ping') continue;
+      const now = performance.now();
+      if (last != null) gaps.push(now - last);
+      last = now;
+    }
+    gaps.sort((a,b) => a-b);
+    console.log(JSON.stringify({encoder, transport:channel?'quic':'tcp', windows, restarts:session.generation-1,
+      p95Ms:Math.round(gaps[Math.floor(gaps.length*.95)]), maxMs:Math.round(gaps.at(-1)), over100ms:gaps.filter(g=>g>100).length}));
+  } finally {
+    clearInterval(timer);
+    connection?.socket?.destroy();
+    channel?.close();
+    await host.closeAll();
+    if(quicClient){quicClient.quic.close();hostService.quic.close();await rm(quicDir,{recursive:true,force:true});}
+  }
+} else if (process.argv.includes('--android')) {
   const info = await host.open(peer, { h264: true, quic: androidQuic ? 1 : undefined,
+    maxFps: process.argv.includes('--wide') ? 60 : 30,
     maxBitrate: process.argv.includes('--wide') ? 20000000 : undefined });
   if (!androidQuic) await writeFile('.tools/video-test-session.json', JSON.stringify(info));
   console.log('Android synthetic stream ready; encoder=' + encoder);

@@ -1,7 +1,15 @@
 import {randomUUID} from 'node:crypto';
+import {nativeCore} from './native-core.js';
 export class MotionSender {
   constructor(now=Date.now){this.now=now;this.reset();}
-  reset(){this.epoch=randomUUID();this.seq=0;this.dx=0;this.dy=0;this.snapshot=null;this.samples=[];}
+  reset(historyMs=120){
+    this.epoch=randomUUID();this.seq=0;this.dx=0;this.dy=0;this.snapshot=null;this.samples=[];
+    this.historyMs=historyMs;
+    // The native ring has a fixed 120 ms window. Short phone histories
+    // only contain a few samples at the normal send rate.
+    this.core=historyMs===120?nativeCore():null;
+    this.window=null;
+  }
   barrier(){return this.snapshot?{...this.snapshot,ageMs:Math.max(0,Math.min(60000,this.now()-this.snapshot.time))}:null;}
   move(input){
     const time=this.now(),beforeX=this.dx,beforeY=this.dy;
@@ -15,8 +23,27 @@ export class MotionSender {
         this.dx+=input.dx;this.dy+=input.dy;
       }
     }
-    this.samples=this.samples.filter(sample=>time-sample.time<=120);this.samples.push({time,dx:this.dx-beforeX,dy:this.dy-beforeY});
-    return this.snapshot={epoch:this.epoch,seq:++this.seq,kind:input.kind,dx:this.dx,dy:this.dy,time,recentDx:this.samples.reduce((sum,s)=>sum+s.dx,0),recentDy:this.samples.reduce((sum,s)=>sum+s.dy,0),...(input.kind==='move'?{x:input.x,y:input.y,...(input.dx!==undefined?{raw:true}:{})}:{})};
+    let recentDx=0,recentDy=0;
+    const dx=this.dx-beforeX,dy=this.dy-beforeY;
+    // Small histories are cheaper in JS. Promote only a dense burst and
+    // seed the native window before dropping any of its motion history.
+    if(this.window && time-this.window[2]>120)this.window=null;
+    if(this.core && !this.window && this.samples.length>=48 && time-this.samples.at(-1).time<=120){
+      const window=new Float64Array(this.core.words);
+      if(this.samples.every(s=>this.core.move(window,window.length,s.time,s.dx,s.dy)===0)){
+        this.window=window;
+        this.samples=[];
+      }
+    }
+    if(this.window && this.core.move(this.window,this.window.length,time,dx,dy)===0){
+      recentDx=this.window[0];recentDy=this.window[1];
+    }else{
+      this.window=null;
+      this.samples=this.samples.filter(sample=>time>=sample.time && time-sample.time<=this.historyMs);
+      this.samples.push({time,dx,dy});
+      for(const sample of this.samples){recentDx+=sample.dx;recentDy+=sample.dy;}
+    }
+    return this.snapshot={epoch:this.epoch,seq:++this.seq,kind:input.kind,dx:this.dx,dy:this.dy,time,recentDx,recentDy,...(input.kind==='move'?{x:input.x,y:input.y,...(input.dx!==undefined?{raw:true}:{})}:{})};
   }
 }
 export class MotionReceiver {

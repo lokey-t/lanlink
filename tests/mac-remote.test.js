@@ -1,9 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+
+const desktopSources = ['LanLink', 'SharedLayout', 'Localization', 'SingleInstance', 'Remote',
+  'AdbGuide', 'Staging', 'ConnectionQuality', 'AudioSharing'].map(name => `desktop/macos/${name}.swift`);
+
+test('macOS PC viewer keeps an equal inset and maps every edge and corner', { skip: process.platform !== 'darwin', timeout: 120000 }, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'lanlink-viewport-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const probe = path.join(root, 'viewport');
+  const run = promisify(execFile);
+  await run('xcrun', ['swiftc', '-swift-version', '5', '-D', 'LANLINK_MODEL_TEST',
+    '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'ServiceManagement',
+    ...desktopSources, 'tests/MacViewportProbe.swift', '-o', probe], { timeout: 110000 });
+  assert.match((await run(probe, [], { timeout: 5000 })).stdout, /MAC_VIEWPORT_OK/);
+});
 
 // Requires an interactive macOS WindowServer. Keep ordinary headless/CI runs free
 // of AppKit windows; opt in when checking the native UI on a logged-in Mac.
@@ -37,7 +52,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const code = await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
     assert.equal(code, 0, output); return output;
   }
-  await run('xcrun', ['swiftc', '-swift-version', '5', '-D', 'LANLINK_MODEL_TEST', '-module-cache-path', path.join(root, 'module-cache'), '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'ServiceManagement', 'desktop/macos/LanLink.swift', 'desktop/macos/SharedLayout.swift', 'desktop/macos/Localization.swift', 'desktop/macos/SingleInstance.swift', 'desktop/macos/Remote.swift', 'desktop/macos/AdbGuide.swift', 'desktop/macos/Staging.swift', 'desktop/macos/ConnectionQuality.swift', 'desktop/macos/AudioSharing.swift', 'tests/MacRemoteProbe.swift', '-o', executable]);
+  await run('xcrun', ['swiftc', '-swift-version', '5', '-D', 'LANLINK_MODEL_TEST', '-module-cache-path', path.join(root, 'module-cache'), '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'ServiceManagement', ...desktopSources, 'tests/MacRemoteProbe.swift', '-o', executable]);
   assert.match(await run(executable, [process.execPath, fixture, log]), /MAC_REMOTE_PROBE_OK/);
   const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const indexOf = (method, id) => requests.findIndex(request => request.method === method && request.args.id === id);

@@ -8,6 +8,18 @@ foreach ($name in @('src','web','desktop','vendor','docs','tests','scripts','ass
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $stage -Recurse -Force
 }
 New-Item -ItemType Directory -Force (Join-Path $stage 'native/quic') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $stage 'native/core') | Out-Null
+foreach($name in @('src','Cargo.toml','Cargo.lock')){
+    Copy-Item -LiteralPath (Join-Path $root "native/core/$name") -Destination (Join-Path $stage 'native/core') -Recurse
+}
+New-Item -ItemType Directory -Force (Join-Path $stage 'native/audio-engine') | Out-Null
+foreach($name in @('src','Cargo.toml','Cargo.lock')){
+    Copy-Item -LiteralPath (Join-Path $root "native/audio-engine/$name") -Destination (Join-Path $stage 'native/audio-engine') -Recurse
+}
+New-Item -ItemType Directory -Force (Join-Path $stage 'native/virtual-mic') | Out-Null
+foreach($name in @('src','Cargo.toml','Cargo.lock','mic.h','macos','windows')){
+    Copy-Item -LiteralPath (Join-Path $root "native/virtual-mic/$name") -Destination (Join-Path $stage 'native/virtual-mic') -Recurse
+}
 foreach($name in @('windows','macos')){Copy-Item -LiteralPath (Join-Path $root "native/$name") -Destination (Join-Path $stage 'native') -Recurse}
 foreach($name in @('src','Cargo.toml','Cargo.lock')){Copy-Item -LiteralPath (Join-Path $root "native/quic/$name") -Destination (Join-Path $stage 'native/quic') -Recurse}
 # Include Android sources and the wrapper, without machine-specific Studio settings,

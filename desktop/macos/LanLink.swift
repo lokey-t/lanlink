@@ -248,7 +248,10 @@ struct Device: Identifiable, Equatable {
     @Published var upgradePermissionKeys: Set<String>?
     var remoteGeometryRestored=false
     @Published var controlling = false
-    @Published var remotePhone = false
+    @Published var remotePlatform = ""
+    var remotePhone: Bool { remotePlatform == "android" }
+    var remotePC: Bool { remotePlatform == "win32" }
+    var remoteFooterHeight: CGFloat { remotePC ? 0 : 48 }
     @Published var adbDevice: Device?
     @Published var permissionsVisible = false
     @Published var toolsExpanded = false
@@ -312,6 +315,12 @@ struct Device: Identifiable, Equatable {
         guard feature == "input" || feature == "screen" else { return true }
         let capabilities = state["capabilities"] as? [String: Any] ?? [:]
         return capabilities["simulated"] as? Bool != true && capabilities[feature] as? Bool == true
+    }
+    func openScreenPermission() {
+        // Only invoked by an explicit click on this Mac, never by a peer or timer.
+        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+        perform("media-status", ["key": "screen"])
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
     }
     func collaborationBinding(_ feature: String) -> Binding<Bool> {
         Binding(get: { self.collaborationSystemReady(feature) && self.permissions[feature] == true }, set: { enabled in
@@ -707,7 +716,7 @@ struct Device: Identifiable, Equatable {
     }
     private func createRemoteWindow(_ d: Device, offset: Int) {
         clearRemoteNotice()
-        remoteID = d.id; remotePrepared = false; controlling = false; screen = nil; remotePhone = d.platform == "android"; autoControl = true; freshControl = true; fallbackAccepted = false; controlConflict = false; remoteOpenedAt = Date().timeIntervalSince1970*1000
+        remoteID = d.id; remotePrepared = false; controlling = false; screen = nil; remotePlatform = d.platform; autoControl = true; freshControl = true; fallbackAccepted = false; controlConflict = false; remoteOpenedAt = Date().timeIntervalSince1970*1000
         remoteGeometryRestored=false;remoteCodec="--";remoteFPS=0;remoteBitrate=0;remoteSidebarCollapsed=true
         remoteFrameTimes=[];remoteMetrics?.cancel();remoteMetrics=Task{while !Task.isCancelled&&remoteID==d.id{let now=ProcessInfo.processInfo.systemUptime;remoteFrameTimes.removeAll{$0<=now-1};remoteFPS=Double(remoteFrameTimes.count);try? await Task.sleep(nanoseconds:250_000_000)}}
         let w = MainAppWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560), styleMask: [.borderless, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
@@ -744,7 +753,7 @@ struct Device: Identifiable, Equatable {
                         screen = picture
                     }
                 } else if let text = frame["data"] as? String, let data = Data(base64Encoded: text) { received = true; if frame["unchanged"] as? Bool != true { screen = NSImage(data: data) } }
-                if received { if let pixels=screen?.representations.first { screen?.size=NSSize(width:pixels.pixelsWide,height:pixels.pixelsHigh) }; if remotePhone, let picture=screen, !pictureFitted || abs(remoteRatio-picture.size.width/picture.size.height)>0.0001 { let changed=abs(remoteRatio-picture.size.width/picture.size.height)>0.0001;pictureFitted=true;if !remoteGeometryRestored || changed{fitRemote(width: picture.size.width,height: picture.size.height)} }; remoteCodec=streaming ? (frame["codec"] as? String == "h264" ? "H.264":"JPEG"):"截图";remoteBitrate=frame["bitrate"] as? Double ?? 0;showRemoteNotice(streaming ? "\(frame["codec"] as? String == "h264" ? "H.264 串流" : "兼容串流") · \(frame["fps"] as? Int ?? 0) fps" : "截图兼容模式") }
+                if received { if let pixels=screen?.representations.first { screen?.size=NSSize(width:pixels.pixelsWide,height:pixels.pixelsHigh) }; if remotePhone || remotePC, let picture=screen, !pictureFitted || abs(remoteRatio-picture.size.width/picture.size.height)>0.0001 { let changed=abs(remoteRatio-picture.size.width/picture.size.height)>0.0001;pictureFitted=true;if !remoteGeometryRestored || changed{fitRemote(width: picture.size.width,height: picture.size.height)} }; remoteCodec=streaming ? (frame["codec"] as? String == "h264" ? "H.264":"JPEG"):"截图";remoteBitrate=frame["bitrate"] as? Double ?? 0;showRemoteNotice(streaming ? "\(frame["codec"] as? String == "h264" ? "H.264 串流" : "兼容串流") · \(frame["fps"] as? Int ?? 0) fps" : "截图兼容模式") }
                 if frame["audioStatus"] as? String == "permission-required" {
                     showRemoteNotice("请在被控设备授权共享系统声音")
                 }
@@ -775,13 +784,16 @@ struct Device: Identifiable, Equatable {
         let rotating = remotePhone && remoteGeometryRestored && (remoteRatio > 1) != (width > height)
         remoteRatio = width/height
         var available = area.insetBy(dx: 8, dy: 8)
-        available.size.height -= 86
-        available.origin.y += 48
+        available.size.height -= 38 + remoteFooterHeight
+        available.origin.y += remoteFooterHeight
         if !remoteSidebarCollapsed { available.size.width -= 64 }
         let previous = w.frame
         let extent = min(available.width, available.height) * 0.80
         var size = previous.size
-        if remotePhone || !remoteGeometryRestored {
+        if remotePC {
+            let proposed = remoteGeometryRestored ? previous.size : CGSize(width: extent, height: extent)
+            size = PCViewport.size(ratio: remoteRatio, proposed: proposed, limit: available.size)
+        } else if remotePhone || !remoteGeometryRestored {
             let preferred = rotating ? previous.width : (remoteGeometryRestored ? max(previous.height, 270 / remoteRatio) : extent)
             let maxWidth = remoteGeometryRestored ? available.width : extent
             let h = min(preferred, available.height, maxWidth / remoteRatio)
@@ -902,11 +914,12 @@ struct Device: Identifiable, Equatable {
         if consentAlert == nil, let request = requests.first, let main = (appDelegate)?.mainWindow, main.attachedSheet == nil {
             let alert = NSAlert(); alert.messageText = L("设备权限请求"); alert.informativeText = LF("{0} 请求恢复这台 Mac 上受限的功能，可在高级选项中调整。", request["name"] as? String ?? L("设备"))
             alert.addButton(withTitle: L("同意并记住")); alert.addButton(withTitle: L("暂不允许"))
-            let keys = ["input", "screen", "clipboard", "shutdown"], names = ["键鼠标操作", "屏幕共享", "剪贴板文件共享", "远程关机"]
+            let keys = request["permissions"] as? [String] ?? ["input", "screen", "clipboard", "shutdown"]
+            let names = keys.map { permissionTitles[$0] ?? $0 }
             let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-            let checks = names.map { name -> NSButton in let b = NSButton(checkboxWithTitle: L(name), target: nil, action: nil); b.state = .on; b.isHidden=true; stack.addArrangedSubview(b); return b }
+            let checks = names.map { name -> NSButton in let b = NSButton(checkboxWithTitle: L(name), target: nil, action: nil); b.state = .on; b.isHidden=false; stack.addArrangedSubview(b); return b }
             let disclosure=ConsentDisclosure(alert:alert,stack:stack,checks:checks);self.disclosure=disclosure;let advanced=NSButton(title:L("高级选项"),target:disclosure,action:#selector(ConsentDisclosure.toggle));stack.insertArrangedSubview(advanced,at:0);
-            stack.frame = NSRect(x: 0, y: 0, width: 340, height: 32); alert.accessoryView = stack; consentAlert = alert; consentRequest = request["requestId"] as? String ?? ""
+            stack.frame = NSRect(x: 0, y: 0, width: 340, height: CGFloat(32 + 32 * keys.count)); alert.accessoryView = stack; consentAlert = alert; consentRequest = request["requestId"] as? String ?? ""
             main.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
             alert.beginSheetModal(for: main) { [weak self] response in Task { @MainActor in
                 guard let self else { return }
@@ -1016,18 +1029,25 @@ struct MemberPermissionsView: View {
     @State private var grants: [String: Bool] = [:]
     @State private var busy = false
     @State private var message = "修改后点击保存，仅影响此设备访问本机。"
-    private let keys = ["input", "screen", "clipboard", "shutdown"]
-    private let names = ["input": "控制本机键盘与鼠标", "screen": "查看本机屏幕", "clipboard": "共享本机剪贴板与文件", "shutdown": "请求本机关机"]
+    private let keys = permissionOrder
+    @State private var initial: [String: Bool] = [:]
+    private let names = ["input": "控制本机键盘与鼠标", "screen": "查看本机屏幕", "clipboard": "共享本机剪贴板与文件", "shutdown": "请求本机关机", "audio":"扬声器转发 · 将本机播放的声音发给对方"]
     func load() {
         let saved = (model.state["deviceGrants"] as? [String: [String: Bool]])?[device.id]
-        grants = Dictionary(uniqueKeysWithValues: keys.map { ($0, saved == nil || saved?[$0] == true) })
+        grants = Dictionary(uniqueKeysWithValues: keys.map { ($0, saved?[$0] ?? (saved == nil || $0 == "audio")) })
+        initial = grants
     }
     func save(revoke: Bool = false) async {
         guard !busy else { return }; busy = true; defer { busy = false }
         do {
             let result: [String: Any]
             if revoke { result = try await model.call("consent-revoke", ["id": device.id]); grants = Dictionary(uniqueKeysWithValues: keys.map { ($0, false) }) }
-            else { result = try await model.call("consent-set", ["id": device.id, "permissions": grants]) }
+            else {
+                let changes = grants.filter { initial[$0.key] != $0.value }
+                guard !changes.isEmpty else { message = "权限未更改"; return }
+                result = try await model.call("consent-set", ["id": device.id, "permissions": changes])
+            }
+            initial = grants
             let fallback = revoke ? "已撤销此设备对本机的全部权限，重连后仍保持撤销。" : "权限已保存，仅对“" + device.name + "”生效。"
             message = model.presentOperationResult(result, success: fallback)
             await model.refresh()
@@ -1047,7 +1067,7 @@ struct MemberPermissionsView: View {
             }
             HStack {
                 Button(L("全部撤销")) { Task { await save(revoke: true) } }.disabled(busy)
-                Button(L("全部允许")) { grants = Dictionary(uniqueKeysWithValues: keys.map { ($0, true) }); message = "点击保存，允许此设备访问本机所选功能。" }.disabled(busy)
+                Button(L("允许所列权限")) { for key in keys { grants[key] = true }; message = "点击保存，允许此设备访问本机所选功能。" }.disabled(busy)
                 Spacer(); Button(L("关闭")) { dismiss() }.disabled(busy)
                 Button(L(busy ? "正在保存…" : "保存权限")) { Task { await save() } }.disabled(busy)
             }
@@ -1435,53 +1455,62 @@ struct AppTitleBar: View {
     }
 }
 
-struct Home: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceToolsMotion
+struct HomeSidebar: View {
     @ObservedObject var model: Model
-    var settings: Bool { model.sidebarPage == "settings" }
-    func navigate(_ page: String) { model.layoutDragID = nil; model.adbDevice = nil; model.permissionsVisible = page == "permissions"; model.sidebarPage = page }
-    var body: some View { ZStack {
-        Glass(material: .sidebar)
-        VStack(spacing: 0) {
-        AppTitleBar(model: model)
-        GeometryReader { layout in
-        let contentWidth = max(0, layout.size.width - 190 - 16 - 52)
-        let contentHeight = max(0, layout.size.height - 16 - 52)
-        HStack(spacing: 0) {
+    let navigate: (String) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var toolsAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
+    private func revealSettings(_ proxy: ScrollViewProxy) {
+        // Scroll only after SwiftUI has measured the expanded menu and footer.
+        DispatchQueue.main.async {
+            guard model.toolsExpanded else { return }
+            withAnimation(toolsAnimation) { proxy.scrollTo("sidebar-settings", anchor: .bottom) }
+        }
+    }
+    var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("LanLink", systemImage: "square.on.square").font(.title2).padding(.bottom, 18)
             // Reserve the footer's measured height before sizing the navigation viewport.
-            GeometryReader { viewport in
+            ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment:.leading,spacing:14) {
                     SidebarItem(title: L("设备"), icon: "desktopcomputer", selected: model.sidebarPage == "devices" || model.sidebarPage == "pairing") { navigate("devices") }
                     SidebarItem(title: L("暂存文件"), icon: "folder", selected: model.sidebarPage == "staging") { navigate("staging") }
                     SidebarItem(title: L("剪贴板"), icon: "doc.on.clipboard", selected: model.sidebarPage == "clipboard") { navigate("clipboard") }
-                    SidebarItem(title: L(model.sharingMicrophone ? "麦克风共享中" : "音频共享"), icon: "waveform", selected: model.sidebarPage == "audio") { navigate("audio") }
+                    SidebarItem(title: L("音频共享"), icon: "waveform", selected: model.sidebarPage == "audio") { navigate("audio") }
                     VStack(spacing: 0) {
                         SidebarItem(title: L("工具"), icon: "wrench", selected: false, expanded: model.toolsExpanded) { model.toolsExpanded.toggle() }
-                        VStack(spacing: 6) {
-                            SidebarItem(title: L("本组设备权限"), icon: "checkmark.shield", selected: model.sidebarPage == "permissions") { navigate("permissions") }
-                            SidebarItem(title: L("安卓授权"), icon: "iphone.gen3.radiowaves.left.and.right", selected: model.sidebarPage == "adb") { navigate("adb") }
-                            SidebarItem(title: L("连接质量分析"), icon: "chart.xyaxis.line", selected: model.sidebarPage == "quality") { navigate("quality") }
-                            if model.developerOptionsEnabled {
-                                SidebarItem(title: L("开发者选项"), icon: "hammer", selected: model.sidebarPage == "developer") { navigate("developer") }
+                        if model.toolsExpanded {
+                            VStack(spacing: 6) {
+                                SidebarItem(title: L("本组设备权限"), icon: "checkmark.shield", selected: model.sidebarPage == "permissions") { navigate("permissions") }
+                                SidebarItem(title: L("安卓授权"), icon: "iphone.gen3.radiowaves.left.and.right", selected: model.sidebarPage == "adb") { navigate("adb") }
+                                SidebarItem(title: L("连接质量分析"), icon: "chart.xyaxis.line", selected: model.sidebarPage == "quality") { navigate("quality") }
+                                if model.developerOptionsEnabled {
+                                    SidebarItem(title: L(model.sharingMicrophone ? "麦克风共享中" : "开发者选项"), icon: "hammer", selected: model.sidebarPage == "developer") { navigate("developer") }
+                                }
                             }
+                            .padding(.leading, 14).padding(.top, 14)
+                            .transition(.offset(y: -6).combined(with: .opacity))
                         }
-                        .padding(.leading, 14).padding(.top, 14)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(height: model.toolsExpanded ? nil : 0, alignment: .top)
-                        .clipped().opacity(model.toolsExpanded ? 1 : 0)
-                        .disabled(!model.toolsExpanded).accessibilityHidden(!model.toolsExpanded)
                     }
+                    .clipped()
                     SidebarItem(title: L("设置"), icon: "gearshape", selected: model.sidebarPage == "settings") { navigate("settings") }
+                        .id("sidebar-settings")
                 }
-                .fixedSize(horizontal:false, vertical:true)
                 .frame(maxWidth:.infinity, alignment:.leading)
-                .padding(.bottom, 4)
-                .animation(reduceToolsMotion ? nil : .easeInOut(duration: 0.23), value: model.toolsExpanded)
-            }.frame(width:viewport.size.width, height:viewport.size.height)
-            }.layoutPriority(-1)
+                .padding(.bottom, 6)
+                .animation(toolsAnimation, value: model.toolsExpanded)
+            }
+            .scrollIndicators(.visible)
+            .onChange(of: model.toolsExpanded) { _, expanded in
+                if expanded { revealSettings(proxy) }
+            }
+            .onChange(of: model.controlledBy) { _, _ in
+                if model.toolsExpanded { revealSettings(proxy) }
+            }
+            .onAppear { if model.toolsExpanded { revealSettings(proxy) } }
+            }
+            .frame(maxHeight: .infinity)
             if let name = model.controlledBy {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(L("正在被控制"), systemImage: "dot.radiowaves.left.and.right").font(.caption.weight(.semibold))
@@ -1496,7 +1525,23 @@ struct Home: View {
                 navigate("information")
                 model.registerMyDeviceClick()
             }.fixedSize(horizontal:false, vertical:true)
-        }.buttonStyle(.plain).padding(16).frame(width: 190, height: layout.size.height, alignment: .topLeading)
+        }.buttonStyle(.plain).padding(16).frame(width: 190).frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct Home: View {
+    @ObservedObject var model: Model
+    var settings: Bool { model.sidebarPage == "settings" }
+    func navigate(_ page: String) { model.layoutDragID = nil; model.adbDevice = nil; model.permissionsVisible = page == "permissions"; model.sidebarPage = page }
+    var body: some View { ZStack {
+        Glass(material: .sidebar)
+        VStack(spacing: 0) {
+        AppTitleBar(model: model)
+        GeometryReader { layout in
+        let contentWidth = max(0, layout.size.width - 190 - 16 - 52)
+        let contentHeight = max(0, layout.size.height - 16 - 52)
+        HStack(spacing: 0) {
+        HomeSidebar(model: model, navigate: navigate)
         VStack(alignment: .leading, spacing: 12) {
         ZStack {
             VStack(alignment: .leading, spacing: 18) {
@@ -1524,8 +1569,13 @@ struct Home: View {
             if model.sidebarPage == "information" { InformationView(model: model) }
             if model.sidebarPage == "developer", model.developerOptionsEnabled {
                 DeveloperOptionsView(model:model) {
-                    model.setDeveloperOptionsEnabled(false)
-                    navigate("information")
+                    Task {
+                        do {
+                            _ = try await model.call("developer-microphone", ["enabled": false])
+                            model.setDeveloperOptionsEnabled(false)
+                            navigate("information")
+                        } catch { model.notice = error.localizedDescription }
+                    }
                 }
             }
             if model.sidebarPage == "pairing" { PairingView(model: model) { navigate("devices") } }
@@ -1636,6 +1686,7 @@ struct BuildInformationView: View {
 struct DeveloperOptionsView: View {
     @ObservedObject var model: Model
     @State private var showingInputTransport = false
+    @State private var showingMicrophone = false
     let disable: () -> Void
     var body: some View {
         VStack(alignment:.leading,spacing:24) {
@@ -1643,6 +1694,7 @@ struct DeveloperOptionsView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     Button(L("键鼠通道")) { showingInputTransport = true }
+                    Button(L("麦克风测试")) { showingMicrophone = true }
                     Button(L("关闭开发者选项"), action:disable)
                 }.padding(24).frame(maxWidth:.infinity,alignment:.leading)
                     .background(Palette.card,in:RoundedRectangle(cornerRadius:20))
@@ -1650,6 +1702,12 @@ struct DeveloperOptionsView: View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             .buttonStyle(FlatButtonStyle())
             .sheet(isPresented:$showingInputTransport) { InputTransportView(model:model) }
+            .sheet(isPresented:$showingMicrophone) {
+                VStack {
+                    AudioSharingView(model:model, microphone:true)
+                    Button(L("返回开发者选项")) { showingMicrophone = false }.padding(.bottom, 16)
+                }.frame(width: 660, height: 520)
+            }
     }
 }
 struct InformationView: View {
@@ -1759,6 +1817,10 @@ struct PermissionGlyph: Shape {
             line([CGPoint(x:7,y:16),CGPoint(x:17,y:16)])
         case "screen":
             p.addRect(CGRect(x:3,y:4,width:18,height:13)); line([CGPoint(x:12,y:17),CGPoint(x:12,y:21)]); line([CGPoint(x:7,y:21),CGPoint(x:17,y:21)])
+        case "audio":
+            line([CGPoint(x:3,y:9),CGPoint(x:7,y:9),CGPoint(x:12,y:4),CGPoint(x:12,y:20),CGPoint(x:7,y:15),CGPoint(x:3,y:15),CGPoint(x:3,y:9)])
+            p.move(to:CGPoint(x:16,y:8));p.addQuadCurve(to:CGPoint(x:16,y:16),control:CGPoint(x:20,y:12))
+            p.move(to:CGPoint(x:19,y:5));p.addQuadCurve(to:CGPoint(x:19,y:19),control:CGPoint(x:25,y:12))
         case "clipboard":
             line([CGPoint(x:8,y:6),CGPoint(x:5,y:6),CGPoint(x:5,y:21),CGPoint(x:19,y:21),CGPoint(x:19,y:6),CGPoint(x:16,y:6)])
             p.addRect(CGRect(x:9,y:3,width:6,height:5));line([CGPoint(x:8,y:12),CGPoint(x:16,y:12)]);line([CGPoint(x:8,y:16),CGPoint(x:14,y:16)])
@@ -1769,8 +1831,8 @@ struct PermissionGlyph: Shape {
         return p.applying(CGAffineTransform(scaleX:scale,y:scale).concatenating(CGAffineTransform(translationX:rect.midX-12*scale,y:rect.midY-12*scale)))
     }
 }
-let permissionTitles = ["input":"键鼠控制", "screen":"屏幕查看", "clipboard":"剪贴板与文件", "shutdown":"远程关机"]
-let permissionOrder = ["input", "screen", "clipboard", "shutdown"]
+let permissionTitles = ["input":"键鼠控制", "screen":"屏幕查看", "clipboard":"剪贴板与文件", "shutdown":"远程关机", "audio":"扬声器转发"]
+let permissionOrder = ["input", "screen", "clipboard", "shutdown", "audio"]
 func permissionVisualState(_ row: [String:Any]) -> String {
     if let value = row["state"] as? String { return value }
     if row["status"] as? String == "不支持" { return "unsupported" }
@@ -1806,6 +1868,9 @@ struct DevicePermissionsView: View {
                     Text(device["name"] as? String ?? L("设备")).font(.headline)
                     Text(L(device["local"] as? Bool == true ? "本机" : device["online"] as? Bool == true ? "在线" : "离线"))
                         .font(.caption).foregroundStyle(Palette.muted)
+                    if let keepAlive=device["keepAlive"] as? [String:Any], let status=keepAlive["status"] as? String {
+                        Text(L(status)).font(.caption).foregroundStyle(Palette.muted)
+                    }
                     if let message=device["message"] as? String,!message.isEmpty {
                         Text(Model.displayMessage(message)).font(.caption).foregroundStyle(Palette.muted)
                     }
@@ -1826,7 +1891,11 @@ struct DevicePermissionsView: View {
                 Text(L("本组设备权限")).font(.title2)
                 Spacer()
                 Button(L("HID通道")) { showingHid = true }
-                Button(L("刷新")) { Task { await refreshDevices() } }
+                Button(L("刷新")) { Task {
+                    do { _ = try await model.call("media-status", ["key": "screen"]) }
+                    catch { message = error.localizedDescription; return }
+                    await refreshDevices()
+                } }
             }
             Text(Model.displayMessage(message)).font(.caption).foregroundStyle(Palette.muted)
             HStack(spacing:18) { ForEach(["ready","unready","disabled"],id: \.self) { state in Label(L(permissionStateTitle(state)),systemImage:"circle.fill").font(.caption).foregroundStyle(permissionColor(state)) } }
@@ -2165,9 +2234,13 @@ struct PermissionCellView: View {
             await model.refresh();await refresh()
         } catch { model.notice=error.localizedDescription } }
     }
+    private var toggleTitle: String {
+        if key == "audio" { return L(local ? "允许向其他设备转发本机声音" : "允许将此设备的声音转发到本机") }
+        return L(local ? "允许本组设备使用" : "允许本机使用此设备")
+    }
     @ViewBuilder var commands: some View {
         Text(L(permissionTitles[key] ?? key)); Text(L(permissionStateTitle(state)))
-        if canToggle { Toggle(L(local ? "允许本组设备使用" : "允许本机使用此设备"),isOn:Binding(get:{enabled},set:change)).disabled(busy) }
+        if canToggle { Toggle(toggleTitle,isOn:Binding(get:{enabled},set:change)).disabled(busy) }
         if online && (state=="unready" || row["app"] as? String == "未开启" || row["consent"] as? String == "未允许" && row["system"] as? String != "已就绪") { Button(L("一键开启"),action:guide) }
         if !local { Button(L("管理此设备使用本机的权限")) { menu=false;model.managingDevice=Device(id:device["id"] as? String ?? "",name:device["name"] as? String ?? "设备",platform:device["platform"] as? String ?? "",online:online) } }
     }
@@ -2240,7 +2313,7 @@ struct PermissionCellView: View {
     }
     @ViewBuilder private var permissionOptions: some View {
         if canToggle {
-            Toggle(L(local ? "允许本组设备使用" : "允许本机使用此设备"), isOn: Binding(get: { enabled }, set: change)).toggleStyle(.switch).disabled(busy)
+            Toggle(toggleTitle, isOn: Binding(get: { enabled }, set: change)).toggleStyle(.switch).disabled(busy)
         }
         if needsGuide {
             Button(L("一键开启"), action: guide)
@@ -2292,11 +2365,12 @@ struct TargetPermissionGuide: View {
                     busy=true;Task { defer {busy=false};do {
                         let result=try await model.call("permission-guide-enable",["requestId":request["requestId"] ?? ""]);await model.refresh()
                         if !(result["warning"] as? String ?? "").isEmpty { error=model.presentOperationResult(result);return }
-                        if key=="input" || key=="screen" { NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?"+(key=="input" ? "Privacy_Accessibility":"Privacy_ScreenCapture"))!) }
+                        if key=="screen" { model.openScreenPermission() }
+                        else if key=="input" { NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!) }
                         else { dismiss() }
                     } catch {self.error=error.localizedDescription} }
                 }.disabled(busy)
-                Button(L("完成设置")){dismiss()};Button(L("稍后")){dismiss()}
+                Button(L("完成设置")){if key=="screen" { model.perform("media-status", ["key":"screen"]) }; dismiss()};Button(L("稍后")){dismiss()}
             }
         }.padding(28).frame(width:440).buttonStyle(FlatButtonStyle()).onDisappear { model.perform("permission-dismiss",["requestId":request["requestId"] ?? ""]) }
     }
@@ -2339,8 +2413,11 @@ struct MacSystemPermissionsView: View {
         HStack {
             Text(L(title)).font(.callout)
             Spacer()
-            Text(L(capabilities[key] as? Bool == true ? "已就绪" : "未就绪")).font(.caption)
-            Button(L("系统设置")) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane)!) }
+            Text(L(capabilities[key] == nil ? "尚未检测" : capabilities[key] as? Bool == true ? "已就绪" : "未就绪")).font(.caption)
+            Button(L("系统设置")) {
+                if key == "screen" { model.openScreenPermission() }
+                else { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane)!) }
+            }
         }
     }
 }
@@ -2359,7 +2436,8 @@ struct PermissionHelpView: View {
                 Spacer()
                 Button(L(allowed && system ? "已授权" : "开启权限")) {
                     if !allowed { model.perform("settings", ["permissions": [key: true]]) }
-                    if !system && (key == "input" || key == "screen") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (key == "input" ? "Privacy_Accessibility" : "Privacy_ScreenCapture"))!) }
+                    if !system && key == "screen" { model.openScreenPermission() }
+                    if !system && key == "input" { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!) }
                 }.disabled(allowed && system)
             }
         }
@@ -2396,7 +2474,7 @@ struct FirstDevicePermissionGuide: View {
                     permissionRow(icon: "cursorarrow.rays", title: L("输入监控"), detail: "允许本机键鼠在设备间切换", status: status("inputMonitoring"), action: { open("Privacy_ListenEvent") })
                 }
                 if showPermission("screen") {
-                    permissionRow(icon: "rectangle.inset.filled", title: L("屏幕录制"), detail: "允许向已授权设备分享屏幕", status: status("screen"), action: { open("Privacy_ScreenCapture") })
+                    permissionRow(icon: "rectangle.inset.filled", title: L("屏幕录制"), detail: "允许向已授权设备分享屏幕", status: status("screen"), action: model.openScreenPermission)
                 }
                 if capabilities["input"] as? Bool == true, capabilities["inputMonitoring"] as? Bool == true,
                    capabilities["host"] as? Bool == false {
@@ -2417,7 +2495,7 @@ struct FirstDevicePermissionGuide: View {
             }.padding(18).background(Palette.card, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.line))
             Text(L("完成系统授权后，请完全退出并重新打开 LanLink，再查看权限状态。"))
                 .font(.caption).foregroundStyle(Palette.muted)
-            HStack { Spacer(); Button(L("稍后设置")) { dismiss() }; Button(L("查看权限状态")) { dismiss(); model.sidebarPage = "permissions"; model.permissionsVisible = true } }
+            HStack { Spacer(); Button(L("稍后设置")) { dismiss() }; Button(L("查看权限状态")) { model.perform("media-status", ["key":"screen"]); dismiss(); model.sidebarPage = "permissions"; model.permissionsVisible = true } }
         }.padding(28) }.frame(width: 600, height: min(660, (NSScreen.main?.visibleFrame.height ?? 800) - 100)).background(Palette.surface).buttonStyle(FlatButtonStyle()).toggleStyle(.switch)
     }
     func permissionRow(icon: String, title: String, detail: String, status: String, action: @escaping () -> Void) -> some View {
@@ -3084,10 +3162,28 @@ struct PairingView: View {
         remote.remoteDock.align()
         remote.remoteDock.used()
     }
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame: NSRect) -> NSRect {
+        guard let remote = model.remoteModel(for: window), remote.remotePC,
+              var area = window.screen?.visibleFrame else { return defaultFrame }
+        area.size.height -= 38
+        let size = PCViewport.size(ratio: remote.remoteRatio, proposed: area.size, limit: area.size)
+        return NSRect(x: area.midX - size.width/2, y: area.midY - size.height/2, width: size.width, height: size.height)
+    }
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
-        guard let model = model.remoteModel(for: sender), model.remotePhone else { return size }
-        guard let area=sender.screen?.visibleFrame else { return size }
-        let ratio=model.remoteRatio
+        guard let model = model.remoteModel(for: sender), let area = sender.screen?.visibleFrame else { return size }
+        let ratio = model.remoteRatio
+        if model.remotePC {
+            let limit = NSSize(width: area.width, height: area.height - 38)
+            var proposed = size
+            // A single-edge drag changes only one dimension. Let it drive the other.
+            if abs(size.width - sender.frame.width) < abs(size.height - sender.frame.height) * ratio {
+                proposed.width = limit.width
+            } else {
+                proposed.height = limit.height
+            }
+            return PCViewport.size(ratio: ratio, proposed: proposed, limit: limit)
+        }
+        guard model.remotePhone else { return size }
         let width=min(area.width-(model.remoteSidebarCollapsed ? 0 : 64),(area.height-86)*ratio,max(260,158*ratio,size.width))
         return NSSize(width:width,height:width/ratio)
     }

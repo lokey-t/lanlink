@@ -16,9 +16,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $runtime 'node.exe'))) { throw 'Node
 if (-not (Test-Path -LiteralPath (Join-Path $root 'node_modules/werift/package.json'))) {throw 'Run npm ci --ignore-scripts before packaging the WebRTC dependencies.'}
 $output = Join-Path $root "dist/LanLink-$version-windows-x64"
 if (Test-Path -LiteralPath $output) { throw 'Output already exists; preserve the previous build before rebuilding.' }
+& node (Join-Path $root 'scripts/build-audio.js')
+if ($LASTEXITCODE -ne 0) { throw 'Rust audio engine build failed' }
+& node (Join-Path $root 'scripts/build-core.js')
+if ($LASTEXITCODE -ne 0) { throw 'Rust desktop core build failed' }
 $license = @((Join-Path $runtime 'NODE-LICENSE'), (Join-Path $runtime 'LICENSE'), (Join-Path $runtime '../LICENSE')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $license) { throw 'Node license missing: use a complete official runtime directory.' }
 New-Item -ItemType Directory -Force (Join-Path $output 'runtime') | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'native/audio-engine/target/release/lanlink_audio.dll') -Destination (Join-Path $output 'runtime/lanlink_audio.dll')
+foreach ($name in @('lanlink_core.dll','lanlink-video.exe')) {
+    Copy-Item -LiteralPath (Join-Path $root "native/core/target/release/$name") -Destination (Join-Path $output "runtime/$name")
+}
 Copy-Item -LiteralPath (Join-Path $runtime 'node.exe') -Destination (Join-Path $output 'runtime/node.exe')
 Copy-Item -LiteralPath $license -Destination (Join-Path $output 'runtime/NODE-LICENSE')
 if ($AdbRuntime) {
@@ -59,6 +67,18 @@ foreach($name in @('src','Cargo.toml','Cargo.lock')){Copy-Item -LiteralPath (Joi
 $quicDll=Join-Path $root 'native/quic/target/release/lanlink_quic.dll'
 if(!(Test-Path -LiteralPath $quicDll)){throw 'Build the QUIC native library before packaging.'}
 Copy-Item -LiteralPath $quicDll -Destination (Join-Path $output 'runtime/lanlink_quic.dll')
+if ($env:LANLINK_MIC_DIST) {
+    $mic = Join-Path $output 'runtime/virtual-mic'
+    New-Item -ItemType Directory -Force $mic | Out-Null
+    $catalog = Join-Path $env:LANLINK_MIC_DIST 'LanLinkMic.cat'
+    foreach ($file in @('LanLinkMic.inf','LanLinkMic.sys')) {
+        $source = Join-Path $env:LANLINK_MIC_DIST $file
+        & signtool.exe verify /kp /c $catalog $source
+        if ($LASTEXITCODE -ne 0) { throw "Invalid microphone driver signature for $file" }
+        Copy-Item -LiteralPath $source -Destination $mic
+    }
+    Copy-Item -LiteralPath $catalog -Destination $mic
+}
 New-Item -ItemType Directory -Force (Join-Path $output 'desktop/windows') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'desktop/windows/Theme.xaml') -Destination (Join-Path $output 'desktop/windows/Theme.xaml')
 foreach ($name in @('build-info.json','package.json','package-lock.json','README.md','README.en.md','CHANGELOG.md','THIRD_PARTY_NOTICES.md')) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination $output }

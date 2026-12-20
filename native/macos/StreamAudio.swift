@@ -10,7 +10,57 @@ enum StreamAudio {
     static let samplesPerPacket: AVAudioFrameCount = 960
     static let packetBytes = Int(samplesPerPacket) * 4
 
+    private static func readProperty(_ device: AudioObjectID, _ address: AudioObjectPropertyAddress) throws -> UInt32 {
+        var address = address, value: UInt32 = 0, size: UInt32 = 4
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr, size == 4
+        else { throw CocoaError(.fileReadUnknown) }
+        return value
+    }
+
+    private static func defaultOutput() throws -> AudioDeviceID {
+        try readProperty(AudioObjectID(kAudioObjectSystemObject),
+                         AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                    mScope: kAudioObjectPropertyScopeGlobal,
+                                                    mElement: kAudioObjectPropertyElementMain))
+    }
+
+    // ScreenCaptureKit captures the mix before the device's output controls.
+    // Keep the restore path independent of capture, which may be force-stopped.
+    static func muteWhileConnected() throws {
+        let input = FileHandle.standardInput, output = FileHandle.standardOutput
+        try output.write(contentsOf: Data([1]))
+        guard try input.read(upToCount: 1)?.first == 1 else { return }
+        let device = try defaultOutput()
+        // A volume scalar is Float32. Preserve its exact bits on devices without mute.
+        for selector in [kAudioDevicePropertyMute, kAudioHardwareServiceDeviceProperty_VirtualMainVolume] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput,
+                                                      mElement: kAudioObjectPropertyElementMain)
+            var writable = DarwinBoolean(false)
+            guard AudioObjectIsPropertySettable(device, &address, &writable) == noErr, writable.boolValue,
+                  var original = try? readProperty(device, address) else { continue }
+            var silent: UInt32 = selector == kAudioDevicePropertyMute ? 1 : 0
+            let changed = original != silent
+            if changed && AudioObjectSetPropertyData(device, &address, 0, nil, 4, &silent) != noErr { continue }
+            defer {
+                // Respect a manual volume change during forwarding.
+                if changed && (try? readProperty(device, address)) == silent {
+                    AudioObjectSetPropertyData(device, &address, 0, nil, 4, &original)
+                }
+            }
+            try output.write(contentsOf: Data([2]))
+            while let pulse = try input.read(upToCount: 1), !pulse.isEmpty {
+                if try defaultOutput() != device {
+                    try output.write(contentsOf: Data([3]))
+                    break
+                }
+            }
+            return
+        }
+        throw CocoaError(.fileWriteUnknown)
+    }
+
     static func capture() -> Never {
+        guard CGPreflightScreenCaptureAccess() else { exit(77) }
         Task { @MainActor in
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -77,23 +127,41 @@ enum StreamAudio {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(system, &prop, 0, nil, &size) == noErr else { return nil }
+        guard size > 0, Int(size) % MemoryLayout<AudioDeviceID>.stride == 0 else { return nil }
         var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.stride)
         guard AudioObjectGetPropertyData(system, &prop, 0, nil, &size, &ids) == noErr else { return nil }
-        prop.mSelector = kAudioObjectPropertyName
+        // Match the HAL device UID, never a user-editable display name.
+        prop.mSelector = kAudioDevicePropertyDeviceUID
         for id in ids {
-            var name: Unmanaged<CFString>?
-            var bytes = UInt32(MemoryLayout.size(ofValue: name))
-            if AudioObjectGetPropertyData(id, &prop, 0, nil, &bytes, &name) == noErr,
-               let value = name?.takeRetainedValue(), (value as String) == "BlackHole 2ch" { return id }
+            var uid: Unmanaged<CFString>?
+            var bytes = UInt32(MemoryLayout.size(ofValue: uid))
+            guard AudioObjectGetPropertyData(id, &prop, 0, nil, &bytes, &uid) == noErr,
+                  let value = uid?.takeRetainedValue(), (value as String) == "com.lanlink.virtualmic.device" else { continue }
+            for scope in [kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput] {
+                var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope,
+                                                         mElement: kAudioObjectPropertyElementMain)
+                guard AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &bytes) == noErr, bytes >= 4 else { return nil }
+            }
+            return id
         }
         return nil
     }
 
     static func microphone() -> Never {
-        AVCaptureDevice.requestAccess(for: .audio) { allowed in
-            guard allowed else { exit(1) }
+        // Reconnecting a stream must not display a permission dialog.
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { exit(77) }
+        DispatchQueue.global().async {
             let engine = AVAudioEngine()
             let node = engine.inputNode
+            // Do not relay a remote microphone to a second peer if it was
+            // selected as the system input outside LanLink.
+            if let device = virtualDevice() {
+                var actual = AudioDeviceID(0)
+                var size = UInt32(MemoryLayout.size(ofValue: actual))
+                guard let unit = node.audioUnit,
+                      AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                           0, &actual, &size) == noErr, actual != device else { exit(1) }
+            }
             let source = node.outputFormat(forBus: 0)
             guard source.sampleRate > 0, source.channelCount > 0,
                   let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 2, interleaved: true),
@@ -135,7 +203,8 @@ enum StreamAudio {
         engine.connect(player, to: engine.mainMixerNode, format: format)
         try engine.start()
         defer { player.stop(); engine.stop() }
-        let slots = DispatchSemaphore(value: 2)
+        FileHandle.standardOutput.write(Data([1]))
+        let slots = DispatchSemaphore(value: virtual ? 2 : 5)
         while true {
             var data = Data()
             while data.count < packetBytes {
@@ -152,7 +221,7 @@ enum StreamAudio {
                     channels[1][index] = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 4 + 2, as: Int16.self))) / 32768
                 }
             }
-            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in slots.signal() }
+            player.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { _ in slots.signal() }
             if !player.isPlaying { player.play() }
         }
     }

@@ -1,5 +1,11 @@
 # LanLink agent notes
 
+## Permissions for every new collaboration feature
+
+- Follow the device → OS → app switch → per-device permission → feature model in docs/ARCHITECTURE.md. Declare requirements in src/permission-policy.js first. Regenerate Android with node scripts/permission-policy.js and run npm run check. Do not add per-feature grant stores.
+- Preflight the specific feature, name the target and missing permissions, then enforce again on the resource owner. Recheck live sessions and stop affected operations on revocation. Treat recovery, reconnection, Root and device approval as independent of app switches.
+- Authenticated group members default to trusted, including speaker forwarding (audio). Microphone takeover (microphone) requires a separate first decision. Both permissions are outbound, checked at the source for the actual recipient. Never require a reverse grant to receive, and preserve old playback refusals until explicitly lifted. Keep explicit denials, saved grants and directional differences across migration and reconnect. Test each required capability missing, mixed legacy records, first use, persistence, and mid-session revocation on all affected platforms.
+
 ## Build / verify
 
 - Windows desktop: `powershell -ExecutionPolicy Bypass -File desktop\windows\build.ps1 [-Output path\LanLink.exe]` (uses .NET Framework `csc.exe`).

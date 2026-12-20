@@ -58,13 +58,14 @@ export async function saveMouseFeel(s,edits){
 }
 export function mouseExchange(s){return {group:s.group.data.id,devices:mouseRecords(s)};}
 export function publishMouseFeel(s){for(const p of s.peers.values())if(s.currentPeer(p))try{p.send({type:'mouse-feel',mouseFeel:mouseExchange(s)});}catch(e){s.log(e.message);}}
-export async function receiveMouseFeel(s,value){
+export async function receiveMouseFeel(s,value,peer){
   if(!value||value.group!==s.group.data.id||!value.devices||typeof value.devices!=='object'||Array.isArray(value.devices)||Object.keys(value.devices).length>16)return;
   return s.configure(async()=>{
     const records={...mouseRecords(s)};let changed=false;
     for(const [id,r]of Object.entries(value.devices)){
       const member=s.group.data.members[id];
       if(!member||s.group.excluded(id)||!['win32','darwin'].includes(member.platform)||!r||!Object.hasOwn(s.group.data.members,r.origin)||s.group.excluded(r.origin)||!Number.isSafeInteger(r.revision)||r.revision<1||r.revision>Date.now()+86400000)continue;
+      if (id===s.config.id && peer && (!s.config.permissions.input || !s.consent.allowed(peer.remote.id,'input') || !s.consent.allowed(r.origin,'input'))) continue;
       let settings;try{settings=validateMouseSettings(r.settings);}catch{continue;}
       if(member.platform!=='darwin'&&settings.disableAcceleration)continue;
       const old=records[id];if(old&&(old.revision>r.revision||old.revision===r.revision&&old.origin>=r.origin))continue;

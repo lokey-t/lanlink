@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.lanlink.virtualmic</string>
+<key>CFBundleExecutable</key><string>LanLinkMic</string>
+<key>CFBundleName</key><string>LanLink Virtual Microphone</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFPlugInDynamicRegistration</key><string>NO</string>
+<key>CFPlugInFactories</key><dict>
+<key>24D98271-9ED6-46E0-B6DA-D92D1FD96988</key><string>LanLinkMicFactory</string>
+</dict>
+<key>CFPlugInTypes</key><dict>
+<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key><array>
+<string>24D98271-9ED6-46E0-B6DA-D92D1FD96988</string>
+</array></dict>
+</dict></plist>

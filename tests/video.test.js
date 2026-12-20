@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { packFrame, unpackFrame, connectVideo, serverHandshake } from '../src/video-wire.js';
 import { AnnexBParser, JpegParser } from '../src/video-codec.js';
-import { VideoHost, VideoViewer } from '../src/video.js';
+import { VideoHost, VideoViewer, readMacFrames } from '../src/video.js';
 import { AdaptiveFrameRate, AdaptiveVideo, VIDEO_RATE, rateCeiling, startRate } from '../src/adaptive-video.js';
 import { encoderArgs } from '../src/video-codec.js';
+import { FramePacer } from '../src/frame-rate.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fixture = { data: Buffer.from([255, 216, 1, 255, 217]), codec: 'jpeg', width: 640, height: 480, key: true, time: 100 };
 
@@ -28,6 +30,64 @@ test('adaptive frame rate upgrades a stable active stream, drops on congestion, 
   assert.equal(fast.fps, 30);
   fast.feedback(clean, 1_000_000);
   assert.equal(fast.fps, 24);
+});
+
+test('60 Hz pacing preserves references, prioritizes IDR and cancels deferred output', t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:100});
+  const sent = [], pacer = new FramePacer(frame => sent.push(frame.id), Date.now);
+  pacer.push({id:1,key:true});
+  pacer.push({id:2});
+  assert.deepEqual(sent,[1]);
+  t.mock.timers.tick(15);
+  assert.deepEqual(sent,[1,2]);
+  pacer.push({id:3});
+  pacer.push({id:4});
+  assert.deepEqual(sent,[1,2,3]);
+  pacer.push({id:5,key:true});
+  t.mock.timers.tick(17);
+  pacer.push({id:6});
+  assert.deepEqual(sent,[1,2,3,5,6]);
+  pacer.push({id:7});
+  pacer.close();
+  t.mock.timers.tick(100);
+  assert.deepEqual(sent,[1,2,3,5,6]);
+});
+
+test('phone delay peaks do not cycle FFmpeg, sustained pressure and actual drops still reduce load', async t => {
+  const f = fakeHost();
+  f.allow();
+  f.peer.quicConn = 1;
+  f.service.quic = {video:()=>({queued:0,send:()=>true,close(){}})};
+  t.after(()=>f.host.closeAll());
+  const {id} = await f.host.open(f.peer,{quic:1,h264:true,maxFps:60,maxBitrate:20_000_000});
+  const session = f.host.sessions.get(id);
+  let now = 0;
+  session.cadence.now = session.adaptive.now = () => now;
+  const first = () => f.emit({...fixture,codec:'h264'});
+  const sample = (delayMs, extra = {}) => {
+    now += 1000;
+    return f.host.keep(f.peer,id,{rttMs:10,delayMs,frames:58,sampleAgeMs:10,stalledMs:10,...extra});
+  };
+  first();
+  for (let i=0;i<35;i++) sample(i%7===2 ? (i%2 ? 125 : 95) : 5);
+  assert.equal(session.generation,1);
+  assert.equal(session.sourceFps,60);
+  assert.equal(session.sourceRate,12_000_000);
+  for (let i=0;i<8;i++) sample(4);
+  assert.equal(session.generation,2);
+  assert.equal(session.sourceRate,20_000_000);
+  first();
+  sample(115);
+  assert.equal(session.generation,2);
+  sample(115);
+  assert.equal(session.generation,3);
+  assert.equal(session.sourceRate,13_000_000);
+  assert.equal(session.sourceFps,30);
+  first();
+  now += 2500;
+  session.rtc.onSendDrop();
+  assert.equal(session.generation,4);
+  assert.equal(session.sourceRate,8_500_000);
 });
 
 test('a viewer ceiling opens the game range while peers without one keep the 8 Mbps range', () => {
@@ -181,6 +241,169 @@ test('static video sends authenticated keepalive without resetting the image or 
   const info = await f.host.open(f.peer); const client = await connectVideo('127.0.0.1', info); t.after(() => client.socket.destroy());
   const frame = await client.next(); assert.equal(frame.codec, 'ping'); assert.equal(frame.data.length, 0);
   f.emit(); assert.deepEqual(await client.next(), fixture);
+});
+
+test('a Mac keep timeout is tolerated once only with new pictures, while revocation always ends the view', async t => {
+  const f = fakeHost();
+  f.allow();
+  let failure;
+  const peer = {info:{platform:'darwin'},socket:{remoteAddress:'127.0.0.1'},
+    async request(method,a) {
+      if (method === 'videoOpen') return f.host.open(f.peer,a);
+      if (method === 'videoKeep') {
+        if (failure) {
+          const next = viewer.next('mac');
+          f.emit();
+          await next;
+          throw Error(failure);
+        }
+        return f.host.keep(f.peer,a.id);
+      }
+      return f.host.stop(f.peer,a.id);
+    }};
+  const viewer = new VideoViewer({getPeer:()=>peer});
+  t.after(async()=>{await viewer.closeAll(); await f.host.closeAll();});
+  t.mock.timers.enable({apis:['setInterval']});
+  async function poll(s,error) {
+    failure = error;
+    t.mock.timers.tick(1000);
+    for (let i=0;i<100 && s.keeping;i++) await sleep(2);
+    assert.equal(s.keeping,false);
+  }
+  await viewer.open('mac',true);
+  const s = viewer.sessions.get('mac');
+  await poll(s,'QUIC 响应超时');
+  assert.equal(s.closed,false);
+  await poll(s);
+  await poll(s,'设备响应超时');
+  assert.equal(s.closed,false);
+  await poll(s,'设备响应超时');
+  assert.equal(s.closed,true);
+  await viewer.open('mac',true);
+  const replacement = viewer.sessions.get('mac');
+  await poll(replacement,'PERMISSION_REQUIRED: screen');
+  await assert.rejects(viewer.next('mac'),/PERMISSION_REQUIRED/);
+});
+
+test('Mac capture requires a complete IDR, monitors output after startup and stops on cancellation', async t => {
+  const key = Buffer.alloc(360005,17);
+  key.writeUInt32BE(key.length-4);
+  key[4] = 1;
+  const delta = Buffer.from([0,0,0,2,0,4]);
+  const pump = () => new Promise(resolve=>setImmediate(resolve));
+  const controller = new AbortController();
+  const pipe = new PassThrough();
+  const frames = [];
+  const pending = readMacFrames(pipe,controller.signal,(data,key)=>frames.push({data,key}));
+  pipe.write(delta);
+  for (let i=0;i<key.length;i+=5000) pipe.write(key.subarray(i,i+5000));
+  await pump();
+  assert.deepEqual(frames,[{data:key.subarray(5),key:true}]);
+  await sleep(1150);
+  pipe.write(delta);
+  await pump();
+  assert.deepEqual(frames[1],{data:delta.subarray(5),key:false});
+  pipe.write(key.subarray(0,1000));
+  // Node's mock timers don't move the deadline on Timeout.refresh().
+  const stalled = assert.rejects(pending,{message:'原生画面停止输出',captureStarted:true});
+  await sleep(1100);
+  assert.equal(pipe.destroyed,false);
+  await stalled;
+  t.mock.timers.enable({apis:['setTimeout']});
+  const startup = new PassThrough();
+  const waiting = assert.rejects(readMacFrames(startup,controller.signal,assert.fail),
+    {message:'等待原生画面超时',captureStarted:false});
+  startup.write(delta);
+  await pump();
+  t.mock.timers.tick(3000);
+  await waiting;
+  const cancelled = new PassThrough();
+  const done = readMacFrames(cancelled,controller.signal,assert.fail);
+  cancelled.write(key);
+  controller.abort();
+  cancelled.destroy();
+  await done;
+});
+
+test('VideoToolbox keeps a 1920-wide source running across 16 Mbps and requests a replacement IDR after TCP drains', async t => {
+  const f = fakeHost(), commands = [];
+  f.allow();
+  f.service.native.capabilities = {width:1920,height:1080};
+  let emit;
+  f.service.options.videoSource = (_native,_h264,send) => {
+    emit = send;
+    return {close(){}, command(value){ commands.push(value); return true; }};
+  };
+  t.after(()=>f.host.closeAll());
+  const info = await f.host.open(f.peer,{h264:true,maxBitrate:30000000,maxSide:2560});
+  const client = await connectVideo('127.0.0.1',info);
+  t.after(()=>client.socket.destroy());
+  const session = f.host.sessions.get(info.id);
+  const key = {...fixture,codec:'h264'};
+  emit(key);
+  assert.deepEqual(await client.next(),key);
+  session.adaptive.set(18000000);
+  session.updateSource(false);
+  assert.equal(session.generation,1);
+  assert.deepEqual(commands,[18000000]);
+  const socket = session.active;
+  Object.defineProperty(socket,'writableLength',{value:600000,configurable:true});
+  emit({...key,key:false});
+  emit({...key,key:false});
+  await Promise.resolve();
+  assert.deepEqual(commands,[18000000],'do not lose a forced IDR in the same backlog');
+  delete socket.writableLength;
+  socket.emit('drain');
+  socket.emit('drain');
+  assert.deepEqual(commands,[18000000,0]);
+  emit({...key,key:false});
+  emit(key);
+  assert.deepEqual(await client.next(),key);
+  assert.equal(session.generation,1);
+  f.service.native.capabilities.width = 2560;
+  session.adaptive.set(12000000);
+  session.updateSource(false);
+  assert.equal(session.generation,2,'an actual resolution change still requires a restart');
+});
+
+test('only sustained pointer activity with Mac refreshes restarts media, and reopens have a cooldown', async t => {
+  const f = fakeHost();
+  f.allow();
+  const control = {info:{platform:'darwin'},inputScheduler:{lastMotionAt:-Infinity},socket:{remoteAddress:'127.0.0.1'},
+    async request(method,a) {
+      if (method === 'videoOpen') return f.host.open(f.peer,a);
+      if (method === 'videoKeep') return f.host.keep(f.peer,a.id);
+      return f.host.stop(f.peer,a.id);
+    }};
+  const viewer = new VideoViewer({active:'mac',getPeer:()=>control});
+  t.after(async()=>{await viewer.closeAll(); await f.host.closeAll();});
+  t.mock.timers.enable({apis:['setInterval']});
+  async function open() {
+    await viewer.open('mac');
+    const s = viewer.sessions.get('mac');
+    s.meta = {codec:'h264'};
+    s.pictureAt = performance.now();
+    return s;
+  }
+  const poll = async (s,moving,frames=2) => {
+    control.inputScheduler.lastMotionAt = moving ? performance.now() : -Infinity;
+    for (let i=0;i<frames;i++) s.feedback.receive({codec:'h264',time:Date.now()});
+    t.mock.timers.tick(1000);
+    await Promise.resolve();
+  };
+  const session = await open();
+  for (let i=0;i<5;i++) await poll(session,false);
+  await poll(session,true);
+  await poll(session,true);
+  await poll(session,true,30);
+  await poll(session,true);
+  await poll(session,true);
+  assert.equal(session.closed,false);
+  await poll(session,true);
+  await assert.rejects(viewer.next('mac'),/VIDEO_STALLED/);
+  const replacement = await open();
+  for (let i=0;i<4;i++) await poll(replacement,true);
+  assert.equal(replacement.closed,false);
 });
 
 test('keyframe feedback cannot cancel startup before the encoder produces its first image', async t => {

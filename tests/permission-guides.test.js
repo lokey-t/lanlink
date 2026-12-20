@@ -19,7 +19,7 @@ function fixture() {
 
 test('permission colors distinguish disabled, missing system authorization and unknown reports', () => {
   const report = {version:1,permissions:{input:{appEnabled:true,systemGranted:true,peerAllowed:true},screen:{appEnabled:true,systemGranted:false,peerAllowed:true},clipboard:{appEnabled:false,systemGranted:true,peerAllowed:true},shutdown:{supported:false}}};
-  assert.deepEqual(permissionRows(report).map(row=>row.state), ['ready','unready','disabled','unsupported']);
+  assert.deepEqual(permissionRows(report).map(row=>row.state), ['ready','unready','disabled','unsupported','unknown','unknown']);
   assert.ok(permissionRows(null).every(row=>row.state==='unknown'));
   report.permissions.input.peerAllowed=false;
   assert.equal(permissionRows(report)[0].state,'disabled');

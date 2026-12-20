@@ -260,3 +260,18 @@ test('local QUIC capacity pressure during comparison does not retire a healthy a
   p.lanRequest=(method,...args)=>method==='linkPing'?Promise.reject(Object.assign(Error('busy'),{code:'QUIC_BUSY'})):request(method,...args);
   await a.links.tick();assert.equal(p.fastLink,active);assert.equal(active.peer.closed,false);
 });
+
+test('binding QUIC during a TCP drag keeps the original control lease until the next acquisition',async()=>{
+  const calls=[],p={request:async m=>{calls.push('tcp:'+m);return {};}};
+  const links=new LinkManager({quic:{modern:()=>true}});
+  links.wrap(p);
+  await p.request('acquire');
+  p.tcpRequest=p.lanRequest;
+  p.quicConn=7;
+  p.lanRequest=async m=>{calls.push('quic:'+m);return {};};
+  await p.request('input',{kind:'button',button:0,down:true});
+  await p.request('input',{kind:'button',button:0,down:false});
+  await p.request('release');
+  await p.request('acquire');
+  assert.deepEqual(calls,['tcp:acquire','tcp:input','tcp:input','tcp:release','quic:acquire']);
+});

@@ -17,9 +17,18 @@ struct State {
   requests:HashMap<u64,(Value,Instant)>,parts:HashMap<(u32,u32),Partial>,seq:HashMap<u32,u32>,
   video:VecDeque<VideoWrite>,
 }
-enum Event { Json(Value), Motion(u64, Vec<u8>) }
+enum Event { Json(Value), Motion(u64, Vec<u8>), Video(u64,String,u32,u32,Vec<u8>) }
+impl Event {
+  fn json(self)->Value {
+    match self {
+      Self::Json(v)=>v,
+      Self::Motion(conn,b)=>json!({"event":"motion","conn":conn,"data":B64.encode(b)}),
+      Self::Video(conn,owner,channel,sequence,b)=>json!({"event":"video","conn":conn,"owner":owner,"channel":channel,"sequence":sequence,"data":B64.encode(b)}),
+    }
+  }
+}
 type Events = Arc<(Mutex<VecDeque<Event>>, Condvar)>;
-enum Command { Json(Value), Motion(u64, Vec<u8>) }
+enum Command { Json(Value), Motion(u64, Vec<u8>), Video(u64,u64,u32,Vec<u8>) }
 pub struct Engine {tx:mpsc::SyncSender<Command>,events:Events,wake:UdpSocket,address:SocketAddr}
 fn push(events:&Events,event:Event){let mut q=events.0.lock().unwrap();if q.len()<256{q.push_back(event);}else{q.clear();q.push_back(Event::Json(json!({"event":"overflow"})));}events.1.notify_one();}
 fn wait_socket(socket:&UdpSocket,timeout:Duration){
@@ -57,7 +66,7 @@ fn start(host:&str,dir:&str)->Result<Engine,String>{
   let local=socket.local_addr().map_err(|e|e.to_string())?;let (cfg,fp)=config(dir)?;
   let (tx,rx)=mpsc::sync_channel(256);let events=Arc::new((Mutex::new(VecDeque::new()),Condvar::new()));let out=events.clone();
   let wake=UdpSocket::bind(if local.is_ipv4(){"127.0.0.1:0"}else{"[::1]:0"}).map_err(|e|e.to_string())?;let address=SocketAddr::new(if local.ip().is_unspecified(){wake.local_addr().unwrap().ip()}else{local.ip()},local.port());
-  emit(&events,json!({"event":"ready","port":local.port(),"fingerprint":fp,"motionV2":2}));thread::spawn(move||run(socket,local,cfg,rx,out));Ok(Engine{tx,events,wake,address})
+  emit(&events,json!({"event":"ready","port":local.port(),"fingerprint":fp,"motionV2":2,"videoV2":2}));thread::spawn(move||run(socket,local,cfg,rx,out));Ok(Engine{tx,events,wake,address})
 }
 fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receiver<Command>,events:Events){
   let mut states:HashMap<u64,State>=HashMap::new();let mut next_conn=1u64;
@@ -66,7 +75,13 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
   loop {
     let now=Instant::now();let mut i=0;while i<paced.len(){if paced[i].0<=now{let (_,to,bytes)=paced.swap_remove(i);let _=socket.send_to(&bytes,to);}else{i+=1;}}
     for _ in 0..256 {match rx.try_recv(){Ok(command)=>{
-      let cmd=match command {Command::Json(v)=>v,Command::Motion(cid,bytes)=>{
+      let mut video=None;
+      let cmd=match command {Command::Json(v)=>v,
+        Command::Video(id,conn,channel,bytes)=>{
+          video=Some(bytes);
+          json!({"op":"video","id":id.to_string(),"conn":conn,"channel":channel})
+        },
+        Command::Motion(cid,bytes)=>{
         if let Some(s)=states.get_mut(&cid){if s.ready {s.conn.dgram_purge_outgoing(|b|b.first()==Some(&3));let mut b=vec![3];b.extend(bytes);let _=s.conn.dgram_send(&b);}}continue;
       }};
       let id=cmd["id"].clone();let op=cmd["op"].as_str().unwrap_or("");
@@ -87,7 +102,8 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
         if op=="reply" {let stream=cmd["stream"].as_u64().ok_or("stream required")?;s.writes.insert(stream,Write{bytes:encode(2,&body(&cmd)?),at:0});return Ok(Some(json!({})));}
         if op=="datagram" {let b=body(&cmd)?;if b.len()>1024{return Err("datagram too large".into())}if legacy_motion(&b){s.conn.dgram_purge_outgoing(|queued|queued.first()==Some(&1)&&legacy_motion(&queued[1..]));}let mut p=vec![1];p.extend(b);s.conn.dgram_send(&p).map_err(|e|e.to_string())?;return Ok(Some(json!({"queued":s.conn.dgram_send_queue_byte_size()})));}
         if op=="video" {
-          let bytes=body(&cmd)?;if bytes.len()<16||bytes.len()>4*1024*1024{return Err("video size".into())}
+          let bytes=match video.take(){Some(bytes)=>bytes,None=>body(&cmd)?};
+          if bytes.len()<16||bytes.len()>4*1024*1024{return Err("video size".into())}
           let channel=cmd["channel"].as_u64().ok_or("channel required")? as u32;let seq=s.seq.entry(channel).or_insert(0);let frame=*seq;*seq=seq.wrapping_add(1);
           if s.video.len()>=2{return Err("video congested".into())}
           s.video.push_back(VideoWrite{channel,seq:frame,bytes,index:0,at:Instant::now()});
@@ -129,7 +145,7 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
           if std::env::var_os("LANLINK_QUIC_DEBUG").is_some()&&(index==0||index+1==count){eprintln!("video fragment {local} {seq} {index}/{count}");}
           s.parts.retain(|_,p|p.at.elapsed()<Duration::from_millis(150));if s.parts.len()>=4&&!s.parts.contains_key(&(channel,seq)){s.parts.clear();}
           let p=s.parts.entry((channel,seq)).or_insert_with(||Partial{at:Instant::now(),bytes:vec![0;size],seen:vec![false;count],count:0});if p.bytes.len()!=size||p.seen.len()!=count{continue}if !p.seen[index]{p.bytes[index*PART..index*PART+b.len()-17].copy_from_slice(&b[17..]);p.seen[index]=true;p.count+=1;}
-          if p.count==count{let p=s.parts.remove(&(channel,seq)).unwrap();emit(&events,json!({"event":"video","conn":key,"owner":s.owner,"channel":channel,"sequence":seq,"data":B64.encode(p.bytes)}));}
+          if p.count==count{let p=s.parts.remove(&(channel,seq)).unwrap();push(&events,Event::Video(key,s.owner.clone(),channel,seq,p.bytes));}
         }
       }}
       let expired:Vec<_>=s.requests.iter().filter(|(_,(_,at))|*at<=Instant::now()).map(|(k,_)|*k).collect();for stream in expired{let (id,_)=s.requests.remove(&stream).unwrap();s.writes.remove(&stream);let _=s.conn.stream_shutdown(stream,quiche::Shutdown::Read,3);let _=s.conn.stream_shutdown(stream,quiche::Shutdown::Write,3);emit(&events,json!({"id":id,"error":"QUIC request timeout"}));}
@@ -161,7 +177,7 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
   if engine.is_null()||input.is_null(){return -1}let Ok(v)=serde_json::from_slice(CStr::from_ptr(input).to_bytes())else{return -1};if (*engine).tx.try_send(Command::Json(v)).is_err(){return -1}let _=(*engine).wake.send_to(&[0],(*engine).address);0
 }
 #[no_mangle] pub unsafe extern "C" fn ll_quic_poll(engine:*mut Engine)->*mut c_char{
-  if engine.is_null(){return std::ptr::null_mut()}let mut q=(&(*engine).events).0.lock().unwrap();if q.is_empty(){return std::ptr::null_mut()}let values:Vec<_>=q.drain(..).map(|e|match e{Event::Json(v)=>v,Event::Motion(conn,b)=>json!({"event":"motion","conn":conn,"data":B64.encode(b)})}).collect();CString::new(serde_json::to_vec(&values).unwrap()).unwrap().into_raw()
+  if engine.is_null(){return std::ptr::null_mut()}let mut q=(&(*engine).events).0.lock().unwrap();if q.is_empty(){return std::ptr::null_mut()}let values:Vec<_>=q.drain(..).map(Event::json).collect();CString::new(serde_json::to_vec(&values).unwrap()).unwrap().into_raw()
 }
 #[no_mangle] pub unsafe extern "C" fn ll_quic_free(text:*mut c_char){if !text.is_null(){drop(CString::from_raw(text));}}
 #[no_mangle] pub unsafe extern "C" fn ll_quic_stop(engine:*mut Engine){if !engine.is_null(){let e=Box::from_raw(engine);let _=e.tx.send(Command::Json(json!({"op":"stop"})));let _=e.wake.send_to(&[0],e.address);}}
@@ -174,13 +190,41 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
   if (*engine).tx.try_send(Command::Motion(conn,bytes)).is_err(){return -1}
   let _=(*engine).wake.send_to(&[0],(*engine).address);0
 }
-#[no_mangle] pub unsafe extern "C" fn ll_quic_wait_packet(engine:*mut Engine)->*mut u8{
+#[no_mangle] pub unsafe extern "C" fn ll_quic_video(engine:*mut Engine,id:u64,conn:u64,channel:u32,data:*const u8,len:usize)->i32{
+  if engine.is_null()||data.is_null()||!(16..=4*1024*1024).contains(&len){return -1}
+  let bytes=std::slice::from_raw_parts(data,len).to_vec();
+  if (*engine).tx.try_send(Command::Video(id,conn,channel,bytes)).is_err(){return -1}
+  let _=(*engine).wake.send_to(&[0],(*engine).address);0
+}
+// Only callers using the new entry point can receive kind 2. Old binaries
+// keep their JSON video events, including when linked to a newer library.
+#[no_mangle] pub unsafe extern "C" fn ll_quic_wait_packet(engine:*mut Engine)->*mut u8{wait_packet(engine,false)}
+#[no_mangle] pub unsafe extern "C" fn ll_quic_wait_media(engine:*mut Engine)->*mut u8{wait_packet(engine,true)}
+unsafe fn wait_packet(engine:*mut Engine,media:bool)->*mut u8{
   if engine.is_null(){return std::ptr::null_mut()}
   let events=&(*engine).events;let q=events.0.lock().unwrap();
   let (mut q,_)=events.1.wait_timeout_while(q,Duration::from_millis(100),|q|q.is_empty()).unwrap();
   if q.is_empty(){return std::ptr::null_mut()}
   let mut out=vec![0u8;4];
-  for event in q.drain(..){let (kind,body)=match event{Event::Json(v)=>(0,serde_json::to_vec(&v).unwrap()),Event::Motion(conn,b)=>{let mut body=conn.to_be_bytes().to_vec();body.extend(b);(1,body)}};out.push(kind);out.extend((body.len() as u32).to_be_bytes());out.extend(body);}
+  let batch=std::mem::take(&mut *q);
+  drop(q);
+  for event in batch {
+    let start=out.len();
+    out.extend([0;5]);
+    match event {
+      Event::Video(conn,_,channel,seq,data) if media=>{
+        out[start]=2;
+        out.extend(conn.to_be_bytes());
+        out.extend(channel.to_be_bytes());
+        out.extend(seq.to_be_bytes());
+        out.extend(data);
+      },
+      Event::Motion(conn,data)=>{out[start]=1;out.extend(conn.to_be_bytes());out.extend(data);},
+      other=>serde_json::to_writer(&mut out,&other.json()).unwrap(),
+    }
+    let n=(out.len()-start-5) as u32;
+    out[start+1..start+5].copy_from_slice(&n.to_be_bytes());
+  }
   let len=out.len() as u32;out[..4].copy_from_slice(&len.to_be_bytes());Box::into_raw(out.into_boxed_slice()) as *mut u8
 }
 #[no_mangle] pub unsafe extern "C" fn ll_quic_free_packet(data:*mut u8){if !data.is_null(){let len=u32::from_be_bytes(std::slice::from_raw_parts(data,4).try_into().unwrap()) as usize;drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(data,len)));}}
@@ -188,6 +232,20 @@ fn run(socket:UdpSocket,local:SocketAddr,mut cfg:quiche::Config,rx:mpsc::Receive
 #[cfg(target_os="android")]
 mod android {
   use super::*;use jni::{JNIEnv,objects::{JClass,JString,JByteArray},sys::{jlong,jint,jstring,jbyteArray}};
+  #[no_mangle] pub extern "system" fn Java_com_lanlink_app_QuicNative_video(env:JNIEnv,_class:JClass,engine:jlong,id:jlong,conn:jlong,channel:jlong,data:JByteArray)->jint{
+    let Ok(b)=env.convert_byte_array(data)else{return -1};
+    unsafe{ll_quic_video(engine as *mut Engine,id as u64,conn as u64,channel as u32,b.as_ptr(),b.len())}
+  }
+  #[no_mangle] pub extern "system" fn Java_com_lanlink_app_QuicNative_waitMedia(env:JNIEnv,_class:JClass,engine:jlong)->jbyteArray{
+    unsafe{
+      let p=ll_quic_wait_media(engine as *mut Engine);
+      if p.is_null(){return std::ptr::null_mut()}
+      let len=u32::from_be_bytes(std::slice::from_raw_parts(p,4).try_into().unwrap()) as usize;
+      let result=env.byte_array_from_slice(std::slice::from_raw_parts(p,len)).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut());
+      ll_quic_free_packet(p);
+      result
+    }
+  }
   #[no_mangle] pub extern "system" fn Java_com_lanlink_app_QuicNative_start(mut env:JNIEnv,_class:JClass,host:JString,dir:JString)->jlong{let Ok(h)=env.get_string(&host)else{return 0};let Ok(d)=env.get_string(&dir)else{return 0};let h=CString::new(h.to_bytes()).unwrap();let d=CString::new(d.to_bytes()).unwrap();unsafe{ll_quic_start(h.as_ptr(),d.as_ptr()) as jlong}}
   #[no_mangle] pub extern "system" fn Java_com_lanlink_app_QuicNative_command(mut env:JNIEnv,_class:JClass,engine:jlong,data:JString)->jint{let Ok(s)=env.get_string(&data)else{return -1};let s=CString::new(s.to_bytes()).unwrap();unsafe{ll_quic_command(engine as *mut Engine,s.as_ptr())}}
   #[no_mangle] pub extern "system" fn Java_com_lanlink_app_QuicNative_poll(env:JNIEnv,_class:JClass,engine:jlong)->jstring{unsafe{let p=ll_quic_poll(engine as *mut Engine);if p.is_null(){return std::ptr::null_mut()}let result=env.new_string(CStr::from_ptr(p).to_string_lossy()).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut());ll_quic_free(p);result}}

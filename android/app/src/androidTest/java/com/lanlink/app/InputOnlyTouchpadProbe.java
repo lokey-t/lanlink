@@ -158,7 +158,6 @@ final class InputOnlyTouchpadProbe {
         if (local != null) local.close();
         if (remote != null) remote.close();
         service.peerAccess.remove(id);
-        service.accessRequested.remove(id);
       }
     }
   }
@@ -193,7 +192,7 @@ final class InputOnlyTouchpadProbe {
         }
         check(service.active == null && remote.count("prepare") == 0 && remote.count("acquire") == 0,
             "denied input consent never acquires native input");
-        check(remote.count("permission-request") == 1, "missing input consent requests only input");
+        check(remote.count("permission-request") == 0, "explicit input denial must not trigger another automatic request");
         remote.assertInputOnly();
       }
 

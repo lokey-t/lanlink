@@ -8,17 +8,26 @@ import org.json.*;
 final class QuicProbe {
   static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
   static String run(LinkService service)throws Exception {
+    phonePointer();
     QuicAdmissionProbe.run(service);
     QuicPipelineProbe.run(service);
     QuicNative a=new QuicNative(new File(service.getCacheDir(),"quic-probe-a")),b=new QuicNative(new File(service.getCacheDir(),"quic-probe-b"));
     ArrayBlockingQueue<byte[]> binaryMoves=new ArrayBlockingQueue<>(8);
+    ArrayBlockingQueue<JSONObject> videos=new ArrayBlockingQueue<>(2);
     ArrayBlockingQueue<JSONObject> moves=new ArrayBlockingQueue<>(8),requests=new ArrayBlockingQueue<>(8);
     try{
       a.ready.get(3,TimeUnit.SECONDS);JSONObject info=b.ready.get(3,TimeUnit.SECONDS);
-      b.listener=new QuicNative.Listener(){public void event(JSONObject e){if(e.optString("event").equals("datagram"))moves.offer(e);if(e.optString("event").equals("request"))requests.offer(e);}public void motion(long conn,byte[] bytes){binaryMoves.offer(bytes);}};
+      b.listener=new QuicNative.Listener(){public void event(JSONObject e){if(e.optString("event").equals("datagram"))moves.offer(e);if(e.optString("event").equals("request"))requests.offer(e);if(e.optString("event").equals("video"))videos.offer(e);}public void motion(long conn,byte[] bytes){binaryMoves.offer(bytes);}};
       String ticket=Wire.hex(VideoWire.random())+Wire.hex(VideoWire.random());ticket=ticket.substring(0,64);
       b.call("ticket",Wire.obj("ticket",ticket,"owner",UUID.randomUUID().toString()));
       long conn=a.call("connect",Wire.obj("address","127.0.0.1:"+info.getInt("port"),"owner",UUID.randomUUID().toString(),"ticket",ticket,"fingerprint",info.getString("fingerprint"),"timeout",5000)).getLong("conn");
+      if(info.optInt("videoV2")==2){
+        byte[] data=new byte[16384];Arrays.fill(data,(byte)91);
+        a.sendVideo(conn,0xffffffffL,data).get(3,TimeUnit.SECONDS);
+        JSONObject video=videos.poll(3,TimeUnit.SECONDS);
+        check(video!=null && video.getLong("channel")==0xffffffffL && video.getLong("sequence")==0,"video header");
+        check(Arrays.equals(data,(byte[])video.get("bytes")),"binary video reassembly");
+      }
       QuicMotion.Sender sender=new QuicMotion.Sender();QuicMotion.Receiver receiver=new QuicMotion.Receiver();sender.move(Wire.obj("kind","relative","dx",5,"dy",2));JSONObject latest=sender.move(Wire.obj("kind","relative","dx",8,"dy",-1));
       a.call("datagram",Wire.obj("conn",conn,"data",QuicManager.encode(Wire.bytes(latest.toString()))));JSONObject move=moves.poll(3,TimeUnit.SECONDS);check(move!=null,"native mouse Datagram arrived");List<JSONObject> inputs=receiver.accept(new JSONObject(new String(QuicManager.decode(move),java.nio.charset.StandardCharsets.UTF_8)));check(inputs.size()==1&&inputs.get(0).getDouble("dx")==13,"lost movement recovered");check(receiver.accept(latest).isEmpty(),"duplicates ignored");
       sender.move(Wire.obj("kind","relative","dx",7,"dy",0));CompletableFuture<JSONObject> reply=a.callAsync("request",Wire.obj("conn",conn,"data",QuicManager.encode(Wire.bytes(Wire.obj("kind","button","__motion",sender.snapshot).toString())),"timeout",5000));JSONObject request=requests.poll(3,TimeUnit.SECONDS);check(request!=null,"reliable click arrived");JSONObject click=new JSONObject(new String(QuicManager.decode(request),java.nio.charset.StandardCharsets.UTF_8));check(receiver.accept(click.getJSONObject("__motion")).get(0).getDouble("dx")==7,"click corrects final lost motion");b.call("reply",Wire.obj("conn",request.getLong("conn"),"stream",request.getLong("stream"),"data",QuicManager.encode(Wire.bytes("clicked"))));check(new String(QuicManager.decode(reply.get(3,TimeUnit.SECONDS)),java.nio.charset.StandardCharsets.UTF_8).equals("clicked"),"reliable reply");
@@ -70,6 +79,69 @@ final class QuicProbe {
       check(Wire.hex(QuicMotion.encode(golden)).equals("020300000000000000112233445566778899aabbccddeeff0000000000000002000000000000303900000000000000073fe80000000000004077c000000000003fe80000000000004077c000000000003fd00000000000003ff00000000000000000000000000000"),"Java matches desktop golden binary fixture");
       return "PASS: binary JNI, event-driven wait, shared desktop/Android binary fixture, fractional loss recovery; Android JNI QUIC handshake, raw boundary loss recovery, bounded burst recovery, duplicate/reorder suppression, reliable click barrier and production uinput command output";
     }finally{a.close();b.close();}
+  }
+  private static void phonePointer() throws Exception {
+    PhonePointer pointer = new PhonePointer(35);
+    QuicMotion.Receiver receiver = new QuicMotion.Receiver();
+    long[] now = {1000};
+    QuicMotion.Sender sender = new QuicMotion.Sender(() -> now[0]);
+    receiver.reset(sender.epoch);
+    receiver.historyMs = 32;
+    JSONObject move = Wire.obj("kind","move","x",.5,"y",.5,"dx",1,"dy",0);
+    JSONObject first = receiver.accept(sender.move(move),true,0).get(0);
+    pointer.adjust(first,now[0]);
+    check(first.getDouble("dx")==.5,"slow Android 15 pointer gain");
+    JSONObject old = new JSONObject(move.toString());
+    new PhonePointer(34).adjust(old,now[0]);
+    check(old.getDouble("dx")==1,"legacy slow pointer gain");
+    now[0]+=4;
+    sender.move(move.put("dx",40));
+    now[0]+=4;
+    JSONObject recovered = receiver.accept(sender.move(move.put("dx",2)),true,0).get(0);
+    check(recovered.getDouble("dx")==42,"brief loss keeps the exact raw delta");
+    now[0]+=4;
+    sender.move(move.put("dx",500));
+    now[0]+=50;
+    JSONObject reverse = sender.move(move.put("dx",-4)).put("recentDx",-4);
+    check(receiver.accept(reverse,true,0).get(0).getDouble("dx")==-4,
+        "old direction is not replayed after a reversal");
+    check(receiver.accept(reverse,true,0).isEmpty(),"duplicate reversal ignored");
+    now[0]+=4;
+    check(receiver.accept(sender.move(move.put("dx",500)),true,100).isEmpty(),
+        "held motion expires during a stalled button");
+    now[0]+=4;
+    check(receiver.accept(sender.move(move.put("dx",2)),true,0).get(0).getDouble("dx")==2,
+        "expired motion advances the cumulative baseline");
+    now[0]+=4;
+    sender.move(move.put("dx",900).put("dy",-1200));
+    java.util.List<JSONObject> burst=receiver.accept(sender.move(move),true,0);
+    check(burst.size()==1,"one pointer limit per snapshot");
+    JSONObject limited=burst.get(0);
+    pointer.adjust(limited,now[0]);
+    double x=limited.getDouble("dx"), y=limited.getDouble("dy");
+    check(Math.hypot(x,y)<64 && x>0 && Math.abs(4*x+3*y)<.001,"bounded diagonal recovery");
+    pointer.adjust(move.put("dx",-2).put("dy",0),now[0]+4);
+    check(move.getDouble("dx")==-1,"immediate reversal has no catch-up tail");
+
+    MemoryProcess process = new MemoryProcess();
+    java.lang.reflect.Constructor<VirtualHid> constructor = VirtualHid.class.getDeclaredConstructor(Process.class);
+    constructor.setAccessible(true);
+    try (VirtualHid hid = constructor.newInstance(process)) {
+      hid.move(Wire.obj("kind","move","x",.015,"y",.25),1080,2340);
+      int anchor=process.distance("REL_X"), row=process.distance("REL_Y");
+      check(anchor<0 && anchor>-1080 && row<0 && row>-1170,"entry preserves both coordinates");
+      hid.move(first,1080,2340);
+      check(process.distance("REL_X")==anchor+1,"single fine movement is immediate");
+      hid.move(move.put("dx",0).put("dy",1),1080,2340);
+      check(process.distance("REL_X")==anchor+1,"perpendicular movement does not oscillate");
+      hid.move(first,1080,2340);
+      check(process.distance("REL_X")==anchor+1,"fractions are conserved");
+    }
+    process=new MemoryProcess();
+    try (VirtualHid hid=constructor.newInstance(process)) {
+      hid.move(move.put("x",1).put("dx",3).put("dy",0),1080,2340);
+      check(process.distance("REL_X")==3,"missing initial absolute packet cannot cause a warp");
+    }
   }
   /** Captures production uinput commands without injecting test input into the user's phone. */
   private static final class MemoryProcess extends Process {

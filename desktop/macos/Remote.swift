@@ -1,6 +1,25 @@
 import SwiftUI
 import AppKit
 
+// Use the same rectangle for drawing and input, including during live resize.
+enum PCViewport {
+    static let inset: CGFloat = 10
+
+    static func size(ratio: CGFloat, proposed: CGSize, limit: CGSize) -> CGSize {
+        let padding = 2 * inset
+        let minimum = max(158 - padding, (260 - padding) / ratio)
+        let maximum = min(limit.height - padding, (limit.width - padding) / ratio)
+        let preferred = min(proposed.height - padding, (proposed.width - padding) / ratio)
+        let height = min(maximum, max(minimum, preferred))
+        return CGSize(width: height * ratio + padding, height: height + padding)
+    }
+
+    static func picture(in bounds: CGRect) -> CGRect {
+        guard bounds.width > 2 * inset, bounds.height > 2 * inset else { return .zero }
+        return bounds.insetBy(dx: inset, dy: inset)
+    }
+}
+
 struct PhoneDisplayState: Equatable {
     let tools: Bool
     let panelSupported: Bool
@@ -91,6 +110,7 @@ final class RemoteDock {
     private var armed = false, folded = false, near = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var side: CGFloat { model?.remoteSidebarCollapsed == false ? 64 : 0 }
+    private var bottom: CGFloat { model?.remoteFooterHeight ?? 0 }
 
     func begin(_ model: Model) {
         guard let window = model.remoteWindow else { return }
@@ -136,7 +156,7 @@ final class RemoteDock {
         }
         let f = window.frame
         let gaps: [(Edge,CGFloat)] = [(.left,f.minX-area.minX),(.right,area.maxX-f.maxX-side),
-                                      (.top,area.maxY-f.maxY-38),(.bottom,f.minY-area.minY-48)]
+                                      (.top,area.maxY-f.maxY-38),(.bottom,f.minY-area.minY-bottom)]
         guard let closest = gaps.min(by:{$0.1 < $1.1}), closest.1 <= 14 else { stop(); return }
         marker?.orderOut(nil)
         edge = closest.0
@@ -153,10 +173,10 @@ final class RemoteDock {
         case .left: frame.origin.x = area.minX
         case .right: frame.origin.x = area.maxX-frame.width-side
         case .top: frame.origin.y = area.maxY-frame.height-38
-        case .bottom: frame.origin.y = area.minY+48
+        case .bottom: frame.origin.y = area.minY+bottom
         }
         frame.origin.x = max(area.minX,min(frame.minX,area.maxX-frame.width-side))
-        frame.origin.y = max(area.minY+48,min(frame.minY,area.maxY-frame.height-38))
+        frame.origin.y = max(area.minY+bottom,min(frame.minY,area.maxY-frame.height-38))
         if window.frame.origin != frame.origin { window.setFrameOrigin(frame.origin) }
         if edge == .left || edge == .right {
             zone = NSRect(x:edge == .left ? area.minX : area.maxX-14,y:frame.minY,width:14,height:frame.height)
@@ -317,7 +337,7 @@ private final class RemoteEdgeBar {
     private var shown = false
     private var revision = 0
 
-    func show(on owner: NSWindow?, above: Bool, content: @autoclosure () -> AnyView) {
+    func show(on owner: NSWindow?, above: Bool, footer: CGFloat, content: @autoclosure () -> AnyView) {
         guard let owner, owner.isVisible, let area = owner.screen?.visibleFrame else { return }
         touch()
         if let panel {
@@ -326,12 +346,13 @@ private final class RemoteEdgeBar {
         }
         let height: CGFloat = above ? 38 : 48
         var frame = owner.frame
-        let limit = area.height - 86
+        let limit = area.height - 38 - footer
         if frame.height > limit {
-            frame.size.width = max(260, frame.width * limit / frame.height)
+            let padding = footer == 0 ? 2 * PCViewport.inset : 0
+            frame.size.width = max(260, (frame.width - padding) * (limit - padding) / (frame.height - padding) + padding)
             frame.size.height = limit
         }
-        frame.origin.y = max(area.minY + 48,
+        frame.origin.y = max(area.minY + footer,
                              min(area.maxY - 38 - frame.height, frame.minY))
         if frame != owner.frame { owner.setFrame(frame, display: true) }
         let rect = NSRect(x:frame.minX, y:above ? frame.maxY : frame.minY-height, width:frame.width, height:height)
@@ -481,6 +502,7 @@ struct RemoteView: View {
         return PhoneToolbarItem.allCases.filter { display.allows($0.rawValue) }
     }
     private func updateTools() {
+        guard !model.remotePC else { return }
         if model.remotePhone && availableTools.isEmpty {
             sideBar.dismiss()
             if !model.remoteSidebarCollapsed { model.remoteSidebarCollapsed = true }
@@ -569,9 +591,9 @@ struct RemoteView: View {
                     switch phase {
                     case .active(let p):
                         if p.y < 24 {
-                            upperBar.show(on:model.remoteWindow, above:true, content:AnyView(titleBar.clipShape(UnevenRoundedRectangle(topLeadingRadius:14,topTrailingRadius:14))))
-                        } else if p.y > geo.size.height - 22 {
-                            lowerBar.show(on:model.remoteWindow, above:false, content:AnyView(navigation.clipShape(UnevenRoundedRectangle(bottomLeadingRadius:14,bottomTrailingRadius:14))))
+                            upperBar.show(on:model.remoteWindow, above:true, footer:model.remoteFooterHeight, content:AnyView(titleBar.clipShape(UnevenRoundedRectangle(topLeadingRadius:14,topTrailingRadius:14))))
+                        } else if !model.remotePC && p.y > geo.size.height - 22 {
+                            lowerBar.show(on:model.remoteWindow, above:false, footer:model.remoteFooterHeight, content:AnyView(navigation.clipShape(UnevenRoundedRectangle(bottomLeadingRadius:14,bottomTrailingRadius:14))))
                         }
                     case .ended: break
                     }
@@ -588,7 +610,7 @@ struct RemoteView: View {
             if !controlling { phoneDisplay = nil }
             updateTools()
         }
-        .onChange(of:model.remoteFPS) { _,_ in if !model.remotePhone { updateTools() } }
+        .onChange(of:model.remoteFPS) { _,_ in if !model.remotePhone && !model.remotePC { updateTools() } }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)) { note in
             guard let window = note.object as? NSWindow, window === model.remoteWindow,
                   !model.remoteSidebarCollapsed, let area = window.screen?.visibleFrame else { return }
@@ -682,16 +704,32 @@ struct RemoteSurface: NSViewRepresentable {
     override var isFlipped: Bool { true }
     var pictureRect: NSRect {
         guard let image = picture, image.size.width > 0, image.size.height > 0 else { return .zero }
+        if model?.remotePC == true { return PCViewport.picture(in: bounds) }
         let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
         let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
         return NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     var countedPicture:NSImage?
     override func draw(_ dirtyRect: NSRect) { picture?.draw(in: pictureRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil);if picture !== countedPicture{countedPicture=picture;if picture != nil{model?.remotePresented()}} }
-    override func updateTrackingAreas() { super.updateTrackingAreas(); if let tracking { removeTrackingArea(tracking) }; let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self); addTrackingArea(area); tracking = area }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseExited(with event: NSEvent) {
+        // Fast mouse motion can skip the inset entirely.
+        guard model?.remotePC == true, window?.isKeyWindow == true, !held,
+              !pictureRect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        mouseMoved(with: event)
+    }
     func coordinates(_ event: NSEvent) -> [String: Any]? {
-        let point = convert(event.locationInWindow, from: nil); let rect = pictureRect
-        guard rect.width > 0, rect.height > 0, held || rect.contains(point) else { return nil }
+        coordinates(at: convert(event.locationInWindow, from: nil))
+    }
+    func coordinates(at point: CGPoint) -> [String: Any]? {
+        let rect = pictureRect
+        guard rect.width > 0, rect.height > 0, held || model?.remotePC == true || rect.contains(point) else { return nil }
         return ["kind": "move", "x": max(0, min(1, (point.x - rect.minX) / rect.width)), "y": max(0, min(1, (point.y - rect.minY) / rect.height))]
     }
     override func mouseMoved(with event: NSEvent) {

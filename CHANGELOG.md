@@ -8,31 +8,33 @@
 This file preserves the original release notes in Chinese, with same-version addenda grouped together.
 Historical entries describe their version at the time. For current behavior, permission defaults, build instructions, and validation scope, use the READMEs and the latest validation reports.
 
+## v0.94.0
 
-## 未发布 / Unreleased
+- **同时查看多台设备。** Windows 和 Mac 可以为每台设备各开一个远程窗口。点击另一个窗口，键鼠就跟过去，其他窗口继续显示画面。Android 仍一次控制一台。
+- **把声音送到正在用的设备。** 在「音频共享」里把手机的输出拖到电脑，就能用电脑的耳机听手机音乐。日常使用和远程桌面分别记住播放位置，结束远控后自动恢复日常设置。
+- **用电脑操作手机。** 修正跨屏进入 Android 时的指针跳动，减少移动积压和突然加速。使用电脑键盘时收起软键盘，手指点回手机输入框时恢复。升级后请重启手机端输入助手。
+- **给没有安装 LanLink 的设备用上键鼠。** 在「添加设备 → 其他设备」中，通过支持蓝牙键鼠的 Windows 或 Mac 连接平板等设备。蓝牙设备只接收键鼠。游戏模式识别到游戏时会暂停边缘切换，减少误切屏。
+- **查找文字和文件。** 剪贴板和暂存文件都用对话气泡区分收发方向。修复了断线后文件一直排队、收件方已收完但发送方仍显示传输中的问题。
 
-- 「添加设备」新增「其他设备」：未安装 LanLink 的设备可连接主设备的蓝牙键鼠，添加后显示在设备列表和布局中，并标明所连接的电脑；非宿主通过局域网经宿主中继控制，切换主设备前有提示。详见 [蓝牙设备、离线设备与游戏模式](docs/BLUETOOTH-DEVICES.md)。
-- 设备列表末尾新增「不在线设备」入口，离线设备收纳其中并可管理。
-- 布局画布支持拖动空白处移动视角。
-- 新增游戏模式（锁定目标、相对位移、1 ms 移动间隔），控制续期容忍一次超时，提升输入进程优先级。
-- macOS 改动未经编译验证；未做真实蓝牙设备与游戏实测。
-- 远程桌面可同时打开多台设备：Windows / macOS 每台设备一个窗口，画面各自保持串流；键鼠控制跟随当前窗口，切换窗口时自动接管，其余窗口保留画面。Android 控制端仍为单会话。
-- 远程画面新增高码率低延迟档：新版控制端声明 `maxBitrate` 后，被控端从 12 Mbps 起步、最高 30 Mbps（Android 控制端 20 Mbps），直接以 60 fps 开始；未声明的旧版仍为 4 Mbps 起步、0.5–8 Mbps。WebRTC 通道保持 8 Mbps 上限。
-- Windows 被控端：QSV / AMF / Media Foundation 编码器也使用 DXGI 桌面采集（此前仅 NVENC），高码率档使用 High profile、码率缓冲约四帧、关键帧间隔 2 秒；带原始像素窗口的控制端在 16 Mbps 以上可请求最长边 2560。
-- Android 被控端采集最长边由 1280（Root 1600）提高到 1920；macOS 被控端高码率档使用 High profile。
-- macOS 控制端画面改为共享像素缓冲呈现，不再逐帧做 JPEG 与 Base64 转换（需要重新构建随包 FFmpeg，旧运行库自动回到 JPEG）。
-- 解码器启动期间不再因 256 KB 输入上限丢弃高码率首个关键帧。
-- 验证范围：Windows 本机真实桌面回环 1080p 60 fps、12→30 Mbps；macOS 15 实机编译并通过多窗口与共享像素探针；Android 仅编译通过。未做跨设备真实网络与游戏内输入到显示延迟测量。
+- **画面与连接。** 调整视频发送节奏、关键帧恢复和降档时机，减少手机控制电脑时的帧率波动，以及 Mac 远控时因短暂超时而断开的情况。支持高码率的连接可从 12 Mbps 起步，桌面控制端最高 30 Mbps，Android 控制端最高 20 Mbps。实际帧率和码率取决于设备与网络。
+- **声音与权限。** 修复 Android 向 Windows 转发媒体时音量过低的问题，减少手机接收声音时的播放积压。远程桌面会检查键鼠、屏幕和扬声器权限，独立触控板只需键鼠权限。撤销权限后会停止受影响的操作。
+- **Android 后台运行。** 「设置 → 增强保活」可检查通知、电池限制和助手恢复状态。修复仅有 Root 或以 Root 启动的 Shizuku 时可能清空剪贴板的问题。这两种情况下请在前台同步，后台同步需要 ADB 或以 Shell 身份运行的 Shizuku。
+- **布局与性能。** 离线成员收进「不在线设备」，拖动画布空白处可平移布局。桌面端用 Rust 处理音频缓冲、文件分块和高频鼠标移动，Windows 还用它接收解码后的画面。
 
-- “Other devices” under Add device: a device without LanLink pairs with the master's Bluetooth keyboard and mouse, appears in the device list and layout with the computer it is connected to, and is relayed through that computer over the LAN by other members. See [the notes](docs/BLUETOOTH-DEVICES.md).
-- Offline devices are shelved behind an “Offline devices” entry; the layout canvas pans by dragging empty space.
-- Game mode, tolerance for one stalled control renewal, and raised input process priority.
-- Remote desktop windows for several devices stay open together on Windows and macOS. Every window keeps its stream; keyboard and mouse control follows the window in front. The Android controller remains single-session.
-- A low-latency high-bitrate range: a viewer that sends `maxBitrate` starts at 12 Mbps and 60 fps and may reach 30 Mbps (20 Mbps for Android viewers). Peers that do not send it keep 4 Mbps and the 0.5–8 Mbps range; the WebRTC channel stays capped at 8 Mbps.
-- Windows host: DXGI capture for QSV / AMF / Media Foundation as well as NVENC, High profile, a four-frame rate buffer and two-second key frames in the high range, and pictures up to 2560 on the long side for raw-surface viewers above 16 Mbps.
-- Android host capture rises from 1280 (root 1600) to 1920 on the long side. The macOS viewer presents frames from a shared pixel buffer instead of JPEG and Base64 (needs the rebuilt bundled FFmpeg; older runtimes fall back to JPEG).
-- Verified by a real-desktop loopback on Windows (1080p, 60 fps, 12→30 Mbps), compilation and the multi-window / shared-surface probe on a macOS 15 machine, and compilation only on Android. Cross-device network behaviour and in-game input-to-display latency were not measured.
-- macOS changes are not compile-verified; no real Bluetooth device or game testing was done.
+- **升级。** macOS 从临时签名迁移到固定自签名，未公证。Android 沿用正式签名，版本码升至 97。包含蓝牙设备的布局需要组内客户端一起升级。
+
+- **Keep several screens in view.** Windows and Mac open one remote window per device. Click a window to move the keyboard and mouse there while the others keep streaming. Android controls one device at a time.
+- **Choose where sound plays.** In Audio Sharing, drag your phone’s output to your computer to listen through its headphones. Everyday use and remote desktop remember separate destinations. Ending a session restores your everyday choice.
+- **Switch between typing and touch.** Android pointer movement now accounts for acceleration and discards stale motion when crossing screens. Typing from a computer hides the on-screen keyboard. Tapping a text field on the phone brings it back. Restart the phone’s input helper after upgrading.
+- **Add devices without installing LanLink on them.** Use Add device → Other devices on a compatible Windows or Mac host to pair a Bluetooth keyboard and mouse target. These devices receive input only. Game mode pauses edge switching when it detects a game.
+- **Find recent text and files.** Clipboard and staged file histories use chat bubbles to distinguish incoming and outgoing items. Transfers no longer stay queued after a disconnect or show as sending after delivery when an acknowledgment is lost.
+
+- **Streaming and connections.** Frame pacing, keyframe recovery and quality adjustments reduce frame-rate swings when controlling a PC from Android. Mac sessions tolerate brief delays while frames are still arriving. Compatible streams can start at 12 Mbps and reach up to 30 Mbps on desktop viewers or 20 Mbps on Android viewers, subject to hardware and network conditions.
+- **Sound and permissions.** Fixed low volume from Android to Windows and reduced playback backlog on Android. Remote desktop checks input, screen and speaker access. The standalone trackpad needs only input access. Revoking a permission stops the affected operation.
+- **Android background activity.** Check notifications, battery limits and helper recovery under Settings → Enhanced background activity. Fixed a clipboard clearing issue with Root and root-backed Shizuku. These connections sync in the foreground. Background sync requires ADB or shell-backed Shizuku.
+- **Layout and performance.** Offline members move to Offline devices. Drag empty canvas space to pan. Rust handles desktop audio buffers, file chunks and high-frequency pointer movement, as well as decoded video frames on Windows.
+
+- **Upgrades.** macOS switches to a persistent self-signed identity without notarization. Android retains the production key and advances to version code 97. Upgrade all members before using Bluetooth layouts.
 
 ## v0.93.0 修复重发 / Corrected rebuild
 

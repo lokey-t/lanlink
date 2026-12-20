@@ -61,7 +61,7 @@ test('invalid batch is atomic; mobile, nonmember, invalid values rejected',async
 });
 test('ignore wrong group, unknown origin, future versions; reset native on group change',async t=>{
   const {s,calls}=await fixture(t);await saveMouseFeel(s,[{id:'a',settings:{...mouseDefaults,sensitivity:2}}]);
-  const invalid=structuredClone(mouseExchange(s));invalid.devices.a.settings.sensitivity=3;invalid.devices.a.revision=Date.now()+86400001;
+  const invalid=structuredClone(mouseExchange(s));invalid.devices.a.settings.sensitivity=3;invalid.devices.a.revision=Date.now()+2*86400000;
   await receiveMouseFeel(s,invalid);assert.equal(mouseRecords(s).a.settings.sensitivity,2);
   invalid.devices.a.revision=Date.now()+100;invalid.devices.a.origin='stranger';await receiveMouseFeel(s,invalid);assert.equal(mouseRecords(s).a.settings.sensitivity,2);
   s.group.data.id='new';await applyLocalMouse(s);assert.deepEqual(mouseRecords(s),{});assert.deepEqual(calls.at(-1),['mouse-feel',mouseDefaults]);

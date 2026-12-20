@@ -509,21 +509,26 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
     void DragDevice(Border source,Device device){
       var position=new TranslateTransform();
       var layer=DeviceDragPreview(device,position);
+      dragging=true;
+      try { DragWithPreview(source,devicePage,layer,position,new DataObject("LanLinkDevice",device.Id)); }
+      finally { dragging=false; }
+    }
+    static void DragWithPreview(FrameworkElement source,Grid page,Canvas layer,TranslateTransform position,DataObject data){
       Action follow=()=>{
+        if(PresentationSource.FromVisual(page)==null)return;
         var cursor=Forms.Cursor.Position;
-        Point point=devicePage.PointFromScreen(new Point(cursor.X,cursor.Y));
+        Point point=page.PointFromScreen(new Point(cursor.X,cursor.Y));
         position.X=point.X;position.Y=point.Y;
       };
       GiveFeedbackEventHandler feedback=delegate{follow();};
       double opacity=source.Opacity;
-      dragging=true;
       try {
-        devicePage.Children.Add(layer);source.Opacity=.35;follow();
+        page.Children.Add(layer);source.Opacity=.35;follow();
         source.GiveFeedback+=feedback;
-        DragDrop.DoDragDrop(source,new DataObject("LanLinkDevice",device.Id),DragDropEffects.Move);
+        DragDrop.DoDragDrop(source,data,DragDropEffects.Move);
       } finally {
         source.GiveFeedback-=feedback;source.Opacity=opacity;
-        devicePage.Children.Remove(layer);dragging=false;
+        page.Children.Remove(layer);
       }
     }
     Border DeviceView(Device d, bool compact, bool preview=false) {
@@ -657,7 +662,7 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       if(pendingFeatureId!=null && pendingFeatureId!=device.Id){NotifyInfo(Locale.T("请先完成或取消当前设备的连接请求"));return;}
       pendingFeatureId=device.Id;pendingFeature=()=>PrepareFeature(device,keys,action);
       try {
-        var result=await Client.Call("feature-prepare",new {id=device.Id,permissions=keys,capture=keys.SequenceEqual(new[]{"input"})});
+        var result=await Client.Call("feature-prepare",new {id=device.Id,feature=keys.Length==2&&keys.Contains("input")&&keys.Contains("screen")?"remoteDesktop":null,permissions=keys,capture=keys.SequenceEqual(new[]{"input"})});
         if(!Json.Flag(result,"ready")){await Refresh();return;}
         if(!Json.Flag(result,"allowed")) {
           if(Confirm(this,Locale.T("需要设备授权"),Locale.T("此功能尚未获准使用，请在「")+device.Name+Locale.T("」上授权。点击发起授权后，对方将收到请求。"))) {
@@ -1033,10 +1038,12 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
         developerOptionsPage = SimplePage("开发者选项", out body);
         var options = new StackPanel();
         options.Children.Add(LButton("键鼠通道", () => Run(OpenInputTransport)));
+        options.Children.Add(LButton("麦克风测试", () => ShowAudioLane(true)));
         options.Children.Add(LButton("错误报告", ShowErrorReport));
-        options.Children.Add(LButton("关闭开发者选项", () => {
+        options.Children.Add(LButton("关闭开发者选项", () => Run(async()=>{
+          await Client.Call("developer-microphone",new{enabled=false});
           if (SetDeveloperOptionsEnabled(false)) ShowInformation();
-        }));
+        })));
         body.Children.Add(SettingsCard(null, options));
         ((Grid)pageSurface.Child).Children.Add(developerOptionsPage);
       }
@@ -1170,10 +1177,11 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       if (consentWindow == null && requests.Count > 0) {
         var request = requests[0]; consentRequestId = Json.Text(request, "requestId");
         var panel = Column(); var message = Text(Json.Text(request, "name") + Locale.T(" 希望控制这台电脑"), 20); message.TextWrapping = TextWrapping.Wrap; panel.Children.Add(message);
-        var hint = LText("默认允许全部功能；可在高级选项中调整。同意后记住此设备。", 13, "#65748B"); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 14, 0, 14); panel.Children.Add(hint);
+        var hint = LText("仅修改本次申请的权限，同意后记住此设备。", 13, "#65748B"); hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(0, 14, 0, 14); panel.Children.Add(hint);
         var checks = new Dictionary<string, CheckBox>(); var advanced=new StackPanel();
-        for (int i = 0; i < PermissionKeys.Length; i++) { var check = new CheckBox { Content = UiLocale.Content(PermissionLabels[i]), IsChecked = true, Margin = new Thickness(0, 9, 0, 9) }; checks[PermissionKeys[i]] = check; advanced.Children.Add(check); }
-        panel.Children.Add(new Expander {Header=UiLocale.Content("高级选项"),Content=advanced,IsExpanded=false,Margin=new Thickness(0,8,0,8)});
+        var requested=(Json.Get(request,"permissions") as IEnumerable ?? PermissionKeys).Cast<object>().Select(x=>Convert.ToString(x)).ToList();
+        for (int i = 0; i < PermissionKeys.Length; i++) { if(!requested.Contains(PermissionKeys[i]))continue; var check = new CheckBox { Content = UiLocale.Content(PermissionLabels[i]), IsChecked = true, Margin = new Thickness(0, 9, 0, 9) }; checks[PermissionKeys[i]] = check; advanced.Children.Add(check); }
+        panel.Children.Add(new Expander {Header=UiLocale.Content("高级选项"),Content=advanced,IsExpanded=true,Margin=new Thickness(0,8,0,8)});
         var window = new Window { Title = Locale.T("设备授权确认"), Width = 460, SizeToContent = SizeToContent.Height, Resources = Resources, FontFamily = FontFamily, WindowStartupLocation = WindowStartupLocation.CenterScreen }; WindowShell.Wrap(window, panel, false); consentWindow = window;
         var feedback=Text("",12,"#C04A5C");feedback.TextWrapping=TextWrapping.Wrap;feedback.Margin=new Thickness(0,12,0,0);panel.Children.Add(feedback);
         bool decided = false, deciding=false;
@@ -1192,12 +1200,12 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         var feedback=Text("",12,"#C04A5C");feedback.TextWrapping=TextWrapping.Wrap;feedback.Margin=new Thickness(0,12,0,0);panel.Children.Add(feedback);
         var buttons=new Dictionary<string,Button>();var labels=new Dictionary<string,TextBlock>();var changing=new HashSet<string>();
-        for(int i=0;i<PermissionKeys.Length;i++){
-          string key=PermissionKeys[i];var row=new DockPanel{Margin=new Thickness(0,12,0,0)};
+        for(int i=0;i<DevicePermissionsPage.Keys.Length;i++){
+          string key=DevicePermissionsPage.Keys[i];var row=new DockPanel{Margin=new Thickness(0,12,0,0)};
           var button=LButton("开启权限",()=>Run(async()=>{if(changing.Contains(key))return;changing.Add(key);buttons[key].IsEnabled=false;try{await Client.Call("settings",new{permissions=new Dictionary<string,bool>{{key,true}}});await Refresh();feedback.Text=Locale.T("权限已开启。");}catch(Exception ex){feedback.Text=DisplayError(ex.Message);}finally{changing.Remove(key);}}));
-          buttons[key]=button;DockPanel.SetDock(button,Dock.Right);row.Children.Add(button);var label=LText(PermissionLabels[i]);labels[key]=label;row.Children.Add(label);rows.Children.Add(row);
+          buttons[key]=button;DockPanel.SetDock(button,Dock.Right);row.Children.Add(button);var label=LText(DevicePermissionsPage.Names[i]);labels[key]=label;row.Children.Add(label);rows.Children.Add(row);
         }
-        Action render=delegate{for(int i=0;i<PermissionKeys.Length;i++){string key=PermissionKeys[i];bool allowed=Json.Flag(Json.Get(State,"permissions"),key),osAllowed=!(Json.Get(Json.Get(State,"capabilities"),key) is bool)||Json.Flag(Json.Get(State,"capabilities"),key);buttons[key].Content=allowed?(osAllowed?Locale.T("已授权"):Locale.T("系统未就绪")):Locale.T("开启权限");buttons[key].IsEnabled=!allowed&&!changing.Contains(key);labels[key].Text=Locale.T(PermissionLabels[i])+(allowed&&!osAllowed?Locale.T(" · 请检查系统权限"):"");}};
+        Action render=delegate{for(int i=0;i<DevicePermissionsPage.Keys.Length;i++){string key=DevicePermissionsPage.Keys[i];bool allowed=Json.Flag(Json.Get(State,"permissions"),key),osAllowed=!(Json.Get(Json.Get(State,"capabilities"),key) is bool)||Json.Flag(Json.Get(State,"capabilities"),key);buttons[key].Content=allowed?(osAllowed?Locale.T("已授权"):Locale.T("系统未就绪")):Locale.T("开启权限");buttons[key].IsEnabled=!allowed&&!changing.Contains(key);labels[key].Text=Locale.T(DevicePermissionsPage.Names[i])+(allowed&&!osAllowed?Locale.T(" · 请检查系统权限"):"");}};
         timer.Tick += delegate { render(); }; render(); timer.Start();
         window.Closed += delegate { timer.Stop(); permissionWindow = null; Run(async () => { await Client.Call("permission-dismiss",new{requestId=Json.Text(notice,"requestId")}); }); }; window.Show();
       }
@@ -1680,6 +1688,7 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       Json.Map(State)["stageIncoming"]=original;RefreshStageReceive();
     }
     async Task SelfTest() {
+      if(Environment.GetEnvironmentVariable("LANLINK_VIDEO_ENGINE")=="gpu")RemoteWindow.TestTexture(this);
       await Client.Call("settings",new{language="zh-Hans"});Locale.Set("zh-Hans");
       poll.Stop();
       foreach(var pair in new[]{new[]{"00123456","00123456"},new[]{"0012 3456","00123456"},new[]{"0012\u00A03456\r\n","00123456"}})if(LanLink.Desktop.PairingPanel.NormalizeCode(pair[0])!=pair[1])throw new Exception("Grouped pairing code normalization failed");
@@ -1898,9 +1907,24 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       }));
       RefreshAudio();UpdateLayout();
       var firstCard=(DockPanel)audioBody.Children.OfType<Border>().First().Child;
-      if(((StackPanel)firstCard.Children[2]).Children.Count!=2)throw new Exception("Expected two pairs at controller");
+      var chips=((StackPanel)firstCard.Children[2]).Children.OfType<Button>().ToArray();
+      if(chips.Length!=2 || chips.Any(chip=>!chip.ToolTip.ToString().Contains("输出")) || DevicePermissionsPage.Keys.Contains("microphone"))
+        throw new Exception("Expected only speaker controls at controller");
       if(audioBody.Children.OfType<Border>().Count()!=3)throw new Exception("Missing audio device rows");
       SavePreview((FrameworkElement)Content,"native-audio.png");
+      var grab=new Point(24,12);
+      var audioPosition=new TranslateTransform();
+      var audioLayer=AudioDragPreview(chips[1],grab,audioPosition);
+      audioPage.Children.Add(audioLayer);chips[1].Opacity=.35;
+      foreach(var point in new[]{new Point(62,96),new Point(170,310)}){
+        audioPosition.X=point.X;audioPosition.Y=point.Y;UpdateLayout();
+        var tile=(Border)audioLayer.Children[0];
+        var anchor=tile.TranslatePoint(grab,audioPage);
+        if(audioLayer.IsHitTestVisible||(anchor-point).Length>1||tile.RenderSize!=chips[1].RenderSize)
+          throw new Exception("Audio preview must follow the grabbed point without blocking drops");
+      }
+      SavePreview((FrameworkElement)Content,"native-audio-drag.png");
+      audioPage.Children.Remove(audioLayer);chips[1].Opacity=1;
       Json.Map(State)["audioRoutes"]=audioOriginal;
       await Client.Call("clipboard",new{text="界面示例 · 已同步的文字可以一键复制。"});State=await Client.Call("state");ShowClipboardPage();
       if(clipboardBody.Children.Count<2 || clipboardPage.Visibility!=Visibility.Visible || devicePage.Visibility!=Visibility.Collapsed)throw new Exception("Clipboard history must have its own navigation page");
@@ -1982,6 +2006,13 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       await Dispatcher.InvokeAsync(delegate { desktopRemote.UpdateLayout(); }, DispatcherPriority.Render); await Task.Delay(150);
       if (!phoneRemote.IsLoaded || !desktopRemote.IsLoaded || Application.Current.Windows.OfType<RemoteWindow>().Count(w => w.IsLoaded) != 2) throw new Exception("Remote windows for different devices must stay open together");
       desktopRemote.Close(); await Task.Delay(50);
+      var macRemote=new RemoteWindow(this,new Device{Id="preview-mac-viewport",Name="Mac",Platform="darwin",Width=1920,Height=1200});
+      macRemote.Show();
+      try {
+        await Dispatcher.InvokeAsync(delegate{macRemote.UpdateLayout();},DispatcherPriority.Loaded);
+        macRemote.VerifyMacViewport();
+        SavePreview((FrameworkElement)macRemote.Content,"native-remote-mac.png");
+      } finally { macRemote.Close(); }
       if (!phoneRemote.IsLoaded) throw new Exception("Closing one remote window must not close another device");
       Close();
       try {
@@ -2037,7 +2068,7 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
       await Dispatcher.InvokeAsync(delegate { consentWindow.UpdateLayout(); }, DispatcherPriority.Render);
       SavePreview((FrameworkElement)consentWindow.Content, "native-consent.png"); consentWindow.Close();
       State = realState;
-      File.WriteAllText(System.IO.Path.Combine(DataDir, "passed.txt"), "Native WPF: settings IPC, pairing QR decode, global chain/branch grid, offline menu, rounded menu/submenu, embedded settings navigation/draft/save, Gaussian popup background, dedicated pairing page with rotating code, reveal/hide QR and inline join validation, compact window, maximize/restore, tray hide/restore, controlled banner above identity, embedded ADB transport states and explicit selection, compact Android viewer with locked aspect at all eight resize edges and persistent bottom navigation, four-line metrics, sidebar folding and per-device window restore, staging cards, file share chooser and shell share inbox passed. Preview uses labeled fixtures."); await Quit(0);
+      File.WriteAllText(System.IO.Path.Combine(DataDir, "passed.txt"), "Native WPF: settings IPC, pairing QR decode, global chain/branch grid, offline menu, rounded menu/submenu, embedded settings navigation/draft/save, Gaussian popup background, dedicated pairing page with rotating code, reveal/hide QR and inline join validation, compact window, maximize/restore, tray hide/restore, controlled banner above identity, embedded ADB transport states and explicit selection, Mac viewer edge and corner mapping across zoom and restore, compact Android viewer with locked aspect at all eight resize edges and persistent bottom navigation, four-line metrics, sidebar folding and per-device window restore, staging cards, file share chooser and shell share inbox passed. Preview uses labeled fixtures."); await Quit(0);
     }
     void SavePreview(FrameworkElement target, string name) {
       int width = Math.Max(1, (int)Math.Ceiling(target.ActualWidth)), height = Math.Max(1, (int)Math.Ceiling(target.ActualHeight));

@@ -5,7 +5,7 @@ import {MotionSender,MotionReceiver} from './quic-motion.js';
 import {encodeMotion,decodeMotion} from './motion-wire.js';
 import {RtcFrameQueue} from './rtc-video.js';
 import {controlMethods} from './links.js';
-import {InputQueue,motionRttSample} from './input-queue.js';
+import {InputQueue,motionRttSample,PHONE_MOTION_MS} from './input-queue.js';
 const notifyTypes=new Set(['clipboard','clipboard-record','clipboard-inventory','cursor','group-members','group-dissolved','group-removed','control-ended','master-selection','layout-update','edge-glow']);
 const wire=v=>Buffer.from(JSON.stringify(v)).toString('base64');
 const controlPriority=method=>controlMethods.has(method)||method==='linkPing'?0:127;
@@ -35,7 +35,11 @@ export class QuicManager {
     }this.service.emit('change');}
   modern(p){return !!(p.quicConn&&this.native?.binaryMotion&&p.info?.capabilities?.motionV2===2);}
   async rpc(p,method,args={},timeout=15000){if(!this.valid(p)||!p.quicConn)throw Error('QUIC 连接已结束');const conn=p.quicConn;
-    if(method==='acquire'||method==='inputReset'||method==='release'){p.quicTx.reset();p.inputTx=0;args={...args,__motionEpoch:p.quicTx.epoch};}
+    if(method==='acquire'||method==='inputReset'||method==='release'){
+      const phone = p.info?.platform === 'android' && (args.pointerEntry || method === 'inputReset');
+      p.quicTx.reset(phone ? PHONE_MOTION_MS : 120);
+      p.inputTx=0;args={...args,__motionEpoch:p.quicTx.epoch,...(phone ? {__motionHistoryMs:PHONE_MOTION_MS} : {})};
+    }
     if(method==='input'&&['move','relative'].includes(args.kind)){const data=p.quicTx.move(args);if(this.modern(p)){data.afterInput=p.inputTx;try{this.native.sendMotion(conn,encodeMotion(data));}catch(e){if(!isQuicBusy(e)){this.drop(p);throw e;}p.inputScheduler?.feedback({queued:131072});}return {};}try{const result=await this.native.call('datagram',{conn,data:wire(data)},timeout);if(p.quicConn===conn)p.inputScheduler?.feedback({queued:result.queued||0});return {};}catch(e){if(isQuicBusy(e)||/\bDone\b|datagram.*(?:full|congest)/i.test(e.message)){p.inputScheduler?.feedback({queued:131072});return {};}this.drop(p);throw e;}}
     if(method==='input'&&this.modern(p))args={...args,__inputSeq:++p.inputTx,__inputEpoch:p.quicTx.epoch};
     if(method==='input'&&p.quicTx.snapshot)args={...args,__motion:p.quicTx.barrier()};
@@ -108,7 +112,7 @@ const inputs=p.quicRx.accept(m);if(this.service.motionInputs)await this.service.
 }
 export class QuicVideo {
   constructor(manager,peer,conn,channel){this.manager=manager;this.peer=peer;this.conn=conn;this.channel=channel;this.assembler={needKey:true};this.queue=new RtcFrameQueue(this.assembler);this.last=-1;this.nativeBytes=0;this.outgoing=[];this.pendingBytes=0;this.sending=false;this.closed=false;}
-  receive(e){if(this.closed)return;const b=Buffer.from(e.data,'base64');if(b.length<16)return;const seq=e.sequence;if(seq<=this.last)return;
+  receive(e){if(this.closed)return;const b=Buffer.isBuffer(e.data)?e.data:Buffer.from(e.data,'base64');if(b.length<16)return;const seq=e.sequence;if(seq<=this.last)return;
     if(this.last>=0&&seq!==this.last+1){
       this.assembler.needKey=true;
       this.lostReference=true;
@@ -152,7 +156,7 @@ export class QuicVideo {
         const {data,at}=this.outgoing.shift();
         this.pendingBytes-=data.length;
         if(performance.now()-at>80)throw Error('Expired video frame');
-        const result=await this.manager.native.call('video',{conn:this.conn,channel:this.channel,data:data.toString('base64')},3000);
+        const result=await this.manager.native.call('video',{conn:this.conn,channel:this.channel,data:this.manager.native.binaryVideo?data:data.toString('base64')},3000);
         // The native reply includes the newly admitted frame. The next
         // periodic stats update accounts for any part that actually lingers.
         this.nativeBytes=Math.max(0,result.queued-data.length);

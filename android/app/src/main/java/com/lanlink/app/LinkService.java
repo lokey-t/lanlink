@@ -43,10 +43,10 @@ public class LinkService extends Service implements Wire.Listener {
     String id=owner;
     return id!=null && ownerScreen && !ownerPointer && ownerUntil>System.currentTimeMillis() && peers.containsKey(id) ? id : "";
   }
-  boolean audioViewing(String id) { return id.equals(outgoingViewer) && id.equals(active); }
   ShizukuAuthorization shizuku;
   private RemoteDisplay remoteDisplay;
   BackgroundRecovery backgroundRecovery;
+  KeepAlive keepAlive;
   GroupKeys group;
   final GroupLayout groupLayout = new GroupLayout(this);
   final ExternalDevices externals = new ExternalDevices(this);
@@ -67,11 +67,13 @@ public class LinkService extends Service implements Wire.Listener {
   private boolean ownerFallbackAccepted;
   private volatile boolean ownerPointer,ownerScreen;
   private String ownerEdgeSession;
+  private final PhonePointer phonePointer = new PhonePointer(Build.VERSION.SDK_INT);
   private boolean gameLocked;
   private synchronized JSONObject pointerGame(JSONObject reply,boolean playing,String session) throws JSONException {
     if(session==null || !session.equals(ownerEdgeSession) || !ownerPointer || owner==null)return reply;
     boolean overlay=android.provider.Settings.canDrawOverlays(this);
     if(playing && !gameLocked && overlay)main.post(()->EdgeGlow.showGameNotice(this));
+    if (gameLocked != playing) phonePointer.reset();
     gameLocked=playing;
     return reply.put("gameActive",playing).put("notifyHere",!overlay);
   }
@@ -99,7 +101,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public void enableAdbAuthorization() {
-    prefs.edit().putBoolean("adb_revoked", false).putBoolean("allow_input", true).apply();
+    prefs.edit().putBoolean("adb_revoked", false).apply();
     status = "已允许电脑授权，请在电脑安卓授权页选择本机";
   }
 
@@ -149,6 +151,15 @@ public class LinkService extends Service implements Wire.Listener {
     lastCapabilities = null;
   }
 
+  synchronized void restoreLegacyPlayback(Wire peer) throws IOException {
+    if (peer == null || peers.get(peer.id) != peer || group.excluded(peer.id)) throw new IOException("设备已离线");
+    String previous = prefs.getString("device_grants", "{}");
+    if (!prefs.edit().putString("device_grants",consent.restorePlayback(peer.id)).commit()) {
+      consent = new DeviceConsent(previous);
+      throw new IOException("无法解除旧版播放限制");
+    }
+  }
+
   public synchronized void setDevicePermission(String id, String key, boolean enabled)
       throws IOException {
     if (!authorizationDevices().has(id))
@@ -159,8 +170,8 @@ public class LinkService extends Service implements Wire.Listener {
       consent = new DeviceConsent(previous);
       throw new IOException("权限保存失败");
     }
-    if (enabled && !rootEnabled()) prefs.edit().putBoolean("allow_" + key, true).apply();
-    if (!enabled && key.equals("input") && id.equals(owner)) {
+    if (audioSharing != null) audioSharing.permissionsChanged(id, key);
+    if (!enabled && id.equals(owner) && (key.equals("input") || ownerScreen && (key.equals("screen") || key.equals("audio")))) {
       owner = null;
       releaseInput();
       Wire peer = peers.get(id);
@@ -170,7 +181,7 @@ public class LinkService extends Service implements Wire.Listener {
         } catch (Exception ignored) {
         }
     }
-    if (!enabled && key.equals("screen")) {
+    if (!enabled && (key.equals("screen") || key.equals("audio"))) {
       screenViewers.remove(id);
       closeVideoHost(id);
     }
@@ -198,8 +209,10 @@ public class LinkService extends Service implements Wire.Listener {
         try {
           shell.root();
           if (projection != null || rootCapture != null) stopProjection();
+          boolean restored=rootEnabled();
           prefs.edit().putBoolean("root_mode", true).commit();
-          RootPermissions.enable(this);
+          if (!restored) RootPermissions.enable(this);
+          onHelperAuthenticated();
           status = "已 Root 授权";
           dismissPermissionNotice();
         } catch (Exception error) {
@@ -224,7 +237,9 @@ public class LinkService extends Service implements Wire.Listener {
   private String notifiedController, lastCapabilities;
   private volatile long ownerUntil;
   private boolean keepBright;
-  private String outgoingPending, outgoingViewer;
+  private String outgoingPending;
+  private volatile String outgoingViewer;
+  private volatile long viewerBulkRate=8*BulkTransfer.MIB;
   private boolean outgoingCancelled, outgoingReleasing;
   private String outgoingSession;
   private final Map<String, Long> screenViewers = new ConcurrentHashMap<>();
@@ -278,7 +293,6 @@ public class LinkService extends Service implements Wire.Listener {
   DeviceConsent consent;
   final Map<String,JSONObject> peerAccess = new ConcurrentHashMap<>();
   final Set<String> accessPolling = ConcurrentHashMap.newKeySet();
-  final Map<String,Long> accessRequested = new ConcurrentHashMap<>();
   private long lastAccessPoll;
   public volatile boolean uiVisible;
 
@@ -294,7 +308,7 @@ public class LinkService extends Service implements Wire.Listener {
   boolean adbAudioAvailable() { return Build.VERSION.SDK_INT >= 31 && shell != null && shell.adbAudioReady(); }
 
   boolean ownsRemoteAudio(Wire peer) {
-    return peer.id.equals(owner) && !ownerPointer && ownerUntil > System.currentTimeMillis();
+    return peer.id.equals(owner) && ownerScreen && allowed("audio") && consent.allowed(peer.id,"audio") && !ownerPointer && ownerUntil > System.currentTimeMillis();
   }
 
   synchronized RootCapture requireRemoteAudio(Wire peer) throws IOException {
@@ -324,12 +338,13 @@ public class LinkService extends Service implements Wire.Listener {
       if (need.equals("input")
           && (!allowed("input") || !shell.ready() || shell.lastInputError != null)) return;
       if (need.equals("screen") && (!allowed("screen") || !screenReady())) return;
-      if (need.equals("clipboard") && !allowed("clipboard")) return;
+      if (Arrays.asList(PermissionPolicy.ALL).contains(need) && !allowed(need)) return;
     }
     dismissPermissionNotice();
   }
 
   private void needPermission(Wire peer, String need) {
+    if ("microphone".equals(need)) return;
     // Only an authenticated, currently connected peer can produce a local prompt.
     if (peers.get(peer.id) != peer) return;
     String label = peer.info.optString("name", Language.t("已配对设备"));
@@ -395,9 +410,18 @@ public class LinkService extends Service implements Wire.Listener {
     }
   }
 
+  private void checkControlPermissions(Wire p, boolean screen) throws Exception {
+    for (String key : PermissionPolicy.required(screen ? "remoteDesktop" : "sharedMouse")) {
+      requireConsent(p, key);
+      if (!allowed(key)) {
+        needPermission(p,key);
+        throw new IOException("PERMISSION_REQUIRED: 请在手机开启" + PermissionPolicy.label(key));
+      }
+    }
+  }
+
   private void prepareControl(Wire p, boolean screen) throws Exception {
-    requireConsent(p, "input");
-    if (!allowed("input")) requireInputPermission(p);
+    checkControlPermissions(p, screen);
     if (shell.ready() && (!shell.inputVerified || shell.lastInputError != null)) {
       try {
         shell.request(obj("method", "probe"));
@@ -445,7 +469,7 @@ public class LinkService extends Service implements Wire.Listener {
     if (group != null && group.isDissolved()) throw new IOException("当前组已解散");
     if (group != null && group.excluded(p.id) || peers.get(p.id) != p)
       throw new IOException("设备连接已结束");
-    if (key.equals("clipboard") && canShareClipboard(p.id)) return;
+
     String name = p.info.optString("name", "已配对设备").replaceAll("[\\p{Cntrl}]", " ");
     if (name.length() > 60) name = name.substring(0, 60);
     try {
@@ -460,16 +484,14 @@ public class LinkService extends Service implements Wire.Listener {
     return consent.allowed(id,"clipboard");
   }
 
-  public void decideConsent(DeviceConsent.Request request, boolean accepted, JSONObject permissions)
+  public synchronized void decideConsent(DeviceConsent.Request request, boolean accepted, JSONObject permissions)
       throws IOException {
     if (!peers.containsKey(request.id)) throw new IOException("设备已断开");
+    String previous = prefs.getString("device_grants","{}");
     String saved = consent.decide(request.id, request.requestId, accepted, permissions);
     SharedPreferences.Editor decision = prefs.edit().putString("device_grants", saved);
-    if (accepted && !rootEnabled())
-      for (String k : new String[] {"input", "screen", "clipboard"})
-        if (permissions.optBoolean(k)) decision.putBoolean("allow_" + k, true);
     if (!decision.commit()) {
-      consent.reset();
+      consent = new DeviceConsent(previous);
       throw new IOException("设备授权保存失败，请重试");
     }
     dismissPermissionNotice();
@@ -478,6 +500,7 @@ public class LinkService extends Service implements Wire.Listener {
   public synchronized void revokeConsent(String id) {
     closeVideoHost(id);
     prefs.edit().putString("device_grants", consent.revoke(id)).apply();
+    if (audioSharing != null) audioSharing.permissionsChanged(id, null);
     if (id.equals(owner)) {
       owner = null;
       releaseInput();
@@ -495,12 +518,15 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public boolean allowed(String key) {
-    return (rootActive() && !key.equals("shutdown")) || prefs.getBoolean("allow_" + key, Arrays.asList(DeviceConsent.KEYS).contains(key));
+    return Arrays.asList(PermissionPolicy.ALL).contains(key) && prefs.getBoolean("allow_" + key, true);
   }
 
-  public void setAllowed(String key, boolean value) {
+  public synchronized void setAllowed(String key, boolean value) {
+    if (!Arrays.asList(PermissionPolicy.ALL).contains(key)) return;
     prefs.edit().putBoolean("allow_" + key, value).apply();
-    if (!value && key.equals("input")) {
+    if (audioSharing != null) audioSharing.permissionsChanged(null, key);
+    if (!value && (key.equals("input") || ownerScreen && (key.equals("screen") || key.equals("audio")))) {
+      if (owner != null) closeVideoHost(owner);
       owner = null;
       releaseInput();
     }
@@ -517,6 +543,7 @@ public class LinkService extends Service implements Wire.Listener {
     prefs = getSharedPreferences("identity", MODE_PRIVATE);
     remoteDisplay = new RemoteDisplay(this);
     backgroundRecovery = new BackgroundRecovery(this);
+    keepAlive = new KeepAlive(this,prefs);
     if (prefs.contains("paused_peers")) prefs.edit().remove("paused_peers").apply();
     consent = new DeviceConsent(prefs.getString("device_grants", "{}"));
     deviceId = prefs.getString("id", UUID.randomUUID().toString());
@@ -628,17 +655,32 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public int onStartCommand(Intent i, int flags, int startId) {
-    if(i!=null&&("stage-accept".equals(i.getAction())||"stage-reject".equals(i.getAction()))){jobs.execute(()->{try{if(staging!=null)staging.handlePending(i.getStringExtra("token"),"stage-accept".equals(i.getAction()));}catch(Exception e){status=String.valueOf(e.getMessage());}updateStageNotification();});return START_NOT_STICKY;}
-    if (i != null && "stop-control".equals(i.getAction())) {
-      stopInbound();
-      return START_NOT_STICKY;
-    }
-    if (i != null && "stop".equals(i.getAction())) {
+    String action=i==null?null:i.getAction();
+    if ("stop".equals(action)) {
+      keepAlive.stop();
       backgroundRecovery.stopped();
       stopSelf();
       return START_NOT_STICKY;
     }
-    return START_NOT_STICKY;
+    if (!KeepAlive.OPEN.equals(action) && (keepAlive.stopped() || i==null && !keepAlive.recovery())) {
+      stopSelf();
+      return START_NOT_STICKY;
+    }
+    if ("stage-accept".equals(action) || "stage-reject".equals(action)) {
+      jobs.execute(()->{
+        try { if(staging!=null)staging.handlePending(i.getStringExtra("token"),"stage-accept".equals(action)); }
+        catch(Exception e){status=String.valueOf(e.getMessage());}
+        updateStageNotification();
+      });
+    } else if ("stop-control".equals(action)) stopInbound();
+    return keepAlive.start(action);
+  }
+
+  void onHelperAuthenticated() {
+    main.post(()->{
+      if (running && instance==this && shell!=null && shell.ready()
+          && (rootActive() || nonRootAuthorized())) keepAlive.injected();
+    });
   }
 
   private volatile String qualityBuild = "";
@@ -656,12 +698,13 @@ public class LinkService extends Service implements Wire.Listener {
     boolean privilegedScreen = privilegedScreenReady();
     return obj(
         "qualityProbe",1,"qualityBuild",qualityBuild,
-        "staging",1,"quic",quic.enabled?1:0,"bulk",1,"rtcVideo",1,"dualLink",
+        "staging",1,"quic",quic.enabled?1:0,"bulk",1,"bulkFast",1,"rtcVideo",1,"dualLink",
         true,
         "controlPrepare",
         true,
         "remoteDisplay", 1,
         "networkInputReady", inputReady,
+        "orderedPointer", 1,
         "input", inputReady,
         "host",
         false,
@@ -806,6 +849,7 @@ public class LinkService extends Service implements Wire.Listener {
     try {
       server = new ServerSocket(45831);
       group = new GroupKeys(this, prefs);
+      audioSharing.migrate();
       JSONObject pendingMerge = new JSONObject(prefs.getString("pending_group_merge", "{}"));
       if (pendingMerge.has("group")) {
         group.rememberMigrations(pendingMerge.optJSONObject("migrations"));
@@ -1185,6 +1229,7 @@ public class LinkService extends Service implements Wire.Listener {
 
   synchronized void requireOwner(Wire p) throws Exception {
     groupLayout.requireMaster(p.id, p.id.equals(owner) && ownerPointer);
+    checkControlPermissions(p, ownerScreen);
     requireInputPermission(p);
     if (!p.id.equals(owner) || ownerUntil < System.currentTimeMillis())
       throw new IOException("请先取得控制权");
@@ -1198,7 +1243,7 @@ public class LinkService extends Service implements Wire.Listener {
     if (method.equals("runtime-logs")) return obj("logs", runtimeLogs.snapshot());
     if (method.equals("permission-guide-open") || method.equals("permission-toggle")) {
       String key = a.optString("permission");
-      if (!Arrays.asList(DeviceConsent.KEYS).contains(key)) throw new IOException("此设备不支持该功能");
+      if (!Arrays.asList(PermissionPolicy.VISIBLE).contains(key)) throw new IOException("此设备不支持该功能");
       if (method.equals("permission-toggle") && !(a.opt("enabled") instanceof Boolean)) throw new IOException("权限开关无效");
       if (method.equals("permission-guide-open") || a.optBoolean("enabled") && (!allowed(key) || !consent.allowed(p.id, key))) {
         needPermission(p, key);
@@ -1229,14 +1274,17 @@ public class LinkService extends Service implements Wire.Listener {
     if (method.equals("permission-request")) {
       if (peers.get(p.id) != p) throw new IOException("设备连接已结束");
       JSONArray requested = a == null ? null : a.optJSONArray("permissions");
-      boolean ready = true;
-      if (requested == null || requested.length() == 0) {
-        for (String key : DeviceConsent.KEYS) ready &= consent.allowed(p.id, key);
-      } else {
-        for (int i = 0; i < requested.length(); i++) ready &= consent.allowed(p.id, requested.optString(i));
+      Set<String> keys = new LinkedHashSet<>();
+      if (requested == null || requested.length()==0) keys.addAll(Arrays.asList(DeviceConsent.KEYS));
+      else for (int i=0;i<requested.length();i++) {
+        String key=requested.optString(i);
+        if (Arrays.asList(DeviceConsent.KEYS).contains(key)) keys.add(key);
       }
+      if (keys.isEmpty()) throw new IOException("请在本机管理对应权限");
+      boolean ready = true;
+      for (String key : keys) ready &= consent.allowed(p.id,key);
       if (ready) return obj("ready", true);
-      consent.request(p.id, p.info.optString("name", "组内设备"));
+      consent.request(p.id, p.info.optString("name", "组内设备"),keys);
       needPermission(p, "consent"); return obj();
     }
     if(method.equals("permission-cancel")){consent.disconnect(p.id);permissionNotice.removePeer(p.id);return obj();}
@@ -1244,31 +1292,35 @@ public class LinkService extends Service implements Wire.Listener {
       JSONArray keys=a.optJSONArray("permissions");
       if(keys!=null)for(int i=0;i<keys.length();i++) {
         String key=keys.optString(i);
-        if(Arrays.asList(DeviceConsent.KEYS).contains(key) && (!allowed(key) || key.equals("input") && !shell.ready() || key.equals("screen") && !screenReady())) needPermission(p,key);
+        if(Arrays.asList(PermissionPolicy.ALL).contains(key) && (!allowed(key) || key.equals("input") && !shell.ready() || key.equals("screen") && !screenReady())) needPermission(p,key);
       }
       return obj();
     }
     if (method.equals("permission-status")) {
       if (peers.get(p.id) != p) throw new IOException("设备连接已结束");
       JSONObject entries = obj();
-      boolean inputReady = shell != null && shell.healthy() && shell.lastInputError == null && (rootEnabled() || nonRootAuthorized());
-      for (String key : new String[] {"input", "screen", "clipboard", "shutdown"})
+      boolean channelReady = shell != null && shell.healthy() && (rootActive() || nonRootAuthorized());
+      boolean inputReady = channelReady && shell.lastInputError == null;
+      for (String key : PermissionPolicy.REPORT)
         entries.put(
             key,
             obj(
                 "supported",
                 !key.equals("shutdown"),
                 "appEnabled",
-                allowed(key),
+                allowed(key) && (!key.equals("microphone") || audioSharing != null && audioSharing.microphoneTesting()),
                 "systemGranted",
                 key.equals("input")
                     ? inputReady
-                    : key.equals("screen") ? screenReady() : !key.equals("shutdown"),
+                    : key.equals("screen") ? screenReady()
+                    : key.equals("microphone") ? checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    : !key.equals("shutdown"),
                 "peerAllowed",
-                consent.allowed(p.id, key)));
+                key.equals("microphone") && !consent.recorded(p.id,key) ? JSONObject.NULL : consent.allowed(p.id, key)));
       return obj(
           "version",
           1,
+          "keepAlive", keepAlive.report(channelReady),
           "requestRejected", consent.rejected(p.id),
           "requestPending", consent.pending(p.id),
           "permissions",
@@ -1384,6 +1436,9 @@ public class LinkService extends Service implements Wire.Listener {
         if ("bluetooth".equals(a.optString("inputTransport")))
           throw new IOException("BLUETOOTH_NOT_READY: 安卓端已停用蓝牙键鼠");
         boolean pointerMode = a.optBoolean("pointer", !a.optBoolean("screen"));
+        JSONObject entry = pointerMode ? a.optJSONObject("pointerEntry") : null;
+        if (entry != null && (!QuicMotion.unit(entry.optDouble("x")) || !QuicMotion.unit(entry.optDouble("y"))))
+          throw new IOException("无效鼠标位置");
         boolean playing=false;
         final long generation;
         synchronized (this) {
@@ -1398,12 +1453,13 @@ public class LinkService extends Service implements Wire.Listener {
         prepareControl(p, a.optBoolean("screen"));
         synchronized (this) {
           checkInbound(generation,p,session);
+          checkControlPermissions(p, a.optBoolean("screen"));
           if (method.equals("prepare")) return obj("ready", true);
           requireIncomingDirection();
           groupLayout.requireMaster(p.id, a.optBoolean("pointer", !a.optBoolean("screen")));
           if (owner != null && !owner.equals(p.id) && ownerUntil > System.currentTimeMillis())
             throw new IOException("CONTROL_CONFLICT: 本设备正在被另一台设备控制");
-          if (!p.id.equals(owner) || ownerPointer != pointerMode) {
+          if (!p.id.equals(owner) || ownerPointer != pointerMode || ownerScreen != a.optBoolean("screen")) {
             shell.request(obj("method", "release"));
             keepBright=false;
           }
@@ -1417,6 +1473,7 @@ public class LinkService extends Service implements Wire.Listener {
           ownerNativePointer = false;
           ownerUntil = System.currentTimeMillis() + 4000;
           if (ownerPointer) {
+            phonePointer.reset();
             try {
               JSONObject status=shell.request(obj("method","activatePointer","autoGame",a.optBoolean("autoGame")));
               ownerNativePointer=status.optBoolean("nativePointer");
@@ -1428,6 +1485,15 @@ public class LinkService extends Service implements Wire.Listener {
               releaseInput();
               throw new IOException("系统虚拟键鼠暂不可用，请恢复 ADB / Root 助手后重试");
             }
+            if (entry != null) {
+              try {
+                input(p, obj("kind", "move", "x", entry.getDouble("x"), "y", entry.getDouble("y")));
+              } catch (Exception e) {
+                owner = null;
+                releaseInput();
+                throw e;
+              }
+            }
           }
           refreshRemoteDisplay();
         }
@@ -1438,7 +1504,7 @@ public class LinkService extends Service implements Wire.Listener {
               }
             });
         clearEdgeGlow();
-        return pointerGame(capabilities(),playing,session);
+        return pointerGame(capabilities(),playing,session).put("pointerPositioned", entry != null);
       }
       case "release":
         synchronized (this) {
@@ -1467,7 +1533,6 @@ public class LinkService extends Service implements Wire.Listener {
       case "remote-display":
         return handleRemoteDisplay(p, a);
       case "input":
-        requireOwner(p);
         try {
           input(p, a);
         } catch (Exception error) {
@@ -1486,8 +1551,7 @@ public class LinkService extends Service implements Wire.Listener {
               clipboard.setPrimaryClip(android.content.ClipData.newPlainText("LanLink 输入", text));
               return true;
             });
-        requireOwner(p);
-        shell.request(obj("method", "paste"));
+        pasteInput(p);
         return obj();
       case "screenStop":
         if (peers.get(p.id) != p) throw new IOException("设备连接已结束");
@@ -1530,9 +1594,7 @@ public class LinkService extends Service implements Wire.Listener {
         requireOwner(p);
         requireClipboardPermission(p);
         receive(a.getJSONObject("offer"));
-        requireOwner(p);
-        requireClipboardPermission(p);
-        shell.request(obj("method", "paste"));
+        pasteInput(p);
         return obj();
       default:
         throw new IOException("安卓不支持此操作");
@@ -1554,7 +1616,10 @@ public class LinkService extends Service implements Wire.Listener {
     return f.get(8, TimeUnit.SECONDS);
   }
 
-  synchronized void motionInputs(Wire peer,java.util.List<JSONObject> inputs)throws Exception{
+  synchronized void motionInputs(Wire peer, JSONObject motion) throws Exception {
+    long now = SystemClock.elapsedRealtime();
+    long queuedMs = Math.max(0, now - motion.optLong("__receivedAt", now));
+    List<JSONObject> inputs = peer.quicRx.accept(motion, ownerPointer && !gameLocked, queuedMs);
     if(inputs.size()<2||!shell.supportsInputBatch()){for(JSONObject a:inputs)handle(peer,"input",a);return;}
     requireOwner(peer);if(!shell.ready())throw new IOException("INPUT_RECOVERING: 输入助手正在恢复连接");
     if(inputs.size()>64)throw new IOException("批量输入过多");org.json.JSONArray batch=new org.json.JSONArray();
@@ -1562,11 +1627,22 @@ public class LinkService extends Service implements Wire.Listener {
     try{shell.request(obj("method","inputBatch","inputs",batch,"pointer",ownerPointer));}
     catch(Exception error){if(shell.lastInputError!=null)needPermission(peer,"input");throw error;}
   }
+  private synchronized void pasteInput(Wire peer) throws Exception {
+    requireOwner(peer);
+    requireClipboardPermission(peer);
+    shell.request(obj("method", "paste", "remoteKeyboard", ownerScreen && !ownerPointer));
+  }
+
   private synchronized void input(Wire peer, JSONObject a) throws Exception {
     requireOwner(peer);
     if (!shell.ready()) throw new IOException("INPUT_RECOVERING: 输入助手正在恢复连接");
+    if (ownerPointer && !gameLocked && PhonePointer.raw(a))
+      phonePointer.adjust(a, SystemClock.elapsedRealtime());
     JSONObject request=obj("method", "input", "args", a, "pointer", ownerPointer);
     String kind=a.optString("kind");
+    // Derive the mode from the authorized session, never from peer input arguments.
+    if (ownerScreen && !ownerPointer && ("button".equals(kind) || "key".equals(kind)))
+      request.put("remoteKeyboard", true);
     boolean activity=(("button".equals(kind)||"key".equals(kind))&&a.optBoolean("down"))
         || "navigation".equals(kind) || ("wheel".equals(kind)&&a.optInt("delta")!=0);
     if(activity&&!ownerPointer&&!keepBright&&shell.toolVersion()>=15
@@ -1690,6 +1766,7 @@ public class LinkService extends Service implements Wire.Listener {
     requireOutgoingDirection();
     if (outgoingViewer != null && !id.equals(outgoingViewer))
       throw new IOException("CONTROL_CONFLICT: 请先关闭当前远程窗口");
+    if(outgoingViewer==null)viewerBulkRate=8*BulkTransfer.MIB;
     outgoingViewer = id;
   }
 
@@ -1730,7 +1807,7 @@ public class LinkService extends Service implements Wire.Listener {
 
   private void control(String id, boolean newSession, boolean fallbackAccepted, boolean screen) throws Exception {
     Wire target = peer(id);
-    String[] permissions = screen ? new String[]{"input", "screen"} : new String[]{"input"};
+    String[] permissions = PermissionPolicy.required(screen ? "remoteDesktop" : "touchpad");
     final String session = UUID.randomUUID().toString();
     synchronized (this) {
       requireOutgoingDirection();
@@ -1748,10 +1825,24 @@ public class LinkService extends Service implements Wire.Listener {
     try {
       JSONObject report=target.request("permission-status",obj());peerAccess.put(id,report);
       JSONObject rows=report.optJSONObject("permissions");
-      if(rows!=null)for(String key:permissions){JSONObject row=rows.optJSONObject(key);if(row!=null && (!row.optBoolean("appEnabled") || !row.optBoolean("systemGranted"))){target.request("permission-prepare",obj("permissions",new JSONArray(Arrays.asList(permissions))));throw new IOException("PERMISSION_REQUIRED: 设备未就绪，请在被控设备完成权限设置");}}
-      if(!PeerAccess.allowed(report,permissions)) {
-        if(!"有限授权".equals(PeerAccess.status(report,target.info.optString("platform"))) && System.currentTimeMillis()-accessRequested.getOrDefault(id,0L)>120000){target.request("permission-request",obj("permissions",new JSONArray(Arrays.asList(permissions))));accessRequested.put(id,System.currentTimeMillis());}
-        throw new IOException("有限授权".equals(PeerAccess.status(report,target.info.optString("platform")))?"CONSENT_DENIED: 此功能未授权，请在设备页申请授权":"CONSENT_PENDING: 请在被控设备允许本设备控制");
+      List<String> missing = new ArrayList<>(), denied = new ArrayList<>();
+      for (String key : permissions) {
+        JSONObject row = rows == null ? null : rows.optJSONObject(key);
+        if (row == null || !row.optBoolean("supported",true)) missing.add(PermissionPolicy.label(key)+"（不支持或需升级）");
+        else if (!row.optBoolean("appEnabled") || !row.optBoolean("systemGranted")) missing.add(PermissionPolicy.label(key));
+        else if (!row.optBoolean("peerAllowed")) denied.add(PermissionPolicy.label(key));
+      }
+      if (!missing.isEmpty()) {
+        target.request("permission-prepare",obj("permissions",new JSONArray(Arrays.asList(permissions))));
+        missing.addAll(denied);
+        throw new IOException("PERMISSION_REQUIRED: 请在「"+target.info.optString("name","被控设备")+"」检查"+android.text.TextUtils.join("、",missing));
+      }
+      if (!denied.isEmpty()) {
+        if (!screen && rows.optJSONObject("input").isNull("peerAllowed")) {
+          target.request("permission-request",obj("permissions",new JSONArray(Arrays.asList(permissions))));
+          throw new IOException("CONSENT_PENDING: 请在被控设备允许键鼠控制");
+        }
+        throw new IOException("CONSENT_DENIED: 请在「"+target.info.optString("name","被控设备")+"」允许"+android.text.TextUtils.join("、",denied));
       }
       JSONObject capability = target.info.optJSONObject("capabilities");
       JSONObject args = obj("newSession", newSession, "fallbackAccepted", fallbackAccepted,
@@ -2114,38 +2205,49 @@ public class LinkService extends Service implements Wire.Listener {
     publishClipboard();
   }
 
-  private JSONObject fileChunk(JSONObject a) throws Exception {
-    byte[] data=fileBytes(a);return obj("data",Base64.getEncoder().encodeToString(data),"sha256",Wire.hex(Wire.sha(data)));
+  byte[] fileBytes(JSONObject args,String requester) throws Exception {
+    try(FileCursor cursor=new FileCursor()){return cursor.read(args,requester);}
   }
-  byte[] fileBytes(JSONObject a) throws Exception {
-    return fileBytes(a,null);
-  }
-  byte[] fileBytes(JSONObject a,String requester) throws Exception {
-    if(staging!=null&&staging.owns(a.getString("offerId")))return staging.bytes(a,requester);
-    String offerId = a.getString("offerId");
-    Map<String, Uri> map = offers.get(offerId);
-    Uri uri = map == null ? null : map.get(a.getString("fileId"));
-    long offset = a.getLong("offset");
-    if (uri == null
-        || offset < 0
-        || offerExpiry.getOrDefault(offerId, 0L) < System.currentTimeMillis())
-      throw new IOException("文件分享已过期");
-    try (InputStream in = getContentResolver().openInputStream(uri)) {
-      if (in == null) throw new IOException("无法打开文件");
-      long left = offset;
-      while (left > 0) {
-        long n = in.skip(left);
-        if (n <= 0) {
-          if (in.read() == -1) throw new IOException("文件已变化");
-          n = 1;
+
+  // Some document providers implement skip by reading every preceding byte.
+  // Reuse one stream per contiguous transfer, checking the offer on each read.
+  final class FileCursor implements Closeable {
+    private InputStream input;
+    private Uri opened;
+    private long position;
+
+    byte[] read(JSONObject args,String requester)throws Exception {
+      String offerId=args.getString("offerId");
+      if(staging!=null && staging.owns(offerId))return staging.bytes(args,requester);
+      Map<String,Uri> map=offers.get(offerId);
+      Uri uri=map==null?null:map.get(args.getString("fileId"));
+      long offset=args.getLong("offset");
+      if(uri==null || offset<0 || offerExpiry.getOrDefault(offerId,0L)<System.currentTimeMillis())
+        throw new IOException("文件分享已过期");
+      int limit=fileChunkLimit(args);
+      if(input==null || !uri.equals(opened) || offset!=position){
+        close();
+        input=getContentResolver().openInputStream(uri);
+        if(input==null)throw new IOException("无法打开文件");
+        opened=uri;
+        position=0;
+        while(position<offset){
+          long n=input.skip(offset-position);
+          if(n<=0){
+            if(input.read()==-1)throw new IOException("文件已变化");
+            n=1;
+          }
+          position+=n;
         }
-        left -= n;
       }
-      byte[] data = new byte[fileChunkLimit(a)];
-      int n = 0, k;
-      while (n < data.length && (k = in.read(data, n, data.length - n)) != -1) n += k;
-      data = Arrays.copyOf(data, n);
-      return data;
+      byte[] data=new byte[limit];
+      int n=0,k;
+      while(n<limit && (k=input.read(data,n,limit-n))!=-1)n+=k;
+      position+=n;
+      return n==limit?data:Arrays.copyOf(data,n);
+    }
+    public void close()throws IOException {
+      if(input!=null){input.close();input=null;}
     }
   }
 
@@ -2159,7 +2261,25 @@ public class LinkService extends Service implements Wire.Listener {
     return (int) number;
   }
 
-  long bulkRate(){long rate=outgoingViewer!=null?128*1024:owner!=null||active!=null?1024*1024:32L*1024*1024;for(VideoHost stream:videoHosts.values())if(!stream.closed)rate=Math.min(rate,Math.max(8192,Math.min(128*1024,stream.adaptive.rate*15L/800)));return rate;}
+  void updateViewerBulkRate(String id,int bitrate,long rtt,JSONObject report){
+    if(id.equals(outgoingViewer))
+      viewerBulkRate=BulkTransfer.mediaBudget(bitrate,rtt>120 || report.optLong("delayMs")>75 || report.optLong("stalledMs")>1500);
+  }
+
+  long bulkRate(){
+    long rate=BulkTransfer.MAX_RATE;
+    String control=active!=null?active:owner;
+    if(control!=null){
+      Wire wire=peers.get(control);
+      QuicMotion.Pacing pacing=wire==null?null:quic.motionRates.get(wire.quicConn);
+      int interval=pacing==null?4:pacing.currentInterval();
+      rate=(interval>=16?1:interval>=12?4:32)*BulkTransfer.MIB;
+    }
+    if(outgoingViewer!=null)rate=Math.min(rate,viewerBulkRate);
+    for(VideoHost stream:videoHosts.values())if(!stream.closed)
+      rate=Math.min(rate,BulkTransfer.mediaBudget(stream.adaptive.rate,stream.bulkPressure));
+    return rate;
+  }
 
   public void receiveCurrent() throws Exception {
     if (clip == null) throw new IOException("没有共享内容");
@@ -2186,48 +2306,24 @@ public class LinkService extends Service implements Wire.Listener {
           String filename = UUID.randomUUID() + "-" + safeName(f.getString("name"));
           File destination = new File(root, filename);
           written.add(destination);
-          long size = f.getLong("size"), offset = 0;
-          BulkTransfer.Reader bulkReader=null;
-          long bulkBudget=0,bulkBudgetAt=0;
-          int bulkRetries=0;
+          long size = f.getLong("size");
           try (FileOutputStream out = new FileOutputStream(destination)) {
-            while (offset < size) {
-              JSONObject args =
-                  obj(
-                      "offerId",
-                      offer.getString("id"),
-                      "fileId",
-                      f.getString("id"),
-                      "offset",
-                      offset);
-              Wire source=offer.optString("source").equals(deviceId)?null:peer(offer.getString("source"));
-              if(source!=null&&source.quicConn!=0&&source.fastPath==null){
-                long budget=bulkRate(),started=SystemClock.elapsedRealtime();
-                args.put("maxBytes",Math.min(192*1024,Math.max(256,budget/10))).put("maxRate",budget).put("end",size);
-                try{byte[] bytes=quic.file(source,args);requireClipboardPermission(source);if(bytes.length==0||bytes.length>192*1024||offset+bytes.length>size)throw new IOException("文件校验失败");out.write(bytes);offset+=bytes.length;long wait=Math.min(250,bytes.length*1000L/Math.max(1,Math.min(budget,bulkRate()))-(SystemClock.elapsedRealtime()-started));if(wait>0&&offset<size)Thread.sleep(wait);continue;}
-                catch(Exception error){String reason=String.valueOf(error.getMessage());if(reason.contains("校验")||reason.contains("授权")||reason.contains("过期"))throw error;quic.drop(source);}
+            String source=offer.getString("source");
+            JSONObject args=obj("offerId",offer.getString("id"),"fileId",f.getString("id"));
+            if(source.equals(deviceId)){
+              try(FileCursor cursor=new FileCursor()){
+                for(long offset=0;offset<size;){
+                  allow("clipboard");
+                  byte[] bytes=cursor.read(args.put("offset",offset),null);
+                  if(bytes.length==0 || bytes.length>size-offset)throw new IOException("文件传输校验失败");
+                  out.write(bytes);offset+=bytes.length;
+                }
               }
-              long budget=bulkRate();
-              if(bulkReader!=null&&(budget<bulkBudget*0.85 || budget>bulkBudget*1.5&&SystemClock.elapsedRealtime()-bulkBudgetAt>1500)){bulkReader.close();bulkReader=null;}
-              if(source!=null && source.info.optJSONObject("capabilities")!=null && source.info.optJSONObject("capabilities").optInt("bulk")==1 && bulkReader==null){bulkReader=BulkTransfer.connect(source,source.request("bulkOpen",new JSONObject(args.toString()).put("end",size).put("maxRate",budget).put("completeAck",true)));bulkBudget=budget;bulkBudgetAt=SystemClock.elapsedRealtime();}
-              JSONObject chunk =bulkReader!=null?null:
-                  offer.optString("source").equals(deviceId)
-                      ? fileChunk(args)
-                      : peer(offer.getString("source")).request("fileChunk", args);
-              byte[] b;
-              try{b=bulkReader!=null?bulkReader.next():Base64.getDecoder().decode(chunk.getString("data"));}
-              catch(java.io.EOFException|java.net.SocketException|java.net.SocketTimeoutException interrupted){if(bulkReader==null||bulkRetries++>=2)throw interrupted;bulkReader.close();bulkReader=null;Thread.sleep(500);continue;}
-              if (b.length == 0
-                  || b.length > 192 * 1024
-                  || offset + b.length > size
-                  || chunk!=null && !Wire.hex(Wire.sha(b)).equals(chunk.getString("sha256")))
-                throw new IOException("文件校验失败");
-              out.write(b);
-              offset += b.length;
-              status =
-                  "正在接收 " + f.getString("name") + " " + (offset * 100 / Math.max(1, size)) + "%";
+            }else{
+              bulk.receive(source,offer.getString("id"),f.getString("id"),size,out,()->allow("clipboard"),
+                offset->status="正在接收 "+f.getString("name")+" "+(offset*100/Math.max(1,size))+"%",reader->{});
             }
-          }finally{if(bulkReader!=null){try{if(offset==size)bulkReader.complete(size);}finally{bulkReader.close();}}}
+          }
           Uri uri =
               new Uri.Builder()
                   .scheme("content")
@@ -2297,7 +2393,7 @@ public class LinkService extends Service implements Wire.Listener {
             reader.getSurface(),
             null,
             main);
-    prefs.edit().putBoolean("allow_screen", true).apply();
+    // A system projection grant does not change the application switch.
     status = "屏幕共享已授权";
   }
 
@@ -2483,6 +2579,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
 
   public void onDestroy() {
+    if(keepAlive!=null)keepAlive.close();
     if(audioSharing!=null)audioSharing.close();
     if (backgroundRecovery != null) backgroundRecovery.stopped();
     if(staging!=null)staging.close();

@@ -18,6 +18,7 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
     private var forceKey = false
 
     static func run(_ arguments: ArraySlice<String>) -> Never {
+        guard CGPreflightScreenCaptureAccess() else { exit(77) }
         let values = arguments.compactMap { Int32($0) }
         guard values.count == 4, (2...4096).contains(values[0]), (2...4096).contains(values[1]),
               (20...60).contains(values[2]), (500_000...30_000_000).contains(values[3])

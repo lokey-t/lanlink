@@ -41,10 +41,60 @@ import SwiftUI
             model.setLanguage("fr") // The fixture rejects this save.
             try await eventually { !model.languageSaving }
             try require(model.languagePreference == "ja" && LanLinkLocale.shared.resolved == "ja", "A failed language save must leave the applied language unchanged")
+            try await checkSidebar()
             model.closing = true; model.poll?.cancel(); try model.input.fileHandleForWriting.close()
             try await eventually { model.process?.isRunning != true }
             print("MAC_LANGUAGE_UI_PROBE_OK"); exit(0)
         } catch { model.closing = true; model.process?.terminate(); fputs(error.localizedDescription + "\n", stderr); exit(1) }
+    }
+    @MainActor static func checkSidebar() async throws {
+        let suite = "sidebar-probe-" + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let model = Model(preferences: preferences)
+        let host = NSHostingView(rootView: HomeSidebar(model: model, navigate: { _ in }))
+        host.frame = NSRect(x: 0, y: 0, width: 190, height: 490)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func scroll(_ view: NSView) -> NSScrollView? {
+            if let s = view as? NSScrollView { return s }
+            for child in view.subviews { if let s = scroll(child) { return s } }
+            return nil
+        }
+        try await eventually { host.layoutSubtreeIfNeeded(); return scroll(host) != nil }
+        let normal = scroll(host)!.contentSize.height
+        model.state["owner"] = "controller"
+        try await eventually {
+            host.layoutSubtreeIfNeeded()
+            return (scroll(host)?.contentSize.height ?? normal) < normal - 50
+        }
+        let collapsedHeight = scroll(host)!.documentView!.bounds.height
+        func settingsVisible() -> Bool {
+            host.layoutSubtreeIfNeeded()
+            guard let viewport = scroll(host), let doc = viewport.documentView else { return false }
+            let visible = viewport.documentVisibleRect
+            let gap = doc.isFlipped ? doc.bounds.maxY - visible.maxY : visible.minY - doc.bounds.minY
+            return doc.bounds.height > visible.height + 60 && gap < 12
+        }
+        model.setDeveloperOptionsEnabled(true)
+        try await eventually { settingsVisible() }
+        model.toolsExpanded = false
+        try await eventually {
+            host.layoutSubtreeIfNeeded()
+            guard let doc = scroll(host)?.documentView else { return false }
+            return abs(doc.bounds.height - collapsedHeight) < 1
+        }
+        // Reverse an in-flight disclosure, then navigate directly to a tool.
+        model.toolsExpanded = true
+        try await Task.sleep(nanoseconds: 60_000_000)
+        model.toolsExpanded = false
+        try await Task.sleep(nanoseconds: 60_000_000)
+        model.sidebarPage = "quality"
+        try await Task.sleep(nanoseconds: 350_000_000)
+        try require(model.toolsExpanded && settingsVisible(), "Tools must reopen with Settings visible after rapid toggles")
+        print("MAC_SIDEBAR_SCROLL_OK")
     }
     static func failure(_ message: String) -> NSError { NSError(domain: "locale-probe", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     static func require(_ value: Bool, _ message: String) throws { if !value { throw failure(message) } }

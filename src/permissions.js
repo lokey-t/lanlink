@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { masterSelection } from './master.js';
-const labels = { input: '键鼠控制', screen: '屏幕查看', clipboard: '剪贴板与文件', shutdown: '远程关机' };
+import {labels,visiblePermissions,appEnabled,systemReady,keepAliveState} from './permission-policy.js';
 
 function permissionKey(key) {
   if (!Object.hasOwn(labels, key)) throw Error('请选择有效的权限');
@@ -10,6 +10,7 @@ function permissionKey(key) {
 // Opening a guide never grants system, application or per-device permissions.
 export function showPermissionGuide(service, key, requester = service.config.id, name = service.config.name, source) {
   permissionKey(key);
+  if (key==='microphone') throw Error('请在本机开发者选项中管理麦克风');
   service.permissionNotice = { id: requester, name, permission: key, requestId: randomUUID(), explicit: true, expires: Date.now() + 120000, ...(source ? {source} : {}) };
   service.emit('change');
   return { opened: true };
@@ -50,8 +51,9 @@ export async function enablePermissionGuide(service, requestId) {
 
 export async function receivePermissionToggle(service, peer, key, enabled) {
   permissionKey(key);
+  if (!visiblePermissions.includes(key)) throw Error('请在本机开发者选项中管理麦克风');
   if (typeof enabled !== 'boolean') throw Error('权限开关无效');
-  if (enabled && (!service.config.permissions[key] || !service.consent.allowed(peer.remote.id, key))) {
+  if (enabled && (!appEnabled(service,key) || !service.consent.allowed(peer.remote.id, key))) {
     showPermissionGuide(service, key, peer.remote.id, peer.info?.name);
     return { guideRequired: true };
   }
@@ -60,10 +62,11 @@ export async function receivePermissionToggle(service, peer, key, enabled) {
 
 export function permissionReport(service, requester = service.config.id) {
   const caps = service.native.capabilities, local = requester === service.config.id;
-  return { version: 1, inputTransport: { schemaVersion:1, networkInputReady:caps.input === true, bluetoothEnabled:service.inputTransport?.preference(requester) !== 'network_only' }, requestPending: service.consent.pending?.has(requester) === true, requestRejected: service.consent.denied?.has(requester) === true, permissions: Object.fromEntries(Object.keys(labels).map(key => [key, {
-    supported: true, appEnabled: service.config.permissions[key] === true,
-    systemGranted: caps.simulated ? null : typeof caps[key] === 'boolean' ? caps[key] : null,
-    peerAllowed: local ? true : key === 'clipboard' ? service.canShareClipboard(requester) : service.consent.allowed(requester, key),
+  return { version: 1, keepAlive:keepAliveState(process.platform), inputTransport: { schemaVersion:1, networkInputReady:caps.input === true, bluetoothEnabled:service.inputTransport?.preference(requester) !== 'network_only' }, requestPending: service.consent.pending?.has(requester) === true, requestRejected: service.consent.denied?.has(requester) === true, permissions: Object.fromEntries(Object.keys(labels).map(key => [key, {
+    supported: true, appEnabled: appEnabled(service,key),
+    systemGranted: systemReady(service,key),
+    peerAllowed: local ? true : key==='microphone' && !Object.hasOwn(service.config.deviceGrants?.[requester]||{},key)
+      ? null : service.consent.allowed(requester, key),
   }])) };
 }
 
@@ -74,7 +77,7 @@ export function permissionRows(report) {
     const app = p ? (p.appEnabled === true ? '已开启' : p.appEnabled === false ? '未开启' : '未知') : '未知';
     const system = p ? (p.systemGranted === true ? '已就绪' : p.systemGranted === false ? '未就绪' : '未知') : '未知';
     const consent = p ? (p.peerAllowed === true ? '已允许' : p.peerAllowed === false ? '未允许' : '待首次确认') : '未知';
-    const state = !supported ? 'unsupported' : !p ? 'unknown' : p.appEnabled === false || p.peerAllowed === false ? 'disabled' : p.appEnabled === true && p.systemGranted === true && p.peerAllowed === true ? 'ready' : p.systemGranted === false ? 'unready' : 'unknown';
+    const state = !supported ? 'unsupported' : !p ? 'unknown' : p.appEnabled === false || p.peerAllowed === false ? 'disabled' : p.appEnabled === true && p.systemGranted === true && p.peerAllowed === true ? 'ready' : p.systemGranted === false ? 'unready' : key==='microphone' && p.systemGranted===true && p.peerAllowed===null ? 'disabled' : 'unknown';
     return { key, label, supported, app, system, consent, state,
       status: !supported ? '不支持' : !p ? '状态未知' : p.appEnabled === false ? '应用未开启' : p.systemGranted === false ? '系统未就绪' : p.peerAllowed === false ? '未允许此电脑' : p.peerAllowed == null ? '待首次确认' : p.appEnabled && p.systemGranted ? '已就绪' : '状态未知' };
   });
@@ -97,12 +100,14 @@ export async function groupPermissions(service) {
       if (online && report?.version !== 1) message = '请升级此设备以查看权限';
     } catch { message = '暂时无法读取，请确认设备在线并已升级'; }
     const inputTransport = local ? null : service.inputTransport?.describe(id, report?.permissions?.input);
-    const permissions = permissionRows(report);
-    if (inputTransport?.readiness.bluetooth === 'ready') {
+    const permissions = permissionRows(report).filter(p=>visiblePermissions.includes(p.key));
+    if (inputTransport?.readiness.bluetooth === 'ready' && report?.permissions?.input?.appEnabled && report.permissions.input.peerAllowed) {
       const input = permissions.find(row => row.key === 'input');
       Object.assign(input, { system:'已就绪', state:'ready', status:'已就绪' });
     }
-    return { id, name: local ? service.config.name : peer?.info?.name || info.name || '设备', platform: local ? process.platform : peer?.info?.platform || info.platform,
-      local, online, master:id === masterId, message, inputTransport, permissions, inboundPermissions:local?[]:Object.entries(labels).map(([key,label])=>({key,label,allowed:service.consent.allowed(id,key)})), engine: report?.engine || null };
+    const platform=local ? process.platform : peer?.info?.platform || info.platform;
+    const keepAlive=keepAliveState(platform,online && report?.version===1 ? report.keepAlive : null);
+    return { id, name: local ? service.config.name : peer?.info?.name || info.name || '设备', platform, keepAlive,
+      local, online, master:id === masterId, message, inputTransport, permissions, inboundPermissions:local?[]:permissions.map(({key,label})=>({key,label,allowed:service.consent.allowed(id,key)})), engine: report?.engine || null };
   })) };
 }

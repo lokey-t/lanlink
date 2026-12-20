@@ -3,6 +3,11 @@ import CoreGraphics
 
 @main struct MacInputSafetyProbe {
  static func main() {
+  for _ in 0..<1000 {
+   let status = passiveCapabilities(CGRect(x: 0, y: 0, width: 1440, height: 900))
+   precondition(status["screen"] == nil && status["microphone"] == nil)
+   precondition(status["inputMonitoring"] is Bool && status["input"] is Bool)
+  }
   // Incoming Windows drag, with Accessibility granted but no Input Monitoring.
   // Simulate the tap transition and repeated 500 ms watchdog polls without
   // posting synthetic events to the machine running this test.

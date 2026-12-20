@@ -90,9 +90,9 @@ final class BackgroundRecovery {
     PowerManager power = context.getSystemService(PowerManager.class);
     ActivityManager activity = context.getSystemService(ActivityManager.class);
     return obj("batteryExempt", power != null && power.isIgnoringBatteryOptimizations(context.getPackageName()),
-        "backgroundRestricted", activity != null && activity.isBackgroundRestricted(),
+        "backgroundRestricted", activity == null || activity.isBackgroundRestricted(),
         "powerSave", power != null && power.isPowerSaveMode(), "manufacturer", Build.MANUFACTURER,
-        "model", Build.MODEL, "autoStart", "unknown");
+        "model", Build.MODEL);
   }
 
   synchronized void sample(boolean force) {

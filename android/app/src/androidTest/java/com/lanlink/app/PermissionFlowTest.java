@@ -223,10 +223,10 @@ public final class PermissionFlowTest extends Instrumentation {
         waitForIdleSync();
         View root=app.getWindow().getDecorView();
         click(root,"音频共享");waitForIdleSync();
-        check(find(root,"一起移动输入和输出")!=null,"paired grip missing");
+        check(find(root,"扬声器转发")!=null && find(root,"麦克风接管")==null && find(root,"一起移动输入和输出")==null,"speaker-only audio page");
         capture("audio-page");
         AudioProbe.run(app,options);
-        result.putString("stream","PASS: audio page, real desktop PCM, consent, profiles and stale revision\n");
+        result.putString("stream","PASS: audio page, bidirectional PCM, consent, profiles, stale revision and 2s burst in "+AudioProbe.burstMillis+" ms\n");
         finish(Activity.RESULT_OK,result);return;
       }
       if (options != null && options.containsKey("chatProbe")) {
@@ -252,6 +252,10 @@ public final class PermissionFlowTest extends Instrumentation {
       check(service != null, "service started");
       if (options != null) for (String key : new String[] {"multiComputerToken", "adbSmokeToken", "touchpadToken", "stagingSmokeToken", "clipboardSmokeToken"})
         if (options.containsKey(key)) { probeGroup = new ProbeGroup(service, options.getString(key)); break; }
+      if(options!=null&&options.containsKey("keepAliveProbe")){
+        result.putString("stream",KeepAliveProbe.run(this,activity,service)+"\n");
+        finish(Activity.RESULT_OK,result);return;
+      }
       if(options!=null&&options.containsKey("viewerStartupProbe")){result.putString("stream",ViewerStartupProbe.run(this,activity)+"\n");finish(Activity.RESULT_OK,result);return;}
       if(options!=null&&options.containsKey("uiMotionProbe")){result.putString("stream",UiMotionProbe.run(this,activity)+"\n");finish(Activity.RESULT_OK,result);return;}
       if(options!=null&&options.containsKey("fullscreenGestureProbe")){result.putString("stream",FullscreenGestureProbe.run(this)+"\n");finish(Activity.RESULT_OK,result);return;}
@@ -393,12 +397,14 @@ public final class PermissionFlowTest extends Instrumentation {
       capture("first-control-consent");
       Dialog consent = (Dialog) field(activity, "consentDialog");
       check(consent != null && consent.isShowing(), "first control popup visible");
-      check(!find(consent.getWindow().getDecorView(), "剪贴板文件共享").isShown(), "advanced permissions initially collapsed");
+      check(find(consent.getWindow().getDecorView(), "键鼠标操作").isShown(), "requested input is visible");
+      check(find(consent.getWindow().getDecorView(), "剪贴板文件共享") == null, "cannot restore unrelated clipboard");
+      check(find(consent.getWindow().getDecorView(), "屏幕共享") == null, "cannot restore unrelated screen");
       check(find(consent.getWindow().getDecorView(), "远程关机") == null, "phone excludes shutdown");
       click(consent.getWindow().getDecorView(), "高级选项");
-      check(find(consent.getWindow().getDecorView(), "剪贴板文件共享").isShown(), "advanced permissions expand");
+      check(!find(consent.getWindow().getDecorView(), "键鼠标操作").isShown(), "advanced permissions collapse");
+      click(consent.getWindow().getDecorView(), "高级选项");
       capture("consent-advanced");
-      click(consent.getWindow().getDecorView(), "剪贴板文件共享");
       Intent projection =
           getTargetContext()
               .getSystemService(android.media.projection.MediaProjectionManager.class)
@@ -425,6 +431,13 @@ public final class PermissionFlowTest extends Instrumentation {
       check(
           saved.allowed(peer.id, "input") && !saved.allowed(peer.id, "clipboard"),
           "grant persisted");
+      check(!service.allowed("input") && !service.allowed("screen") && !service.allowed("clipboard"),
+          "device approval cannot change application switches");
+      check(!saved.allowed(peer.id,"screen") && !saved.allowed(peer.id,"microphone") && !saved.allowed(peer.id,"audio"),
+          "input-only restore preserves unrelated decisions");
+      service.setAllowed("input",true);
+      service.setAllowed("screen",true);
+      service.setDevicePermission(peer.id,"screen",true);
       JSONObject bootstrap = (JSONObject) method.invoke(service, peer, "adbBootstrap", Wire.obj());
       check(
           bootstrap.getString("apkPath").equals(service.getApplicationInfo().sourceDir)
@@ -453,7 +466,7 @@ public final class PermissionFlowTest extends Instrumentation {
           "retries do not flood UI");
       check(
           service.allowed("input") && service.allowed("screen") && !service.allowed("clipboard"),
-          "consent enables only selected app features");
+          "explicit app switches remain independent");
       denied(method, service, peer, "screen", Wire.obj());
       check(
           service.permissionNotice.peek(System.currentTimeMillis()).needs.contains("screen"),

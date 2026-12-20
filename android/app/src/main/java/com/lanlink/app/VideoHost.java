@@ -7,6 +7,7 @@ import java.util.concurrent.*;
 import org.json.JSONObject;
 
 final class VideoHost implements AutoCloseable {
+  volatile boolean bulkPressure;
   final AdaptiveVideo adaptive = new AdaptiveVideo();
   final LinkService service;
   final Wire peer;
@@ -182,6 +183,7 @@ final class VideoHost implements AutoCloseable {
     expires = System.currentTimeMillis() + 10000;
     if(feedback!=null && feedback.optBoolean("needKey") && encoder!=null)encoder.requestKey();
     long queued = Math.max(rtc!=null?rtc.queued():0,sendingAt != 0 && System.currentTimeMillis() - sendingAt > 100 ? 100000 : 0);
+    bulkPressure=queued>=65536 || feedback!=null && (feedback.optLong("rttMs")>120 || feedback.optLong("delayMs")>75 || feedback.optLong("stalledMs")>1500);
     if (adaptive.feedback(feedback, queued) && encoder != null) encoder.setBitrate(adaptive.rate);
     if (encoder != null && adaptive.updateFrameRate(feedback, queued, maxFps)) encoder.setFrameRate(adaptive.fps);
     return offerAudio(Wire.obj("bitrate", adaptive.rate));

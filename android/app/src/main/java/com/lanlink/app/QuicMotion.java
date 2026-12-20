@@ -52,6 +52,10 @@ final class QuicMotion {
     long rttAt=-1,queueAt=-1,delayAt=-1,queued;double rtt,delay,base=Double.POSITIVE_INFINITY;
     Pacing(){this(android.os.SystemClock::elapsedRealtime);}
     Pacing(java.util.function.LongSupplier clock){this.clock=clock;}
+    synchronized int currentInterval(){
+      long now=clock.getAsLong();
+      return (rttAt>=0&&now-rttAt<=2000 || queueAt>=0&&now-queueAt<=500 || delayAt>=0&&now-delayAt<=500)?interval:MIN;
+    }
     void feedback(Double sample,Long queued){feedback(sample,null,queued);}
     synchronized void feedback(Double sample,Double delaySample,Long queueSample){
       if(sample==null&&delaySample==null&&queueSample==null)return;
@@ -79,8 +83,12 @@ final class QuicMotion {
   static boolean unit(double n){return Double.isFinite(n)&&n>=0&&n<=1;}
   static final class Receiver {
     String epoch;long seq,time=-1;double dx,dy;
-    void reset(String next){epoch=next;seq=0;dx=dy=0;time=-1;}
+    int historyMs = 120;
+    void reset(String next){epoch=next;seq=0;dx=dy=0;time=-1;historyMs=120;}
     List<JSONObject> accept(JSONObject m)throws Exception {
+      return accept(m, false, 0);
+    }
+    List<JSONObject> accept(JSONObject m, boolean pointer, long queuedMs)throws Exception {
       String next=m.getString("epoch"),kind=m.getString("kind");long number=m.getLong("seq");double x=m.getDouble("dx"),y=m.getDouble("dy");
       if(next.length()!=36||number<=0||number>9007199254740991L||!Double.isFinite(x)||!Double.isFinite(y)||Math.abs(x)>1e12||Math.abs(y)>1e12||!kind.equals("relative")&&!kind.equals("move"))throw new IOException("鼠标 Datagram 无效");
       if(kind.equals("move")&&(!unit(m.getDouble("x"))||!unit(m.getDouble("y"))||m.has("raw")&&!(m.get("raw") instanceof Boolean)))throw new IOException("鼠标位置无效");
@@ -90,13 +98,24 @@ final class QuicMotion {
       if(recent&&(sent<0||sent>9007199254740991L||!Double.isFinite(recentX)||!Double.isFinite(recentY)||Math.abs(recentX)>1e12||Math.abs(recentY)>1e12))throw new IOException("鼠标 Datagram 时间无效");
       double age=m.optDouble("ageMs",0);if(!Double.isFinite(age)||age<0||age>60000)throw new IOException("鼠标 Datagram 时效无效");
       double remainingX=x-dx,remainingY=y-dy;
-      if(recent&&(seq==0||number>seq+1&&sent-time>250)){remainingX=recentX;remainingY=recentY;}
+      boolean systemMouse = pointer && kind.equals("move") && m.optBoolean("raw");
+      // Only substitute the rolling window if it cannot include a delta
+      // we already applied. Older senders retain 120 ms of raw history.
+      if(recent&&(seq==0||number>seq+1&&sent-time>(systemMouse?historyMs:250))){remainingX=recentX;remainingY=recentY;}
       if(age>250)remainingX=remainingY=0;
       if(Math.abs(remainingX)>32000||Math.abs(remainingY)>32000){
         // Consume an excessive stale gap so subsequent live movement can recover.
         remainingX=remainingY=0;
       }
       seq=number;dx=x;dy=y;time=recent?sent:-1;
+      if (systemMouse) {
+        // Advance the cumulative baseline even when dropping a late packet.
+        // Apply the phone speed limit once per snapshot, before chunking.
+        if (age + queuedMs <= 80 && (remainingX != 0 || remainingY != 0))
+          result.add(Wire.obj("kind","move","x",m.getDouble("x"),"y",m.getDouble("y"),
+              "dx",remainingX,"dy",remainingY));
+        return result;
+      }
       if(kind.equals("move")&&!m.optBoolean("raw")){result.add(Wire.obj("kind","move","x",m.getDouble("x"),"y",m.getDouble("y")));return result;}
       if(kind.equals("relative")&&Math.abs(remainingX)<=0.000001&&Math.abs(remainingY)<=0.000001)return result;
       do {double stepX=Math.max(-1000,Math.min(1000,remainingX)),stepY=Math.max(-1000,Math.min(1000,remainingY));JSONObject input=Wire.obj("kind",kind,"dx",stepX,"dy",stepY);if(kind.equals("move")){input.put("x",m.getDouble("x"));input.put("y",m.getDouble("y"));}result.add(input);remainingX-=stepX;remainingY-=stepY;}while(Math.abs(remainingX)>0.000001||Math.abs(remainingY)>0.000001);return result;

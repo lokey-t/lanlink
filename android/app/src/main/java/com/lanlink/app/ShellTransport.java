@@ -75,6 +75,7 @@ final class ShellTransport implements AutoCloseable {
     while (!closed)
       try {
         Socket s = server.accept();
+        s.setTcpNoDelay(true);
         s.setSoTimeout(4000);
         BufferedReader in =
             new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
@@ -132,6 +133,8 @@ final class ShellTransport implements AutoCloseable {
           lastInputError = null;
           inputVerified = false;
         }
+        // Root commits its mode in LinkService after root() succeeds.
+        if (shizuku || incomingUid == 2000) service.onHelperAuthenticated();
         service.status = shizuku ? "Shizuku 控制通道已连接" : "ADB / Root 输入助手已连接";
         if (shizuku) service.runtimeLogs.add(service.status + " (UID " + incomingUid + ")");
       } catch (Exception e) {
@@ -236,7 +239,7 @@ final class ShellTransport implements AutoCloseable {
         "protocol",
         2,
         "agentVersion",
-        15,
+        ShellAuth.AGENT_VERSION,
         "persistent",
         true);
   }

@@ -19,6 +19,16 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
   const qualityAction = run => async args => { await quality.load(); return run(args); };
   const actions = {
     state: () => service.state(),
+    'media-status': async a => {
+      if (!nativeVideoSurface || !['screen','microphone'].includes(a.key)) throw Error('仅限本机');
+      await service.native.checkMedia?.(a.key, true);
+      service.audioSharing.schedule();
+      return {};
+    },
+    'developer-microphone': async a => {
+      if (a.enabled === true) await service.native.checkMedia?.('microphone', true);
+      return service.audioSharing.setMicrophoneTesting(a.enabled);
+    },
     'audio-route': a => service.audioSharing.change(a),
     'connection-quality': a => analyzeConnection(service.peers.get(a.id)),
     'quality-state': qualityAction(() => quality.state()),
@@ -110,7 +120,7 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
     'adb-local-devices': () => adb.localDevices(),
     'adb-local-authorize': a => adb.authorizeLocal(a.serial),
     'adb-connect': async a => { const match=await adb.match(a.id);if(!match.connected)throw Error(match.message);return adb.authorize({id:a.id,serial:match.serial}); },
-    'feature-prepare': a => service.access.prepare(a.id,a.permissions,a.capture === true),
+    'feature-prepare': a => service.access.prepare(a.id,a.feature ?? a.permissions,a.capture === true),
     'group-hid-status': () => service.inputTransport.groupHid(),
     'group-hid-enable': a => service.configure(() => service.inputTransport.setGroupEnabled(a.enabled)),
     'group-hid-master-open': () => service.inputTransport.openMasterBluetooth(),
@@ -204,7 +214,7 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
       return service.snapshotClipboard(true,true);
     },
     receive: () => { if (!service.clipboard) throw new Error('没有共享内容'); return service.materialize(service.clipboard); },
-    shutdown: a => service.getPeer(a.id).request('shutdown'),
+    shutdown: async a => {await service.access.requireFeature(a.id,'shutdown');return service.getPeer(a.id).request('shutdown');},
     'cancel-shutdown': a => a.id ? service.getPeer(a.id).request('cancelShutdown') : service.cancelShutdown(),
   };
   return async (method, args = {}) => {

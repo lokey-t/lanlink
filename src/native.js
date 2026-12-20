@@ -28,8 +28,31 @@ export class NativeBridge extends EventEmitter {
       try { if(line.startsWith('@D ')){const parts=line.split(' '),dx=Number(parts[1]),dy=Number(parts[2]);if(parts.length===3&&Number.isFinite(dx)&&Number.isFinite(dy))this.emit('event',{type:'input',kind:'move',dx,dy});return;}const m = JSON.parse(line); if (m.replyTo) { const p = this.pending.get(m.replyTo); if (p) { clearTimeout(p.timer); this.pending.delete(m.replyTo); m.error ? p.reject(new Error(m.error)) : p.resolve(m.result); } } else this.emit('event', m); } catch {}
     });
     this.capabilities = await this.call('capabilities', {}, 25000);
+    if (process.platform === 'darwin') {
+      this.capabilities.microphone = false;
+      this.mediaChecks = new Map();
+    }
     if (process.platform === 'win32' && existsSync(windowsHid)) this.capabilities.hidDirectPairing = true;
     if(this.capabilities.compactMotion===1)await this.call('compactMotion',{enabled:true});
+  }
+  // Only a feature preflight or a local user action should reach TCC. Never
+  // merge stale media fields back into the snapshot from a generic status poll.
+  async checkMedia(key, local = false) {
+    if (!this.mediaChecks || !['screen','microphone'].includes(key)) return;
+    const old = this.mediaChecks.get(key);
+    if (old?.pending) return old.pending;
+    if (!local && old?.denied) return;
+    const check = {};
+    this.mediaChecks.set(key, check);
+    const update = allowed => {
+      this.capabilities[key] = allowed;
+      if (key === 'screen') this.capabilities.audio = allowed;
+      check.denied = !allowed;
+    };
+    check.pending = this.call('mediaStatus', {key}, 3000)
+      .then(result => update(result.allowed === true), error => { update(false); throw error; })
+      .finally(() => { delete check.pending; });
+    return check.pending;
   }
   fail(e) { for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(e); } this.pending.clear(); this.emit('diagnostic', e.message); }
   call(method, args = {}, timeout = 8000) {

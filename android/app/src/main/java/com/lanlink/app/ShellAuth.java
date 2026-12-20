@@ -8,6 +8,8 @@ import org.json.JSONObject;
 
 /** Mutual proof before accepting privileged commands, including after app restarts. */
 final class ShellAuth {
+  static final int AGENT_VERSION = 16;
+
   static String nonce() {
     byte[] value = new byte[24];
     new SecureRandom().nextBytes(value);
@@ -59,7 +61,7 @@ final class ShellAuth {
     JSONObject hello = new JSONObject(line(in));
     String s = hello.getString("challenge"), c = nonce();
     if (hello.optInt("protocol") != 2 || s.length() != 32) throw new IOException("助手协议不兼容");
-    write(out, Wire.obj("nonce", c, "proof", proof(secret, "helper", s, c), "agentVersion", 15));
+    write(out, Wire.obj("nonce", c, "proof", proof(secret, "helper", s, c), "agentVersion", AGENT_VERSION));
     check(proof(secret, "app", s, c), new JSONObject(line(in)).getString("proof"));
   }
 }

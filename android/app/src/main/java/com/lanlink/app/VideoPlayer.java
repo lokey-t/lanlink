@@ -333,6 +333,7 @@ final class VideoPlayer implements AutoCloseable {
               if(keepSession.equals(session)){
                 feedback.rtt=SystemClock.elapsedRealtime()-sent;
                 bitrate=result.optInt("bitrate",4000000);
+                if(service!=null)service.updateViewerBulkRate(peerId,bitrate,feedback.rtt,report);
                 updateAudio(keepPeer,keepSession,result);
               }
             }

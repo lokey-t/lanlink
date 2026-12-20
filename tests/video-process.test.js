@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoViewer, captureVideo } from '../src/video.js';
+import { VideoHost, VideoViewer, captureVideo } from '../src/video.js';
 
 test('owned codec workers stop even when SIGTERM is ignored; repeated close shares completion', { timeout: 5000 }, async t => {
   const child = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});process.stdin.resume();setInterval(()=>{},100);process.stdout.write('ready');"], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -253,6 +253,82 @@ test('Mac video tries reliable media, then reuses QUIC control if media cannot c
   assert.ok(opens[1].quic);
   assert.equal(viewer.sessions.get('mac').connection,rtc);
   assert.equal(peer.quicConn,7);
+});
+
+test('Mac video recovers a ping-only freeze on TCP, then times out only the picture when recovery fails', {
+  skip: !existsSync(ffmpeg), timeout: 16000,
+}, async t => {
+  const encode = color => spawnSync(ffmpeg, ['-loglevel','error','-f','lavfi','-i',
+    'color=c='+color+':size=320x240','-frames:v','1','-c:v','libopenh264','-f','h264','pipe:1']);
+  const red = encode('red'), blue = encode('blue');
+  if (String(red.stderr).includes('Unknown encoder')) return t.skip('libopenh264 unavailable');
+  for (const result of [red,blue]) assert.equal(result.status, 0, String(result.stderr));
+  const peer = {remote:{id:'win'}};
+  let emit, opens = 0, keys = 0, keeps = 0, answer = true;
+  const host = new VideoHost({native:{},authorize(){},options:{host:'127.0.0.1',
+    videoSource:(_native,_h264,send) => { emit = send; return {close(){}, command:()=>true}; }}});
+  const picture = data => emit({codec:'h264',width:320,height:240,key:true,data});
+  const control = {info:{platform:'darwin',capabilities:{rtcVideo:1}},socket:{remoteAddress:'127.0.0.1'},
+    async request(method,a) {
+      if (method === 'videoOpen') {
+        assert.equal(a.rtc,undefined,'a Mac without QUIC must also try TCP first');
+        opens++;
+        return host.open(peer,a);
+      }
+      if (method === 'videoKeep') { keeps++; return host.keep(peer,a.id,a.feedback); }
+      if (method === 'videoKey') {
+        keys++;
+        if (answer) picture(blue.stdout);
+        return {};
+      }
+      assert.equal(method,'videoStop');
+      return host.stop(peer,a.id);
+    }};
+  const viewer = new VideoViewer({getPeer:()=>control});
+  t.after(async()=>{await viewer.closeAll(); await host.closeAll();});
+  await viewer.open('mac');
+  const session = viewer.sessions.get('mac');
+  picture(red.stdout);
+  const first = await viewer.next('mac');
+  assert.equal(first.transport,'tcp');
+  const recovered = await viewer.next('mac');
+  assert.equal(keys,1);
+  assert.notEqual(first.data,recovered.data);
+  assert.equal(opens,1);
+  assert.equal(session.closed,false);
+  answer = false;
+  await assert.rejects(viewer.next('mac'), /^Error: VIDEO_STALLED:/);
+  assert.ok(keeps >= 4);
+  assert.equal(session.closed,true);
+  assert.equal(session.waiter,null);
+  await viewer.open('mac');
+  picture(blue.stdout);
+  assert.equal((await viewer.next('mac')).data,recovered.data);
+  assert.equal(opens,2);
+  const replacement = viewer.sessions.get('mac');
+  const decoder = replacement.decoder;
+  const delta = {width:320,height:240,codec:'h264',key:false,data:Buffer.from([0,0,1,1,0])};
+  answer = true;
+  const previousKeys = keys;
+  emit({...delta,time:Date.now()-600});
+  assert.equal((await viewer.next('mac')).data,recovered.data);
+  assert.equal(keys,previousKeys+1);
+  assert.notEqual(replacement.decoder,decoder,'discard late deltas before they reach FFmpeg');
+  // Simulate a decoder accepting many tiny cursor updates without producing
+  // pixels. The byte limit will never catch this stall.
+  const slowDecoder = replacement.decoder;
+  slowDecoder.push = () => true;
+  replacement.decodeKeyAt = -Infinity;
+  for (let i=0;i<13;i++) emit(delta);
+  for (let i=0;i<100 && replacement.backlogAt == null;i++) await new Promise(r=>setTimeout(r,5));
+  assert.ok(replacement.backlogAt != null);
+  assert.equal(replacement.decoder,slowDecoder,'a short startup burst must not cause a reset');
+  await new Promise(r=>setTimeout(r,170));
+  emit(delta);
+  assert.equal((await viewer.next('mac')).data,recovered.data);
+  assert.notEqual(replacement.decoder,slowDecoder);
+  assert.equal(keys,previousKeys+2);
+  assert.equal(opens,2);
 });
 
 test('a frame already in flight when the viewer closes cannot restart decoding', async () => {

@@ -30,6 +30,7 @@ final class VirtualHid implements Closeable {
   private static final Set<String> SUPPORTED = new HashSet<>(Arrays.asList(KEYS));
   private final Process process;
   private final BufferedWriter out;
+  private final Set<Integer> existing = new HashSet<>();
   private boolean positioned;
   private float previousX, previousY;
   private double remainderX, remainderY;
@@ -50,35 +51,51 @@ final class VirtualHid implements Closeable {
   }
 
   static VirtualHid open() {
+    VirtualHid device = start(true);
+    if (device == null || device.awaitRegistration(true)) return device;
+    device.close();
+    return null;
+  }
+
+  static VirtualHid startKeyboard() {
+    return start(false);
+  }
+
+  private static VirtualHid start(boolean mouse) {
     Process process = null;
     VirtualHid device = null;
     try {
-      Set<Integer> existing = new HashSet<>();
-      for (int id : InputDevice.getDeviceIds()) existing.add(id);
       process = new ProcessBuilder("/system/bin/uinput", "-").redirectErrorStream(true).start();
       device = new VirtualHid(process);
-      device.send(register(1, MOUSE, 0x4c4c, 1,
+      for (int id : InputDevice.getDeviceIds()) device.existing.add(id);
+      if (mouse) device.send(register(1, MOUSE, 0x4c4c, 1,
           new String[] {"EV_KEY", "EV_REL"},
           new String[] {"BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE"},
           new String[] {"REL_X", "REL_Y", "REL_WHEEL"}));
       device.send(register(2, KEYBOARD, 0x4c4c, 2,
           new String[] {"EV_KEY"}, KEYS, null));
-      long until = SystemClock.uptimeMillis() + 1600;
-      do {
-        if (!process.isAlive()) throw new IOException("uinput exited");
-        if (present(MOUSE, existing) && present(KEYBOARD, existing)) {
-          // InputDevice enumeration can precede the first dispatchable input frame.
-          SystemClock.sleep(80);
-          return device;
-        }
-        SystemClock.sleep(35);
-      } while (SystemClock.uptimeMillis() < until);
-      throw new IOException("virtual input devices not registered");
+      return device;
     } catch (Exception error) {
       if (device != null) device.close();
       else if (process != null) process.destroy();
       return null;
     }
+  }
+
+  boolean awaitRegistration(boolean mouse) {
+    try {
+      long until = SystemClock.uptimeMillis() + 1600;
+      do {
+        if (!process.isAlive()) return false;
+        if ((!mouse || present(MOUSE, existing)) && present(KEYBOARD, existing)) {
+          // InputDevice enumeration can precede the first dispatchable input frame.
+          SystemClock.sleep(80);
+          return process.isAlive();
+        }
+        SystemClock.sleep(35);
+      } while (SystemClock.uptimeMillis() < until);
+    } catch (RuntimeException | LinkageError unavailable) {}
+    return false;
   }
 
   private static boolean present(String name, Set<Integer> existing) {
@@ -229,22 +246,30 @@ final class VirtualHid implements Closeable {
   private void inject(int id, Object... events) throws Exception {
     JSONArray data = new JSONArray();
     for (Object event : events) data.put(event instanceof String ? eventCode((String) event) : event);
-    if (android.os.Build.VERSION.SDK_INT >= 35)
-      send(new JSONObject().put("id", id).put("command", "updateTimeBase"));
+    if (android.os.Build.VERSION.SDK_INT >= 35) {
+      // Keep the timestamp update and its report in the same pipe flush.
+      out.write("{\"id\":" + id + ",\"command\":\"updateTimeBase\"}\n");
+    }
     send(new JSONObject().put("id", id).put("command", "inject").put("events", data));
   }
 
   void move(JSONObject args, int width, int height) throws Exception {
     float x = (float) args.getDouble("x"), y = (float) args.getDouble("y");
     if (!positioned) {
-      // The pointer starts in the centre. Snap to the entry edge only once.
-      int initialX = x < .1f ? -10000 : x > .9f ? 10000 : 0;
-      int initialY = y < .1f ? -10000 : y > .9f ? 10000 : 0;
+      // A registered mouse starts at the centre. Position both axes from
+      // the entry point instead of throwing a 10,000-count impulse at it.
+      double gain = PhonePointer.baseGain(android.os.Build.VERSION.SDK_INT);
+      int initialX = (int) Math.round((x - .5) * (width - 1) / gain);
+      int initialY = (int) Math.round((y - .5) * (height - 1) / gain);
       positioned = true;
       previousX = x;
       previousY = y;
-      if (initialX != 0 || initialY != 0) relative(initialX, initialY);
-      return;
+      // A legacy sender's first absolute packet might have been lost.
+      // A raw report already includes this move in x/y. Never apply both.
+      if (!PhonePointer.raw(args)) {
+        relative(initialX, initialY);
+        return;
+      }
     }
     // Released desktop builds send only normalized positions. Never treat missing
     // relative fields as zero: that leaves a registered system mouse immobile.
@@ -257,11 +282,15 @@ final class VirtualHid implements Closeable {
     previousY = y;
     remainderX += Math.max(-32767, Math.min(32767, dx));
     remainderY += Math.max(-32767, Math.min(32767, dy));
-    int wholeX = (int) remainderX, wholeY = (int) remainderY;
+    int wholeX = dx == 0 ? 0 : nearestCount(remainderX);
+    int wholeY = dy == 0 ? 0 : nearestCount(remainderY);
     remainderX -= wholeX;
     remainderY -= wholeY;
     relative(wholeX, wholeY);
   }
+
+  // A half-count fine adjustment can move immediately in either direction.
+  private static int nearestCount(double n) { return (int) (n + Math.copySign(.5, n)); }
 
   private void relative(int dx, int dy) throws Exception {
     if (dx == 0 && dy == 0) return;

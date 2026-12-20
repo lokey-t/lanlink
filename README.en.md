@@ -5,37 +5,44 @@
 <h1 align="center">LanLink</h1>
 
 <p align="center"><strong>One keyboard and mouse. Your computers and phone, connected.</strong></p>
-<p align="center">Cross-screen input · Remote desktop · Shared clipboard · File transfers<br>Windows · macOS · Android</p>
+<p align="center">Cross-screen input · Remote desktop · Audio sharing · Clipboard and files<br>Windows · macOS · Android</p>
 <p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 <p align="center"><a href="https://lanlink.sites.show/">Official website</a> · <a href="#quick-start">Get started</a> · <a href="#build">Build from source</a> · <a href="#architecture">Architecture</a> · <a href="#directory">Code map</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
-LanLink brings the computers and Android phones on your local network into one workspace. Move your mouse to a screen edge to continue on another device, open your phone's screen on your computer, or use your phone as a computer trackpad. Copy text and share files without constantly switching devices.
+Use one keyboard and mouse across computers and Android phones on the same LAN. Keep several remote screens open, play phone audio through your computer’s headphones, or copy text on your phone and paste it on your computer.
 
 No account is required, and everyday collaboration works without cloud services or internet access. Devices join a group through a temporary numeric code or QR code, then exchange data over encrypted direct connections. Desktop clients use native windows and ship with their runtime.
 
-> **Current version: 0.93.0.** This README describes the current working tree; it does not imply that every platform has passed physical-device acceptance testing. See [validation status](#validation) for the recorded scope.
+## What’s new in v0.94.0
 
+- **Keep several screens in view.** Windows and Mac open one remote window per device. Click a window to move the keyboard and mouse there while the others keep streaming. Android controls one device at a time.
+- **Choose where sound plays.** In Audio Sharing, drag your phone’s output to your computer to listen through its headphones. Everyday use and remote desktop remember separate destinations. Ending a session restores your everyday choice.
+- **Switch between typing and touch.** Android pointer movement now accounts for acceleration and discards stale motion when crossing screens. Typing from a computer hides the on-screen keyboard. Tapping a text field on the phone brings it back. Restart the phone’s input helper after upgrading.
+- **Add devices without installing LanLink on them.** Use Add device → Other devices on a compatible Windows or Mac host to pair a Bluetooth keyboard and mouse target. These devices receive input only. Game mode pauses edge switching when it detects a game.
+- **Find recent text and files.** Clipboard and staged file histories use chat bubbles to distinguish incoming and outgoing items. Transfers no longer stay queued after a disconnect or show as sending after delivery when an acknowledgment is lost.
+
+[Full release notes](RELEASE_NOTES.md) · [Version history](CHANGELOG.md) · [Validation](#validation)
 
 <a id="downloads"></a>
-## v0.93.0 downloads and updates
+## v0.94.0 downloads and updates
 
-The release version is **0.93.0**, tagged `v0.93.0`. Links below target this release; select the attachment for your device.
+**Update all group members before adding Bluetooth devices.** Older clients cannot read layouts containing these devices.
 
 | Device / installation | GitHub download | Gitee release |
 | --- | --- | --- |
-| Windows 10/11 x64 · portable | [LanLink-0.93.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-windows-x64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| Windows 10/11 x64 · installer | [LanLink-0.93.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-windows-x64-setup.exe) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| macOS 14+ · Apple Silicon DMG | [LanLink-0.93.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-macos-arm64.dmg) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| macOS 14+ · Apple Silicon ZIP | [LanLink-0.93.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-macos-arm64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| Android 10+ · production-signed | [LanLink-0.93.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-android.apk) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
+| Windows 10/11 x64 · portable | [LanLink-0.94.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Windows 10/11 x64 · installer | [LanLink-0.94.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64-setup.exe) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.dmg) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Android 10+ · production-signed | [LanLink-0.94.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-android.apk) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
 
-The Windows installer creates Start menu and desktop shortcuts and registers an uninstall entry; the portable edition needs no installation. On macOS, drag the app from the DMG into Applications. Current Mac builds are ad-hoc signed and not notarized. Android requires system installation confirmation and the same APK signing key as the installed app.
+- **Windows x64** users can extract the portable ZIP or use the installer for shortcuts and an uninstall entry.
+- **macOS 14+ (Apple Silicon)** users can drag LanLink from the DMG into Applications. Moving from the ad-hoc signature in v0.93.0 to a persistent self-signed identity may require granting Accessibility, Input Monitoring and Screen Recording again. Apple has not notarized the app, so Gatekeeper may block it.
+- **Android 10+** keeps the v0.93.0 production signing key and increases the version code from 96 to 97. Confirm the update in the system installer. Test builds signed with a different key cannot be upgraded in place.
 
-Updates default to the stable channel. In Settings, you can choose the stable or beta channel, disable automatic checks, or check manually. Windows x64, macOS arm64, and Android each have a separate incremental update package. Unsupported base versions, missing patches and verification failures fall back to the platform's full update. Exit the desktop app after download to install; Android uses the system installer. Older clients without an updater require a manual first upgrade. See [update publishing instructions](docs/updates.md).
+Windows x64, macOS arm64 and Android each have a separate delta based on the corrected v0.93.0 release. Other versions, mismatched base files or a failed patch check trigger a full download for the platform.
 
-v0.93.0 improves remote streaming on Windows, macOS, and Android for smoother video and interaction, refines all three interfaces, and adds Control Center shortcuts through clickable status entries. See [release notes](RELEASE_NOTES.md).
-
-This rebuild fixes desktop helper shutdown and transient directory locks, adds Mac bridge signing-identifier validation, and preserves custom data directories. If the v0.92.1 updater fails, or you already installed the initial v0.93.0, quit completely and install the corrected package manually. Pairing and settings are kept outside the installation directory by default.
+The app checks for stable releases by default. In Settings, switch to beta, turn off automatic checks or check manually. See [client updates](docs/updates.md).
 
 On Android, Settings → About brings together version information, update controls, and log export. On systems that support predictive back, the back gesture previews the parent settings page.
 
@@ -72,14 +79,16 @@ Comparisons use official project documentation reviewed on 2026-10-28. LanLink f
 | What you want to do | How LanLink helps |
 | --- | --- |
 | **Share one keyboard and mouse** | Choose a Windows or Mac computer as the primary input device and arrange peers above, below, left, or right. Switch by dwelling at an edge or holding a shortcut at the edge; an emergency shortcut returns input locally. |
-| **Operate your phone from a computer** | A native window displays the remote screen and remembers its layout per device. Android sessions include Back, Home, and Recent apps buttons. |
+| **Watch several devices** | Open a window per device with its own saved layout. Android sessions include Back, Home and Recent apps buttons. |
 | **Operate your computer from a phone** | Remote video works with a trackpad, system keyboard, and function keys. Click, drag, scroll with two fingers, or zoom the view; fullscreen mode adds touch areas and gestures. |
 | **Copy once and use it elsewhere** | Share text and supported file clipboard content within the group. Text history keeps up to 30 entries from the last 10 minutes. Automatic upload and download can be disabled separately, with manual sync available. |
 | **Send files without disrupting your work** | Share files or folders from a computer, or send files through Android's system share menu. Received items go to a separate staging area for viewing, dragging out, or saving, without replacing the system clipboard. |
 | **Keep working when the network slows down** | Input queues coalesce adjacent movements and discard stale motion, video adjusts its bitrate to latency and backlog, and file transfers leave bandwidth for active input and video. |
 | **Use a cable or a second network** | A trusted USB debugging connection can assist computer–Android sessions. Computers can also use a second IP network interface. LanLink selects a path according to link conditions while the LAN connection stays online. |
 
-**Highlights in this release:** smoother remote streaming across all three platforms, refined interfaces, and status shortcuts for common Control Center actions. See [CHANGELOG.md](CHANGELOG.md) for the full history.
+### Listen to your phone on your computer
+
+On Android, open Control Center → Audio Sharing. Press and hold the phone’s output bubble and drag it to your computer. You can also select a destination from Audio Sharing in the desktop sidebar. Drag the bubble back to the phone to play locally. If you hear nothing, check the phone’s media volume, the app’s capture restrictions and the computer’s default output. See [Audio sharing](docs/AUDIO_SHARING.md).
 
 <a id="platforms"></a>
 ## Platforms and capabilities
@@ -89,8 +98,9 @@ Comparisons use official project documentation reviewed on 2026-10-28. LanLink f
 | System requirements | Windows 10 / 11, x64; .NET Framework 4.8 and PowerShell 5.1 | macOS 14+; Apple Silicon builds have been validated | Android 10+ (API 29); targets API 35 |
 | Native interface | WPF | AppKit / SwiftUI | Java Activity / View |
 | Primary device for edge switching | Supported | Supported with system permissions | Not supported; remote video and trackpad control are available |
-| Receive keyboard and mouse input | Supported, subject to system integrity levels | Requires Accessibility and relevant system permissions | Requires a ready ADB / Root helper |
-| View a remote screen | Supported | Supported | Supported |
+| Receive keyboard and mouse input | Subject to system integrity levels | Requires Accessibility and related permissions | Requires a ready ADB, Shizuku or Root helper |
+| View remote screens | Multiple windows | Multiple windows | One session |
+| Speaker forwarding | Send and receive | Send and receive with system capture permission | Receive on Android 10+, send with Android 12+ and an updated ADB helper |
 | Share the local screen | Supported | Requires Screen Recording permission | ADB / Root capture, or system-approved MediaProjection |
 | Clipboard and file staging | Supported | Supported | Supported; background clipboard access requires the helper |
 | Receive a remote shutdown request | Supported | Supported, subject to system restrictions | Not supported |
@@ -120,18 +130,23 @@ Open **Add device (添加设备)** on one device to find its **8-digit pairing c
 
 ### 3. Prepare the permissions you need
 
-**Starting with 0.3.45, joining a group grants default application-level trust to authenticated members.** Input, screen access, clipboard/files, and supported shutdown operations still depend on local feature switches, saved per-device restrictions, and system permissions. Disable individual capabilities in group-device permission management; reconnecting does not undo a revocation.
+Authenticated group members are trusted by default. LanLink identifies the target and missing permissions before an operation. System permissions, local app switches and per-device grants all apply. Revoking access stops affected operations. Saved restrictions survive reconnection.
+
+- **Remote desktop** needs input, screen viewing and speaker forwarding. The standalone trackpad needs only input access.
+- **Speaker forwarding** is allowed by default within a group. The source controls who receives sound. No reciprocal grant is required. To lift an earlier playback refusal, open the device menu in Audio Sharing on the receiver.
+- **Microphone takeover** is available only under Developer Options. Both devices must enable testing and the source must grant access separately. See [Permissions](docs/ARCHITECTURE.md).
 
 - **Windows:** enable the relevant application features. Secure desktops and elevated windows may restrict input.
 - **macOS:** follow the prompts for Accessibility, Input Monitoring, and Screen Recording, then restart as instructed. Shutdown may also require Automation permission.
-- **Receiving control on Android:** for initial setup through a computer, install Android SDK Platform-Tools on that computer first (ADB is not bundled). Enable USB debugging, trust the computer on the phone, and follow the desktop's **Android authorization (安卓授权)** guide to start the helper. A rooted phone can start its helper locally. Once ready, it can serve other computers in the group. Restarting the phone, terminating the helper, or revoking system authorization requires recovery. The ordinary MediaProjection capture path needs confirmation in Android's system dialog.
+- **To control Android**, select ADB, Shizuku or Root in the phone’s permission settings. For USB setup, enable USB debugging, trust the computer and follow the Android authorization guide. Install Android SDK Platform-Tools if the desktop build lacks ADB. Check the helper after restarting the phone. MediaProjection needs confirmation on the phone.
 
 Using Android to control a computer, or only exchanging staged files, does not require enabling an ADB / Root helper on the phone. See the [Android control guide](docs/ANDROID-CONTROL.md) for details.
 
 ### 4. Choose how to work
 
 - **Cross-screen input:** select a Windows / Mac computer as the primary input device, drag peers to its four edges, and choose a switching mode in settings. Edge dwell is configurable from 0–3000 ms, with a 100 ms default for new configurations.
-- **Remote desktop:** choose **Desktop control (桌面控制)** in a device menu. The remote screen opens after readiness checks. Android offers a trackpad and keyboard for controlling a computer.
+- **Bluetooth devices** join the layout through a compatible primary computer. Keep that host online for other members to control them. See [Bluetooth and game mode](docs/BLUETOOTH-DEVICES.md).
+- **Remote desktop** opens from the device menu. Click a window to direct input there or drag it to the edge to tuck it away.
 - **Clipboard:** copy text and paste on another device. The clipboard page also lets you inspect and copy history or trigger manual upload / download.
 - **File sharing:** choose a recipient through a device menu, Windows file context menu, macOS Finder service, or Android system share menu, then save from the receiving staging area. Dragging files across a computer's screen edge first creates a pending offer; the recipient starts the transfer.
 
@@ -155,7 +170,7 @@ Desktop development requires **Node.js 22+**. Install dependencies from `package
 
 Prepare the following on Windows x64:
 
-- .NET Framework 4.8, Windows PowerShell 5.1, and Node.js 22+.
+- .NET 8 SDK, .NET Framework 4.8, Windows PowerShell 5.1, and Node.js 22+.
 - Rust 1.88+ with the MSVC toolchain, Visual Studio C++ Build Tools / Windows SDK, CMake, NASM, and libclang. Use a terminal with the x64 MSVC environment loaded.
 - An extracted official Node.js x64 distribution containing `node.exe` and `LICENSE` or `NODE-LICENSE`.
 - Preferably, an FFmpeg distribution containing `bin/ffmpeg.exe` and `LICENSE.txt` for H.264 encoding and decoding.
@@ -165,11 +180,13 @@ Run from the repository root, replacing these example paths with your local dire
 ```powershell
 npm run icons
 .\scripts\build-quic-windows.cmd
+cargo fetch --locked --manifest-path native/core/Cargo.toml
+npm run build:core
 .\scripts\package-windows.ps1 -NodeRuntime "C:\tools\node-dist" -VideoRuntime "C:\tools\ffmpeg-dist"
 npm start
 ```
 
-Output: `dist/LanLink-0.93.0-windows-x64/` and a `.zip` with the same name. `-VideoRuntime` is optional, but without FFmpeg the desktop is limited to the JPEG fallback and cannot view phone screens that provide H.264 only. Build the native QUIC library before running the packaging script.
+Output: `dist/LanLink-0.94.0-windows-x64/` and a `.zip` with the same name. `-VideoRuntime` is optional, but without FFmpeg the desktop is limited to the JPEG fallback and cannot view phone screens that provide H.264 only. Build the native QUIC library before running the packaging script.
 
 </details>
 
@@ -179,13 +196,14 @@ Output: `dist/LanLink-0.93.0-windows-x64/` and a `.zip` with the same name. `-Vi
 Prepare macOS 14+, Xcode Command Line Tools, Node.js 22+, Rust 1.88+, CMake, and libclang. Extract an official Node.js distribution for your machine's architecture; it must contain `bin/node` and `LICENSE`.
 
 ```sh
+cargo fetch --locked --manifest-path native/core/Cargo.toml
 LANLINK_NODE_DIST="/path/to/node-distribution" sh scripts/package-macos.sh
 npm start
 ```
 
 The script builds the Swift UI, system bridge, and Rust QUIC library. By default, it also builds and bundles FFmpeg from a pinned source release. Set `LANLINK_FFMPEG_DIST` to use an existing video runtime directory containing `bin/ffmpeg` and `LICENSE.txt`.
 
-Apple Silicon output: `dist/LanLink-0.93.0-macos-arm64/LanLink.app` and `dist/LanLink-0.93.0-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. Builds default to a persistent self-signed identity without notarization. Before the first build, run `sh scripts/setup-macos-signing.sh` once on the Mac. Back up the certificate with its private key and the fingerprint in `~/Library/Application Support/LanLink Signing/identity`.
+Apple Silicon output: `dist/LanLink-0.94.0-macos-arm64/LanLink.app` and `dist/LanLink-0.94.0-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. Builds default to a persistent self-signed identity without notarization. Before the first build, run `sh scripts/setup-macos-signing.sh` once on the Mac. Back up the certificate with its private key and the fingerprint in `~/Library/Application Support/LanLink Signing/identity`.
 
 </details>
 
@@ -252,7 +270,7 @@ flowchart TB
 
 1. **Identity and pairing:** each device has a UUID and an RSA-2048 identity key pair. Temporary invitations exchange group credentials through SRP-6a. Private keys remain local; member management supports removal, key rotation, and group dissolution.
 2. **Discovery and authentication:** IPv4 UDP broadcasts find group members, and the primary TCP connection authenticates peers and derives session keys. Manual connections also require authentication. Peers connect directly without a central server.
-3. **Capabilities and permissions:** devices exchange platform and feature capabilities, then check group identity, local feature switches, per-device restrictions, and system readiness. An input lease allows only one input owner for a target at a time.
+3. **Permissions** depend on device identity, OS access, app switches and per-device grants, in that order. Each feature checks all required permissions. A target accepts only one input source at a time.
 4. **Transport negotiation:** authenticated connections exchange QUIC tickets, certificate fingerprints, and video / file session information. Transport selection depends on both peers' capabilities and the chosen link.
 5. **Cleanup and recovery:** heartbeats, leases, and a native watchdog release held input after connection loss. Sessions are isolated by device identity, so a late close message cannot terminate a new session with another target.
 
@@ -304,7 +322,10 @@ lanlink/
 ├── native/
 │   ├── windows/                 # C# / PowerShell system bridge
 │   ├── macos/                   # Swift system bridge and build script
-│   └── quic/                    # Rust QUIC core, Cargo.toml / Cargo.lock
+│   ├── core/                    # Desktop video, file and pointer processing
+│   ├── audio-engine/            # Audio buffering and format conversion
+│   ├── virtual-mic/             # Virtual microphone for developer testing
+│   └── quic/                    # Shared QUIC core
 ├── android/
 │   ├── app/src/main/java/com/lanlink/app/  # Android application and collaboration service
 │   ├── app/src/main/res/         # Icons, themes, strings, and other resources
@@ -338,7 +359,7 @@ Generated directories may not exist before the first build. Start with these fil
 | Desktop entry and action dispatch | `src/native-host.js`, `src/actions.js`; `src/service.js` coordinates the collaboration lifecycle |
 | Identity, groups, and encryption | `src/identity.js`, `group.js`, `pairing.js`, `pairing-crypto.js`, `wire.js` |
 | Discovery and link selection | `src/discovery.js`, `links.js`; `adb.js` / `adb-guide.js` handle Android helpers and setup guidance |
-| Permission checks and control direction | `src/consent.js`, `permissions.js`, `access.js`, plus lease management in `service.js` |
+| Permission checks and control direction | `src/permission-policy.js`, `consent.js`, `permissions.js`, `access.js`, plus lease management in `service.js` |
 | Cross-screen input | `src/master.js`, `edge.js`, `input-queue.js`, `quic-motion.js` |
 | Video and adaptation | `src/video.js`, `video-wire.js`, `video-codec.js`, `adaptive-video.js`, `frame-rate.js` |
 | QUIC / WebRTC integration | `src/quic.js`, `quic-native.js`, `rtc-video.js`, and `native/quic/src/lib.rs` |
@@ -383,6 +404,7 @@ Development services also accept `--port`, `--no-discovery`, and `--simulate`. T
 | Devices are missing or pairing fails | Keep both clients online and the invitation window open, and use the current code. Check the firewall, broadcasts, and network isolation. A known address can be connected manually, but authentication still applies. |
 | Android is no longer controllable after reboot | Reconnect a trusted debugging computer to recover the helper, or restore the Root helper on a rooted phone. Saved desktop records do not replace Android's current system authorization. |
 | Does another computer need USB if the helper is already ready? | A group computer can reuse the running helper over its encrypted connection. Establishing that computer's own USB debugging trust still requires confirmation on the phone. |
+| Android reports incomplete background setup | Open Settings → Enhanced background activity. A successful ADB, Shizuku, or Root connection enables the defaults unless you previously opted out. Check notifications, battery optimization and background restrictions. Restart normally to verify startup. After power loss or a missed shutdown notification, open LanLink manually. Restore the authorized helper if needed. |
 | Android's clipboard stops updating in the background | Check ADB or Shizuku running as Shell. If only a Root connection is available, bring LanLink to the foreground to sync. |
 | Control connects but no video appears | Check screen permission, capture readiness, FFmpeg / codec availability, and media ports separately. Input access does not imply screen access. |
 | Sent files do not appear in the recipient's clipboard | Send files uses the separate staging area. Open the desktop staging page or Android Control Center to view and save them. |
@@ -393,7 +415,7 @@ Development services also accept `--port`, `--no-discovery`, and `--simulate`. T
 
 - **Networking and platforms:** designed for directly reachable IPv4 LAN peers, with no public relay, internet NAT traversal, or cloud account. USB assistance still requires the LAN connection. An ordinary cable between computers is usable only if the operating system exposes an IP network interface.
 - **Control topology:** edge layouts use four directions around a primary device. Desktop operation uses the primary display, without arbitrary multi-monitor stitching. A target accepts one input owner at a time; a device cannot control a third device while it is being controlled or viewed.
-- **Video:** H.264 / JPEG and adaptive bitrate are implemented. Audio, HDR, FEC, and a fully zero-copy pipeline are not. LanLink does not implement the Moonlight / Sunshine protocol or promise fixed frame rates or gaming-grade latency.
+- **Remote media** supports adaptive H.264 and JPEG. Android media forwarding leaves alarms, ringtones and notifications on the phone. HDR, FEC and fully zero-copy processing are unavailable. Frame rate and latency vary by device and network.
 - **Files:** staging supports up to 100 top-level items per share, 1,000 files and directories per folder item, and 200 received items. Directory structure and empty folders are preserved; symbolic links and special files are unsupported.
 - **Transfer recovery:** bounded retries can resume from verified, written offsets within the current task. Persistent resume across application restarts is not implemented. Saving successfully removes the received staging item while preserving the sender's original files.
 - **Clipboard:** text and files are supported; HTML rich text, bitmap clipboard data, and cut/delete semantics are not. Images can be shared as files. The destination application must support the relevant paste format.
@@ -409,7 +431,7 @@ npm run check
 npm test
 ```
 
-`check` validates JavaScript syntax. `npm test` covers identity, protocols, permissions, control conflicts, transport, staging, and recovery. Some integration tests need loopback listeners; native-library and platform-specific tests may be skipped depending on the environment.
+`check` validates JavaScript syntax and Android permission definitions. `npm test` covers identity, protocols, permissions, control conflicts, transport, staging, and recovery. Some integration tests need loopback listeners; native-library and platform-specific tests may be skipped depending on the environment.
 
 On Windows / macOS, you can also check whether the native bridge is available. On macOS, build the package first or run `sh native/macos/build.sh` to build the bridge separately:
 
@@ -452,6 +474,7 @@ These are **results already recorded in the repository**, not a claim that all t
 
 | Report | Covered | Does not establish |
 | --- | --- | --- |
+| [Android pointer tests](docs/ANDROID-POINTER-2026-12-20.md) · [Rust core benchmarks](docs/RUST-CORE.md) | Windows and Android 15 emulator pointer tests, Windows processing benchmarks | Physical phone latency, real Wi-Fi or game performance |
 | [2026-10-09 · 0.3.46 reliability fixes](docs/FIXES-0.3.46-2026-10-09.md) | All 223 regression cases exercised: 221 passed by default, two UI cases passed separately; live Mac UI and isolated Android integration; full Windows cross-compilation and 35 C# assertions | Live Windows WPF, physical-phone poor networks and long-duration testing |
 | [2026-10-09 · 0.3.45 multi-device and poor-network changes](docs/MULTI-DEVICE-VALIDATION-2026-10-09.md) | 196 regression cases: 195 passed, 0 failed, 1 Mac UI test skipped by default and passed when enabled separately; Mac app / bridge builds, bundled runtime startup and shutdown; multi-service and adaptation tests | Four physical devices working together; a fresh Windows WPF build for these changes; weak-network or long-running physical-phone testing |
 | [2026-10-08 · Mac / Android remote control](docs/REMOTE-CONTROL-VALIDATION-2026-10-08.md) | Real Mac modules with an Android 14 emulator: input, H.264, reverse-direction video, and auxiliary-link fallback | Every vendor ROM or long-running physical mouse use; the focused script's exit cleanup did not pass |

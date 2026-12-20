@@ -59,20 +59,122 @@
     "调整鼠标手感只需系统权限，不会授予其他设备控制权。": {
       "en": "Mouse adjustments only require system access. They do not give another device control."
     },
-    "移动其他设备的气泡时，请在那台设备的音频共享页确认申请，再重新移动。": {
-      "en": "To move another device’s audio, approve the request on its Audio Sharing page and try again."
+    "扬声器转发": {
+      "en": "Speaker forwarding"
     },
-    "对方申请管理本机音频": {
-      "en": "Requests access to manage this device’s audio"
+    "麦克风接管": {
+      "en": "Microphone takeover"
     },
-    "可管理对方音频": {
-      "en": "You can manage this device’s audio"
+    "LanLink 虚拟麦克风未就绪": {
+      "en": "LanLink Virtual Microphone unavailable"
     },
-    "管理对方音频需对方授权": {
-      "en": "Requires approval on the other device"
+    "正在连接麦克风": {
+      "en": "Connecting microphone"
     },
-    "允许管理本机音频": {
-      "en": "Allow managing local audio"
+    "安装 LanLink 虚拟麦克风": {
+      "en": "Install LanLink Virtual Microphone"
+    },
+    "安装完成后请重启 Mac。": {
+      "en": "Restart your Mac after installation."
+    },
+    "麦克风测试": {
+      "en": "Microphone test"
+    },
+    "返回开发者选项": {
+      "en": "Back to Developer Options"
+    },
+    "请在两端开启测试。已有授权和路由会生效，重启应用后测试关闭。": {
+      "en": "Enable testing on both devices. Saved permissions and routes will apply. Restarting the app ends the test."
+    },
+    "开启本次麦克风测试": {
+      "en": "Start microphone test"
+    },
+    "停止麦克风测试": {
+      "en": "Stop microphone test"
+    },
+    "允许转发本机麦克风": {
+      "en": "Allow sharing this microphone"
+    },
+    "禁止转发本机麦克风": {
+      "en": "Block sharing this microphone"
+    },
+    "拖动输入气泡选择麦克风来源。点击 ··· 管理麦克风授权。": {
+      "en": "Drag an input to choose a microphone. Use ··· to manage access."
+    },
+    "拖动气泡选择播放设备。点击 ··· 管理扬声器转发授权。": {
+      "en": "Drag an output to a playback device. Use ··· to manage speaker forwarding."
+    },
+    "长按拖动或点按气泡选择播放设备。点击 ··· 管理扬声器转发授权。": {
+      "en": "Tap or long-press and drag to choose a playback device. Use ··· to manage speaker forwarding."
+    },
+    "接收远程麦克风时，请在会议软件中选择 LanLink Virtual Microphone。": {
+      "en": "Select LanLink Virtual Microphone in your meeting app to use remote input."
+    },
+    "转发时原设备静音，停止后恢复原状态。被控时单独保存设置。": {
+      "en": "Forwarding mutes the source and restores its prior state when stopped. Remote desktop uses separate settings."
+    },
+    "正在切换播放设备": {
+      "en": "Switching playback device"
+    },
+    "本机静音失败": {
+      "en": "Could not mute local output"
+    },
+    "已转发": {
+      "en": "Forwarding"
+    },
+    "未收到媒体声音": {
+      "en": "No media audio detected"
+    },
+    "被控时独立记忆，结束后恢复日常配置。系统声音转移需 Android 12+ 和 ADB 助手。": {
+      "en": "Remote desktop uses a separate profile. Sharing system audio requires Android 12+ and the ADB helper."
+    },
+    "仅在应用前台共享麦克风，手机暂不支持接收为系统麦克风。": {
+      "en": "Keep the app in the foreground to share this microphone. Android cannot use a remote microphone as system input."
+    },
+    "麦克风共享中": {
+      "en": "Sharing microphone"
+    },
+    "对端未开启麦克风测试": {
+      "en": "Microphone test is off on the other device"
+    },
+    "请在系统设置中允许 LanLink 使用麦克风。": {
+      "en": "Allow microphone access for LanLink in System Settings."
+    },
+    "授权录音": {
+      "en": "Allow recording"
+    },
+    "扬声器转发允许此设备接收本机播放的声音。": {
+      "en": "Speaker forwarding lets this device receive audio playing here."
+    },
+    "允许所列权限": {
+      "en": "Allow listed permissions"
+    },
+    "选择设备": {
+      "en": "Choose device"
+    },
+    "输入": {
+      "en": "Input"
+    },
+    "输出": {
+      "en": "Output"
+    },
+    "对方申请接收本机扬声器声音": {
+      "en": "Requests this device’s speaker audio"
+    },
+    "对方已允许扬声器转发": {
+      "en": "Speaker forwarding allowed by the other device"
+    },
+    "对方未允许扬声器转发": {
+      "en": "Speaker forwarding not allowed by the other device"
+    },
+    "解除旧版播放限制": {
+      "en": "Remove previous playback restriction"
+    },
+    "已允许对方接管本机麦克风": {
+      "en": "Microphone takeover allowed"
+    },
+    "仅本次连接允许麦克风接管": {
+      "en": "Allow microphone takeover for this connection only"
     },
     "锁屏": {
       "en": "Lock screen",
@@ -5860,6 +5962,63 @@
     },
     "，打开全屏触控板": {
       "en": ", open full screen touchpad"
+    },
+    "保活已完成": {
+      "en": "Background setup complete"
+    },
+    "保活状态未知": {
+      "en": "Background status unknown"
+    },
+    "保活正常": {
+      "en": "Background checks passed"
+    },
+    "保活未开启": {
+      "en": "Background recovery off"
+    },
+    "保活待完善": {
+      "en": "Background setup incomplete"
+    },
+    "增强保活": {
+      "en": "Enhanced background activity"
+    },
+    "授权成功后自动开启，可随时关闭": {
+      "en": "Turns on after authorization. You can turn it off at any time."
+    },
+    "开机自动启动": {
+      "en": "Start after reboot"
+    },
+    "异常退出自动恢复": {
+      "en": "Restart after an unexpected exit"
+    },
+    "系统回收后尝试恢复协作服务。主动停止后不会自动重启，也不会恢复控制或录屏会话。": {
+      "en": "Restart the service if Android closes it. Stopping it manually prevents restart. Control and capture sessions stay closed."
+    },
+    "前台服务": {
+      "en": "Foreground service"
+    },
+    "常驻通知": {
+      "en": "Ongoing notification"
+    },
+    "省电白名单": {
+      "en": "Battery optimization exemption"
+    },
+    "后台运行无限制": {
+      "en": "Unrestricted background activity"
+    },
+    "开机自动启动（待重启验证）": {
+      "en": "Start after reboot (verification pending)"
+    },
+    "等待授权通道连接": {
+      "en": "Waiting for an authorized helper"
+    },
+    "授权通道已连接": {
+      "en": "Authorized helper connected"
+    },
+    "设置常驻通知": {
+      "en": "Notification settings"
+    },
+    "请重新打开应用以更新后台运行设置": {
+      "en": "Reopen the app to update background settings"
     },
     "后台运行与自启动": {
       "en": "Background activity and auto-start"

@@ -5,11 +5,10 @@ import java.io.*;
 
 // A local color layer leaves display power, the digitizer and video capture running.
 // It has no input channel. Never fall back to powering down the physical display.
-final class RemotePanel {
+final class RemotePanel implements LocalTouchMonitor.Listener {
   private final RemoteScreenDim brightness = new RemoteScreenDim();
   private SurfaceControl mask;
   private Process listener;
-  private String touchPath;
   private boolean dark;
   private long retryAfter;
 
@@ -32,12 +31,10 @@ final class RemotePanel {
   synchronized boolean supported() {
     if (android.os.SystemClock.uptimeMillis() < retryAfter) return false;
     try {
-      if (touchPath == null) touchPath = RemoteScreenDim.touchscreen();
-      if (touchPath == null) throw new IOException();
+      if (!LocalTouchMonitor.supported()) throw new IOException();
       if (mask == null) createMask();
       return true;
     } catch (Exception | LinkageError error) {
-      touchPath = null;
       retryAfter = android.os.SystemClock.uptimeMillis() + 30000;
       return false;
     }
@@ -67,7 +64,7 @@ final class RemotePanel {
           if(ticket==generation)turnOff();
         }
       }catch(Exception|LinkageError error){
-        synchronized(this){if(ticket==generation)monitorFailed();}
+        synchronized(this){if(ticket==generation)restore();}
       }
     },"lanlink-panel-delay");
     pending.setDaemon(true);
@@ -83,17 +80,14 @@ final class RemotePanel {
       monitorTouch();
       turnOff();
     }catch(Exception|LinkageError error){
-      monitorFailed();
+      restore();
       throw new IOException("当前手机不支持关闭屏幕亮度",error);
     }
   }
 
   private void monitorTouch() throws Exception {
       if(!supported())throw new IOException("No local touch monitor");
-      Process worker=new ProcessBuilder("/system/bin/getevent","-l",touchPath).redirectError(new File("/dev/null")).start();
-      listener=worker;
-      Thread monitor=new Thread(()->watch(worker),"lanlink-panel-touch");
-      monitor.setDaemon(true);monitor.start();
+      listener=LocalTouchMonitor.start(this);
   }
 
   private void turnOff() throws Exception {
@@ -105,25 +99,10 @@ final class RemotePanel {
       }
   }
 
-  private void watch(Process worker){
-    try(BufferedReader reader=new BufferedReader(new InputStreamReader(worker.getInputStream()))){
-      for(String line;(line=reader.readLine())!=null;){
-        if(!RemoteScreenDim.isTouch(line))continue;
-        // Handle a real touch before closing the pipe. Some devices terminate
-        // getevent immediately on close, even though the touch was valid.
-        synchronized(this){if(listener==worker)finishCycle();}
-        return;
-      }
-    }catch(IOException ignored){
-    }finally{
-      synchronized(this){if(listener==worker)monitorFailed();}
-      worker.destroy();
-    }
-  }
-
-  private void monitorFailed(){
-    touchPath=null;
-    restore();
+  @Override public synchronized void onMonitorStopped(Process source, boolean touched) {
+    if (listener != source) return;
+    if (touched) finishCycle();
+    else restore();
   }
 
   private void finishCycle(){
@@ -131,9 +110,8 @@ final class RemotePanel {
     generation++;
     automatic=false;
     notifyAll();
-    Process previous=listener;
+    LocalTouchMonitor.stop(this,listener);
     listener=null;
-    if(previous!=null)previous.destroy();
     if(dark && mask!=null){
       try(SurfaceControl.Transaction tx=new SurfaceControl.Transaction()){
         tx.setVisibility(mask,false).apply();

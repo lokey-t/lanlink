@@ -9,8 +9,12 @@ import org.json.JSONObject;
 /** Real JNI endpoints; remote input is recorded, never injected into the OS. */
 final class QuicPipelineProbe {
   static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
-  static void run(LinkService service)throws Exception {
-    QuicNative a=new QuicNative(new File(service.getCacheDir(),"pipeline-a")),b=new QuicNative(new File(service.getCacheDir(),"pipeline-b"));
+  static void run(LinkService running)throws Exception {
+    // The dummy wire has no TCP socket. Keep it away from live discovery and audio heartbeats.
+    LinkService service=new LinkService();
+    service.token=running.token;
+    service.group=running.group;
+    QuicNative a=new QuicNative(new File(running.getCacheDir(),"pipeline-a")),b=new QuicNative(new File(running.getCacheDir(),"pipeline-b"));
     QuicManager manager=new QuicManager(service);Wire p=null;ExecutorService executor=Executors.newSingleThreadExecutor();
     ArrayBlockingQueue<JSONObject> presses=new ArrayBlockingQueue<>(2),moves=new ArrayBlockingQueue<>(2),releases=new ArrayBlockingQueue<>(2);
     try {

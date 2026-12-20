@@ -83,7 +83,7 @@ export class Staging {
   list(){return [...this.rows.values()].sort((a,b)=>b.created-a.created).map(r=>({id:r.id,...(r.hidden?{hidden:true}:{}),name:r.offer.name,type:r.offer.type,size:r.offer.size,count:r.offer.files.length,source:r.source,sourceName:r.sourceName,created:r.created,state:r.state==='pending'&&this.tasks.has(r.id)?'queued':r.state,error:r.error||'',received:r.received||0,bytesPerSecond:receiveRate(r),online:!!this.service.peers.get(r.source)&&!this.service.peers.get(r.source).closed,files:r.offer.files.map(f=>({name:f.name,relative:f.relative,size:f.size}))}));}
   prepare(paths,target){const work=(this.preparing||Promise.resolve()).catch(()=>{}).then(()=>this.prepareBatch(paths,target));this.preparing=work;return work;}
   async prepareBatch(paths,target){
-    const s=this.service,p=s.getPeer(target);s.authorize(p,'clipboard');if(p.info?.capabilities?.staging!==1)throw Error('请先更新接收设备以使用暂存文件');
+    const s=this.service,p=s.getPeer(target);s.authorizeFeature(p,'fileTransfer');await s.access.requireFeature(target,'fileTransfer');if(p.info?.capabilities?.staging!==1)throw Error('请先更新接收设备以使用暂存文件');
     if(!Array.isArray(paths)||!paths.length||paths.length>100||paths.some(p=>typeof p!=='string'||!path.isAbsolute(p)))throw Error('请选择有效的文件或文件夹');
     const result=[],prepared=[];
     for(const [id,o]of this.exports)if(o.until<Date.now()){this.exports.delete(id);s.offers.delete(id);}
@@ -137,9 +137,14 @@ export class Staging {
       p=s.getPeer(r.source);s.authorize(p,'clipboard');r.state='receiving';r.received=0;receiveStarts.set(r,performance.now());r.error='';await withAbort(p.request('stage-begin',{id:r.offer.id,resume},4000),signal);signal?.throwIfAborted();r.started=true;await this.save();s.emit('change');
       await rm(partial,{recursive:true,force:true});await rm(folder,{recursive:true,force:true});await mkdir(partial,{recursive:true});
       for(const dir of r.offer.directories)await mkdir(path.join(partial,...dir.split('/')),{recursive:true});
+      let lastProgress=performance.now();
       for(const f of r.offer.files){const dest=path.join(partial,...f.relative.split('/'));await mkdir(path.dirname(dest),{recursive:true});const h=await open(dest,'wx');let base=r.received;
         const check=()=>{if(signal?.aborted||this.rows.get(id)!==r||s.closing)throw Error('传输已取消');s.authorize(s.getPeer(r.source),'clipboard');};
-        const write=async b=>{check();await h.writeFile(b);},progress=n=>{r.received=base+n;s.emit('change');};
+        const write=async b=>{check();await h.writeFile(b);},progress=n=>{
+          r.received=base+n;
+          const now=performance.now();
+          if(now-lastProgress>=100){lastProgress=now;s.emit('change');}
+        };
         try{const args={offerId:r.offer.id,fileId:f.id,offset:0};if(p.quicConn&&!p.fastLink)await receiveQuicFile(s,p,args,f.size,write,progress,signal);else if(p.info?.capabilities?.bulk===1)await receiveBulk(s,r.source,args,f.size,write,progress,undefined,signal);else{let offset=0;while(offset<f.size){check();const chunk=await withAbort(s.getPeer(r.source).request('fileChunk',{...args,offset}),signal);const b=Buffer.from(chunk.data,'base64');if(!b.length||b.length>192*1024||offset+b.length>f.size||createHash('sha256').update(b).digest('hex')!==chunk.sha256)throw Error('文件校验失败');await write(b);offset+=b.length;progress(offset);}}check();}finally{await h.close();}
       }
       if(signal?.aborted||this.rows.get(id)!==r)throw Error('传输已取消');await rename(partial,folder);

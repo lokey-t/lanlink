@@ -6,10 +6,25 @@ export const PCM_PACKET_BYTES = 3840;
 export const hmac = (key, ...parts) => createHmac('sha256', key).update(Buffer.concat(parts.map(p => Buffer.isBuffer(p) ? p : Buffer.from(p)))).digest();
 export class BinaryReader {
   constructor(socket) { this.iterator = socket[Symbol.asyncIterator](); this.buffer = Buffer.alloc(0); }
-  async read(n) {
-    if (n < 0 || n > MAX_VIDEO + 64) throw Error('视频数据过大');
-    while (this.buffer.length < n) { const v = await this.iterator.next(); if (v.done) throw Error('串流连接已结束'); this.buffer = Buffer.concat([this.buffer, v.value]); }
-    const value = this.buffer.subarray(0, n); this.buffer = this.buffer.subarray(n); return value;
+  async read(n, scratch) {
+    if (!Number.isInteger(n) || n < 0 || n > MAX_VIDEO + 64 || scratch && scratch.length<n) throw Error('视频数据过大');
+    let offset=0, out;
+    while(offset<n){
+      if(!this.buffer.length){
+        const v=await this.iterator.next();
+        if(v.done)throw Error('串流连接已结束');
+        this.buffer=v.value;
+      }
+      const count=Math.min(n-offset,this.buffer.length);
+      if(count===n)out=this.buffer.subarray(0,n);
+      else {
+        out??=scratch?scratch.subarray(0,n):Buffer.allocUnsafe(n);
+        this.buffer.copy(out,offset,0,count);
+      }
+      this.buffer=this.buffer.subarray(count);
+      offset+=count;
+    }
+    return out??Buffer.alloc(0);
   }
 }
 function nonce(seq) { const b = Buffer.alloc(12); b.writeBigUInt64BE(BigInt(seq), 4); return b; }

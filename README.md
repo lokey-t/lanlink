@@ -5,37 +5,44 @@
 <h1 align="center">LanLink</h1>
 
 <p align="center"><strong>一套键鼠，连接你的电脑与手机。</strong></p>
-<p align="center">跨屏操作 · 远程画面 · 共享剪贴板 · 文件传输<br>Windows · macOS · Android</p>
+<p align="center">跨屏键鼠 · 远程桌面 · 音频共享 · 剪贴板与文件传输<br>Windows · macOS · Android</p>
 <p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 <p align="center"><a href="https://lanlink.sites.show/">官网</a> · <a href="#quick-start">开始使用</a> · <a href="#build">源码构建</a> · <a href="#architecture">架构设计</a> · <a href="#directory">源码导览</a> · <a href="CHANGELOG.md">更新记录</a></p>
 
-LanLink 让同一局域网里的电脑和 Android 手机一起工作：把鼠标移到屏幕边缘，继续操作另一台设备；在电脑上打开手机画面，或把手机变成电脑的触控板；复制文字、分享文件，减少设备之间的来回切换。
+电脑和 Android 手机连上同一个局域网，就能共用一套键鼠。在电脑上同时查看几台设备，把手机里的音乐转到电脑耳机，或在手机上复制一段文字，回到电脑直接粘贴。
 
 无需注册账号，日常协作不依赖云端服务或互联网。设备通过临时数字码或二维码加入同一组，再以加密直连传输数据。桌面采用原生窗口，运行环境随软件包提供。
 
-> **当前版本：0.93.0。** 本文描述当前工作树的实现，不等同于所有平台均已完成实机验收。构建与测试范围见[验证状态](#validation)。
+## v0.94.0 有什么新变化
 
+- **同时查看多台设备。** Windows 和 Mac 可以为每台设备各开一个远程窗口。点击另一个窗口，键鼠就跟过去，其他窗口继续显示画面。Android 仍一次控制一台。
+- **把声音送到正在用的设备。** 在「音频共享」里把手机的输出拖到电脑，就能用电脑的耳机听手机音乐。日常使用和远程桌面分别记住播放位置，结束远控后自动恢复日常设置。
+- **用电脑操作手机。** 修正跨屏进入 Android 时的指针跳动，减少移动积压和突然加速。使用电脑键盘时收起软键盘，手指点回手机输入框时恢复。升级后请重启手机端输入助手。
+- **给没有安装 LanLink 的设备用上键鼠。** 在「添加设备 → 其他设备」中，通过支持蓝牙键鼠的 Windows 或 Mac 连接平板等设备。蓝牙设备只接收键鼠。游戏模式识别到游戏时会暂停边缘切换，减少误切屏。
+- **查找文字和文件。** 剪贴板和暂存文件都用对话气泡区分收发方向。修复了断线后文件一直排队、收件方已收完但发送方仍显示传输中的问题。
+
+[完整更新说明](RELEASE_NOTES.md) · [历史版本](CHANGELOG.md) · [验证范围](#validation)
 
 <a id="downloads"></a>
-## v0.93.0 下载与更新
+## v0.94.0 下载与更新
 
-发行版本为 **0.93.0**，标签为 `v0.93.0`。下列链接指向该版本 Release，按你的设备选择附件。
+**首次使用蓝牙设备前，请先升级同组客户端。** 旧版无法识别包含蓝牙设备的布局。
 
 | 设备 / 安装方式 | GitHub 下载 | Gitee 发行页 |
 | --- | --- | --- |
-| Windows 10/11 x64 · 便携版 | [LanLink-0.93.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-windows-x64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| Windows 10/11 x64 · 安装版 | [LanLink-0.93.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-windows-x64-setup.exe) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| macOS 14+ · Apple Silicon DMG | [LanLink-0.93.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-macos-arm64.dmg) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| macOS 14+ · Apple Silicon ZIP | [LanLink-0.93.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-macos-arm64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
-| Android 10+ · 正式签名 | [LanLink-0.93.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.93.0/LanLink-0.93.0-android.apk) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.93.0) |
+| Windows 10/11 x64 · 便携版 | [LanLink-0.94.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Windows 10/11 x64 · 安装版 | [LanLink-0.94.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64-setup.exe) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.dmg) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Android 10+ · 正式签名 | [LanLink-0.94.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-android.apk) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
 
-Windows 安装版创建开始菜单和桌面快捷方式，可从系统“已安装的应用”卸载；便携版无需安装。macOS 将 DMG 中的应用拖到 Applications；当前构建使用 ad-hoc 签名，未公证。Android 安装需系统确认，并须与旧 APK 使用相同签名才能覆盖升级。
+- **Windows x64** 可直接解压便携版，或使用安装版创建快捷方式并注册卸载入口。
+- **macOS 14+（Apple Silicon）** 请把 DMG 中的 LanLink 拖入「应用程序」。从 v0.93.0 的临时签名切换到固定自签名后，首次启动可能需要重新授予辅助功能、输入监控和屏幕录制权限。应用未经 Apple 公证，系统可能阻止打开。
+- **Android 10+** 沿用 v0.93.0 的正式签名，版本码从 96 升至 97。请在系统安装器中确认更新。签名不同的测试包无法直接覆盖。
 
-软件默认检测正式版。设置中可切换正式版或测试版，也可关闭自动检测并手动检查。Windows x64、macOS arm64 和 Android 各有独立的增量更新包；跨版本、补丁不可用或校验失败时自动使用对应平台全量更新。桌面下载完成后退出软件安装；Android 通过系统安装器确认。首次从尚无更新功能的旧版升级，请手动下载。详见[更新与发布说明](docs/updates.md)。
+Windows x64、macOS arm64 和 Android 各有基于 v0.93.0 修复重发包的独立增量更新。跨版本升级或基础文件不匹配、补丁校验失败时，客户端会下载对应平台的全量包。
 
-v0.93.0 优化 Windows、macOS 和 Android 的远程串流逻辑，使画面与操作更流畅；优化三端 UI，新增控制中心，点击状态栏目即可快捷执行相关操作。详见[更新日志](RELEASE_NOTES.md)。
-
-本版包含更新安装修复：桌面等待辅助进程退出并重试临时目录占用；Mac 增加桥接签名标识校验。若 v0.92.1 自动更新仍失败，或已安装初次发布的 v0.93.0，请完全退出后手动安装修复重发包。配对与配置默认保存在安装目录之外，覆盖安装时予以保留。
+默认检查正式版，可在设置中切换测试版、关闭自动检查或手动检查。详见[更新说明](docs/updates.md)。
 
 Android 的「设置 → 关于」集中提供版本信息、更新设置和日志导出。支持预测式返回的系统可在设置子页面预览上一级页面。
 
@@ -72,14 +79,16 @@ Android 的「设置 → 关于」集中提供版本信息、更新设置和日�
 | 你想做的事 | LanLink 如何帮助你 |
 | --- | --- |
 | **让几台设备共用键鼠** | 选择一台 Windows 或 Mac 为主设备，按上下左右排列其他设备。支持边缘停留切换、按住快捷键到达边缘切换，以及紧急返回本机。 |
-| **在电脑上操作手机** | 原生窗口显示远程画面，按设备记住窗口布局；Android 画面配有返回、主页、最近任务键。 |
+| **同时查看几台设备** | 每台设备一个窗口，按设备记住窗口布局。操作手机时可直接使用返回、主页和最近任务键。 |
 | **用手机操作电脑** | 控制中心提供独立触控板，仅需键鼠授权；远程画面可进入全屏，屏幕两侧配有半透明圆角触控板，并支持轻点点击、双指缩放和三指呼出键盘。首次返回显示右侧菜单，可设置触控板与缩放开关，或退出全屏。 |
 | **复制一次，多端使用** | 组内同步文字与受支持的文件剪贴板；文字历史保留最近 10 分钟、最多 30 条。自动上传和自动获取可分别关闭，也可手动同步。 |
 | **发送文件，不打断当前工作** | 电脑直接分享文件或文件夹，Android 从系统分享菜单发送文件。接收内容进入独立暂存区，查看、拖出或选择位置保存，不覆盖系统剪贴板。 |
 | **网络变慢时继续操作** | 鼠标队列合并相邻移动、丢弃过时轨迹，画面根据延迟和积压调整码率，文件传输为正在进行的控制与画面留出带宽。 |
 | **利用已有数据线或有线网络** | 电脑与 Android 可使用已信任的 USB 调试辅助通道；电脑之间可使用系统提供的第二条 IP 网络。根据链路情况选择路径，局域网仍保持在线。 |
 
-**本版重点：** 更流畅的三端远程串流、统一的 UI，以及状态栏目快捷操作。控制中心集中提供常用操作，减少页面之间的切换。完整历史见 [CHANGELOG.md](CHANGELOG.md)。
+### 如何把手机声音转到电脑
+
+在手机「控制中心 → 音频共享」中，长按手机的输出气泡，拖到电脑上。也可以在电脑侧栏打开「音频共享」选择目标。拖回手机即可恢复本机播放。若听不到声音，先检查手机媒体音量、应用是否允许采集，再检查电脑默认输出。详见[音频共享](docs/AUDIO_SHARING.md)。
 
 <a id="platforms"></a>
 ## 平台与能力
@@ -89,8 +98,9 @@ Android 的「设置 → 关于」集中提供版本信息、更新设置和日�
 | 系统要求 | Windows 10 / 11，x64；.NET Framework 4.8、PowerShell 5.1 | macOS 14+；已验证 Apple Silicon 构建 | Android 10+（API 29）；目标 API 35 |
 | 原生界面 | WPF | AppKit / SwiftUI | Java Activity / View |
 | 作为跨屏键鼠主设备 | 支持 | 支持，需系统权限 | 不支持；可通过远程画面与触控板操作电脑 |
-| 接收键鼠控制 | 支持，受系统完整性级别限制 | 需辅助功能等系统权限 | 需已就绪的 ADB / Root 助手 |
-| 查看远程画面 | 支持 | 支持 | 支持 |
+| 接收键鼠控制 | 支持，受系统完整性级别限制 | 需辅助功能等系统权限 | 需就绪的 ADB、Shizuku 或 Root 助手 |
+| 查看远程画面 | 多窗口 | 多窗口 | 单会话 |
+| 扬声器转发 | 可发送和接收 | 可发送和接收，采集需系统授权 | 可接收，发送需 Android 12+ 和新版 ADB 助手 |
 | 共享本机画面 | 支持 | 需屏幕录制权限 | ADB / Root 采集，或经系统确认的 MediaProjection |
 | 剪贴板与文件暂存 | 支持 | 支持 | 支持；后台剪贴板依赖助手 |
 | 接收远程关机 | 支持 | 支持，受系统限制 | 不支持 |
@@ -120,18 +130,23 @@ macOS 打包脚本有 `arm64` / `x64` 路径，当前验证记录覆盖 Apple Si
 
 ### 3. 准备需要的权限
 
-**从 0.3.45 起，加入组意味着默认信任已认证的组内设备。** 键鼠、屏幕、剪贴板文件及受支持的关机功能，仍同时受本机应用开关、已保存的逐设备限制和系统权限约束。可以在组设备权限管理中关闭单项能力；撤销后不会因重连而自动恢复。
+已认证的同组设备默认互信。发起操作时，LanLink 会指出目标设备和缺少的权限。系统授权、应用开关和逐设备授权分别生效。撤权会中止受影响的操作，重连不会解除已保存的限制。
+
+- **远程桌面**需要键鼠控制、屏幕查看和扬声器转发。只用独立触控板时，仅需键鼠控制。
+- **扬声器转发**由声音源设备决定可以发给谁，同组默认允许，接收方无需反向授权。曾拒绝播放的设备可在接收端「音频共享 → ··· → 解除旧版播放限制」中恢复。
+- **麦克风接管**仅在开发者选项中提供。两端都要主动开启测试，麦克风所在设备还要单独授权。详见[权限架构](docs/ARCHITECTURE.md)。
 
 - **Windows：** 根据需要开启应用内能力；系统安全桌面和高权限窗口可能限制输入。
 - **macOS：** 按界面引导允许辅助功能、输入监控、屏幕录制；授权后按提示重启。关机可能需要自动化权限。
-- **Android 被控：** 首次通过电脑设置助手时，先在电脑安装 Android SDK Platform-Tools（软件包不捆绑 ADB），再在手机开启 USB 调试并信任电脑，按桌面“安卓授权”引导启动助手；有 Root 的手机也可从本机启用助手。助手就绪后，同组其他电脑可以直接使用。手机重启、助手被终止或系统授权失效时需要恢复。普通 MediaProjection 录屏路径需手机上的系统确认。
+- **Android 被控**可在「设置 → 权限使用模式」选择 ADB、Shizuku 或 Root。使用电脑授权时，打开 USB 调试，信任电脑，再按「安卓授权」引导启动助手。若所用桌面包未附带 ADB，请安装 Android SDK Platform-Tools。手机重启或助手停止后请检查授权通道。普通 MediaProjection 录屏需在手机上确认。
 
 只用 Android 操作电脑，或只收发暂存文件，不需要为手机启用 ADB / Root 助手。详细步骤见 [Android 控制说明](docs/ANDROID-CONTROL.md)。
 
 ### 4. 选择你的协作方式
 
 - **跨屏键鼠：** 选择一台 Windows / Mac 为键鼠主设备，拖动设备到它的上下左右，在设置中选择切换方式。边缘停留可设为 0–3000 ms，新配置默认为 100 ms。
-- **桌面控制：** 从设备菜单打开“桌面控制”；就绪检查通过后显示目标画面。Android 上可用触控板与键盘操作电脑。
+- **蓝牙设备**可通过支持蓝牙键鼠的主设备加入布局。其他组员经原电脑中转，需保持它在线。详见[蓝牙设备与游戏模式](docs/BLUETOOTH-DEVICES.md)。
+- **远程桌面**可从设备菜单打开。点击目标窗口接管键鼠，拖动窗口到屏幕边缘可收起。
 - **剪贴板：** 复制文字，在其他设备粘贴；也可在剪贴板页面查看、复制历史记录，或使用手动上传 / 获取。
 - **文件分享：** 从设备菜单、Windows 文件右键菜单、macOS Finder 服务或 Android 系统分享选择目标，在接收端暂存区保存。电脑跨屏拖动会先创建“待传输”清单，由接收方开始传输。
 
@@ -155,7 +170,7 @@ npm ci --ignore-scripts
 
 在 Windows x64 上准备：
 
-- .NET Framework 4.8、Windows PowerShell 5.1、Node.js 22+。
+- .NET 8 SDK、.NET Framework 4.8、Windows PowerShell 5.1、Node.js 22+。
 - Rust 1.88+（MSVC 工具链）、Visual Studio C++ Build Tools / Windows SDK、CMake、NASM、libclang；使用已加载 x64 MSVC 环境的终端。
 - 解压后的官方 Node.js x64 发行目录，含 `node.exe` 和 `LICENSE` 或 `NODE-LICENSE`。
 - 建议准备 FFmpeg 发行目录，含 `bin/ffmpeg.exe`、`LICENSE.txt`，用于 H.264 编解码。
@@ -165,11 +180,13 @@ npm ci --ignore-scripts
 ```powershell
 npm run icons
 .\scripts\build-quic-windows.cmd
+cargo fetch --locked --manifest-path native/core/Cargo.toml
+npm run build:core
 .\scripts\package-windows.ps1 -NodeRuntime "C:\tools\node-dist" -VideoRuntime "C:\tools\ffmpeg-dist"
 npm start
 ```
 
-输出：`dist/LanLink-0.93.0-windows-x64/` 与同名 `.zip`。`-VideoRuntime` 可省略，但缺少 FFmpeg 时桌面仅有 JPEG 兼容路径，无法查看只提供 H.264 的手机画面。打包脚本要求先完成 QUIC 原生库构建。
+输出：`dist/LanLink-0.94.0-windows-x64/` 与同名 `.zip`。`-VideoRuntime` 可省略，但缺少 FFmpeg 时桌面仅有 JPEG 兼容路径，无法查看只提供 H.264 的手机画面。打包脚本要求先完成 QUIC 原生库构建。
 
 </details>
 
@@ -179,13 +196,14 @@ npm start
 准备 macOS 14+、Xcode Command Line Tools、Node.js 22+、Rust 1.88+、CMake 和 libclang；同时准备与本机架构对应的官方 Node.js 发行目录，含 `bin/node` 与 `LICENSE`。
 
 ```sh
+cargo fetch --locked --manifest-path native/core/Cargo.toml
 LANLINK_NODE_DIST="/path/to/node-distribution" sh scripts/package-macos.sh
 npm start
 ```
 
 脚本编译 Swift 界面、系统桥接与 Rust QUIC 库，默认从固定版本源码构建并捆绑 FFmpeg。也可通过 `LANLINK_FFMPEG_DIST` 指定已有视频运行时目录，须含 `bin/ffmpeg` 和 `LICENSE.txt`。
 
-Apple Silicon 输出：`dist/LanLink-0.93.0-macos-arm64/LanLink.app` 与 `dist/LanLink-0.93.0-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。默认使用固定自签名，未公证。首次打包前在 Mac 上执行一次 `sh scripts/setup-macos-signing.sh`，并[备份证书和私钥](docs/updates.md#mac-signing)。
+Apple Silicon 输出：`dist/LanLink-0.94.0-macos-arm64/LanLink.app` 与 `dist/LanLink-0.94.0-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。默认使用固定自签名，未公证。首次打包前在 Mac 上执行一次 `sh scripts/setup-macos-signing.sh`，并[备份证书和私钥](docs/updates.md#mac-signing)。
 
 </details>
 
@@ -252,7 +270,7 @@ flowchart TB
 
 1. **身份与配对：** 每台设备有 UUID 和 RSA-2048 身份密钥；临时邀请通过 SRP-6a 交换组凭据。设备保留自己的私钥，成员管理支持移出、密钥轮换与组解散。
 2. **发现与认证：** IPv4 UDP 广播寻找同组设备，TCP 主连接执行认证与密钥派生；手动连接同样需要认证。设备之间形成直连网络，不需要中心服务器。
-3. **能力与权限：** 交换平台与功能能力，依次检查组身份、本机应用开关、逐设备限制和系统就绪状态。控制租约保证一个目标同时只有一个输入来源。
+3. **能力与权限**按设备身份、系统权限、应用开关和逐设备授权依次检查，最后核对功能所需的全部权限。每个目标同一时间只接受一个输入来源。
 4. **通道协商：** 在认证连接上交换 QUIC 票据、证书指纹或视频 / 文件会话信息，按双方能力和选定链路使用合适的传输。
 5. **结束与恢复：** 心跳、租约与原生 watchdog 释放失联后的按键状态。会话按设备身份隔离，迟到的关闭消息不能结束另一目标的新会话。
 
@@ -304,7 +322,10 @@ lanlink/
 ├── native/
 │   ├── windows/                 # C# / PowerShell 系统能力桥接
 │   ├── macos/                   # Swift 系统能力桥接与构建脚本
-│   └── quic/                    # Rust QUIC 核心、Cargo.toml / Cargo.lock
+│   ├── core/                    # 桌面视频、文件和鼠标处理
+│   ├── audio-engine/            # 音频缓冲和格式转换
+│   ├── virtual-mic/             # 开发者测试用虚拟麦克风
+│   └── quic/                    # 三端 QUIC 核心
 ├── android/
 │   ├── app/src/main/java/com/lanlink/app/  # Android 应用与协作服务
 │   ├── app/src/main/res/         # 图标、主题、字符串与其他资源
@@ -338,7 +359,7 @@ lanlink/
 | 桌面入口与动作分发 | `src/native-host.js`、`src/actions.js`；`src/service.js` 编排整个协作生命周期 |
 | 身份、组与加密协议 | `src/identity.js`、`group.js`、`pairing.js`、`pairing-crypto.js`、`wire.js` |
 | 发现与连接选择 | `src/discovery.js`、`links.js`；`adb.js` / `adb-guide.js` 处理 Android 助手与引导 |
-| 权限检查与控制方向 | `src/consent.js`、`permissions.js`、`access.js`，以及 `service.js` 中的租约管理 |
+| 权限检查与控制方向 | `src/permission-policy.js`, `consent.js`、`permissions.js`、`access.js`，以及 `service.js` 中的租约管理 |
 | 跨屏键鼠 | `src/master.js`、`edge.js`、`input-queue.js`、`quic-motion.js` |
 | 画面与自适应 | `src/video.js`、`video-wire.js`、`video-codec.js`、`adaptive-video.js`、`frame-rate.js` |
 | QUIC / WebRTC 接入 | `src/quic.js`、`quic-native.js`、`rtc-video.js`，以及 `native/quic/src/lib.rs` |
@@ -383,6 +404,7 @@ lanlink/
 | 找不到设备或配对失败 | 确保两端在线且邀请窗口打开，使用当前数字码；检查防火墙、广播与网络隔离。可手动连接已知地址，但仍须通过身份认证。 |
 | 手机重启后不能控制 | 重新连接已信任的调试电脑恢复助手，或在已 Root 手机恢复 Root 助手；电脑保存的记录不能替代 Android 当前系统授权。 |
 | 手机助手已就绪，换电脑仍需要 USB 吗？ | 同组电脑可通过加密连接复用已就绪助手。为新电脑建立它自己的 USB 调试信任，仍需手机上的系统确认。 |
+| Android 提示保活待完善 | 打开手机端「设置 → 增强保活」查看缺项。ADB、Shizuku 或 Root 授权成功后默认开启，可随时关闭。请在系统设置中允许通知、电池不受限制和后台运行。开机启动需要正常重启验证。突然断电或未收到关机通知后请手动打开应用。若调试助手未恢复，还须恢复对应授权通道。 |
 | Android 后台剪贴板不更新 | 检查 ADB 或以 Shell 身份启动的 Shizuku。只有 Root 通道时，打开 LanLink 在前台同步。 |
 | 有控制连接却没有画面 | 分别检查屏幕许可、采集是否就绪、FFmpeg / 编解码能力和媒体端口。能输入不等于已获屏幕权限。 |
 | 文件发送后没有出现在目标剪贴板 | “发送文件”进入独立暂存区；到“暂存文件”或 Android“控制中心”查看与保存。 |
@@ -402,6 +424,8 @@ lanlink/
 <a id="development"></a>
 ## 开发、测试与贡献
 
+首次构建前执行 `cargo fetch --locked --manifest-path native/core/Cargo.toml` 缓存依赖。桌面核心的构建、性能对照和回退方法见 [Rust 桌面核心](docs/RUST-CORE.md)。
+
 常规检查从仓库根目录运行：
 
 ```sh
@@ -409,7 +433,7 @@ npm run check
 npm test
 ```
 
-`check` 检查 JavaScript 语法；`npm test` 覆盖身份、协议、权限、控制冲突、传输、暂存与恢复。部分集成测试需要本机回环监听，原生库和平台专用测试可能按环境跳过。
+`check` 检查 JavaScript 语法和 Android 权限定义的一致性；`npm test` 覆盖身份、协议、权限、控制冲突、传输、暂存与恢复。部分集成测试需要本机回环监听，原生库和平台专用测试可能按环境跳过。
 
 在 Windows / macOS 上，还可以检查原生桥接是否可用。macOS 需先完成打包，或单独运行 `sh native/macos/build.sh` 生成桥接程序：
 
@@ -452,6 +476,7 @@ npm --prefix website run build
 
 | 记录 | 已覆盖 | 尚不能据此推断 |
 | --- | --- | --- |
+| [Android 指针测试](docs/ANDROID-POINTER-2026-12-20.md) · [Rust 桌面核心](docs/RUST-CORE.md) | Windows 与 Android 15 模拟器的指针行为、Windows 本地性能对照 | 实体手机、真实无线网络及游戏端到端延迟 |
 | [2026-10-09 · 0.3.46 全面修复](docs/FIXES-0.3.46-2026-10-09.md) | 223 项回归均完成（221 项默认通过，2 项图形测试另行通过）；Mac 实际界面、Android 独立模拟器联调；Windows 完整交叉编译与 35 个 C# 断言 | Windows WPF 实机、实体手机弱网及长时间稳定性 |
 | [2026-10-09 · 0.3.45 多设备与弱网](docs/MULTI-DEVICE-VALIDATION-2026-10-09.md) | 196 项回归中 195 通过、0 失败、1 项 Mac 图形测试默认跳过且另行启用通过；Mac 应用 / 桥接编译、包内运行时启动与退出；多服务实例及弱网策略测试 | 四台实体设备联调；本次 Windows WPF 构建；实体手机弱网和长期操作 |
 | [2026-10-08 · Mac / Android 远控](docs/REMOTE-CONTROL-VALIDATION-2026-10-08.md) | 真实 Mac 模块与 Android 14 模拟器的输入、H.264、反向画面及辅助通道回退 | 所有手机厂商 ROM、实际物理鼠标长期稳定性；该定向脚本退出清理尚未通过 |

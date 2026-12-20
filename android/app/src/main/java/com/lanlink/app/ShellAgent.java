@@ -49,6 +49,7 @@ public final class ShellAgent {
   private static int buttons = 0, meta = 0;
   private static boolean finger;
   private static VirtualHid hid;
+  private static final RemoteKeyboard desktopKeyboard = new RemoteKeyboard();
   private static long hidRetryAt;
   private static float x = 100, y = 100;
   private static long downTime = 0;
@@ -159,6 +160,19 @@ public final class ShellAgent {
     }
   }
 
+  static int modifiers(Set<Integer> keys) {
+    int flags = 0;
+    if (keys.contains(KeyEvent.KEYCODE_CTRL_LEFT) || keys.contains(KeyEvent.KEYCODE_CTRL_RIGHT))
+      flags |= KeyEvent.META_CTRL_ON;
+    if (keys.contains(KeyEvent.KEYCODE_SHIFT_LEFT) || keys.contains(KeyEvent.KEYCODE_SHIFT_RIGHT))
+      flags |= KeyEvent.META_SHIFT_ON;
+    if (keys.contains(KeyEvent.KEYCODE_ALT_LEFT) || keys.contains(KeyEvent.KEYCODE_ALT_RIGHT))
+      flags |= KeyEvent.META_ALT_ON;
+    if (keys.contains(KeyEvent.KEYCODE_META_LEFT) || keys.contains(KeyEvent.KEYCODE_META_RIGHT))
+      flags |= KeyEvent.META_META_ON;
+    return flags;
+  }
+
   private static void key(int code, boolean down) throws Exception {
     long now = SystemClock.uptimeMillis();
     if (down) {
@@ -169,11 +183,7 @@ public final class ShellAgent {
     } else held.remove(code);
     long started = keyTimes.getOrDefault(code, now);
     int repeat = down ? repeats.getOrDefault(code, 0) : 0;
-    meta = 0;
-    if (held.contains(113) || held.contains(114)) meta |= KeyEvent.META_CTRL_ON;
-    if (held.contains(59) || held.contains(60)) meta |= KeyEvent.META_SHIFT_ON;
-    if (held.contains(57) || held.contains(58)) meta |= KeyEvent.META_ALT_ON;
-    if (held.contains(117) || held.contains(118)) meta |= KeyEvent.META_META_ON;
+    meta = modifiers(held);
     if (hid == null || !hid.key(code, down))
       post(
           new KeyEvent(
@@ -182,7 +192,7 @@ public final class ShellAgent {
             down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
             code,
             repeat,
-            meta,
+            meta | desktopKeyboard.modifiers(),
             KeyCharacterMap.VIRTUAL_KEYBOARD,
             0,
             KeyEvent.FLAG_FROM_SYSTEM,
@@ -215,7 +225,7 @@ public final class ShellAgent {
             1,
             new MotionEvent.PointerProperties[] {prop},
             new MotionEvent.PointerCoords[] {point},
-            meta,
+            meta | desktopKeyboard.modifiers(),
             finger ? 0 : buttons,
             1,
             1,
@@ -232,6 +242,7 @@ public final class ShellAgent {
   private static final RemotePanel panel=new RemotePanel();
 
   private static synchronized void release() {
+    desktopKeyboard.release();
     panel.restore();
     for (int code : new ArrayList<>(held))
       try {
@@ -267,7 +278,7 @@ public final class ShellAgent {
       switch(operation){
         case "volume-up":code=KeyEvent.KEYCODE_VOLUME_UP;break;
         case "volume-down":code=KeyEvent.KEYCODE_VOLUME_DOWN;break;
-        case "lock":panel.restore();code=KeyEvent.KEYCODE_SLEEP;break;
+        case "lock":desktopKeyboard.release();panel.restore();code=KeyEvent.KEYCODE_SLEEP;break;
         default:throw new IOException("无效的屏幕操作");
       }
       key(code,true);key(code,false);
@@ -304,6 +315,7 @@ public final class ShellAgent {
       return;
     }
     if (method.equals("activatePointer")) {
+      desktopKeyboard.release();
       if (hid != null && !hid.alive()) { hid.close(); hid = null; }
       if (hid == null && SystemClock.uptimeMillis() >= hidRetryAt) {
         hid = VirtualHid.open();
@@ -320,6 +332,7 @@ public final class ShellAgent {
       return;
     }
     if (method.equals("paste")) {
+      if (m.optBoolean("remoteKeyboard") && hid == null) desktopKeyboard.activate();
       key(KeyEvent.KEYCODE_PASTE, true);
       key(KeyEvent.KEYCODE_PASTE, false);
       return;
@@ -327,6 +340,7 @@ public final class ShellAgent {
     if (!method.equals("input")) throw new IOException("无效操作");
     JSONObject a = m.getJSONObject("args");
     String kind = a.getString("kind");
+    boolean desktop = m.optBoolean("remoteKeyboard") && !m.optBoolean("pointer", true) && hid == null;
     switch (kind) {
       case "navigation":
         String action = a.optString("action");
@@ -374,6 +388,7 @@ public final class ShellAgent {
           break;
         }
         int previousButtons = buttons;
+        if (desktop && b == 0 && down && previousButtons == 0) desktopKeyboard.beforeTap();
         if (down && previousButtons == 0) finger = b == 0;
         if (down) {
           if (buttons == 0) downTime = SystemClock.uptimeMillis();
@@ -389,6 +404,8 @@ public final class ShellAgent {
           if (!down && buttons == 0) motion(MotionEvent.ACTION_UP, 0);
         }
         if (buttons == 0) finger = false;
+        if (desktop && b == 0 && !down && previousButtons != 0)
+          desktopKeyboard.afterTap();
         break;
       case "wheel":
         int delta = a.getInt("delta");
@@ -422,7 +439,9 @@ public final class ShellAgent {
       case "key":
         int code = keyCode(a.getString("code"));
         if (code == 0) throw new IOException("不支持的按键");
-        key(code, a.getBoolean("down"));
+        boolean keyDown = a.getBoolean("down");
+        if (!desktop || !desktopKeyboard.key(code, keyDown, held.isEmpty()))
+          key(code, keyDown);
         break;
       default:
         throw new IOException("无效输入");
@@ -511,6 +530,7 @@ public final class ShellAgent {
     while (true) {
       try (Socket socket = new Socket()) {
         socket.connect(new InetSocketAddress("127.0.0.1", Integer.parseInt(args[0])), 2000);
+        socket.setTcpNoDelay(true);
         socket.setSoTimeout(4000);
         BufferedReader in =
             new BufferedReader(

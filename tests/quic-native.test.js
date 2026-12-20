@@ -50,6 +50,21 @@ test('native QUIC carries mouse Datagram and a reliable click position barrier',
     const frame=Buffer.alloc(320*1024,37),video=once(b,'video',{signal:AbortSignal.timeout(3000)});
     await a.call('video',{conn:link.conn,channel:9,data:frame.toString('base64')});
     const [received]=await video;assert.equal(received.channel,9);assert.deepEqual(Buffer.from(received.data,'base64'),frame);
+    if(a.binaryVideo && b.binaryVideo){
+      assert.ok(Buffer.isBuffer(received.data));
+      const bytes=randomBytes(32000),original=Buffer.from(bytes);
+      const next=once(b,'video',{signal:AbortSignal.timeout(3000)});
+      const accepted=a.call('video',{conn:link.conn,channel:0xffffffff,data:bytes});
+      bytes.fill(0);
+      await accepted;
+      const [event]=await next;
+      assert.equal(event.channel,0xffffffff);
+      assert.equal(event.sequence,0);
+      assert.deepEqual(event.data,original);
+      assert.deepEqual(received.data,frame);
+      await assert.rejects(a.call('video',{conn:link.conn,channel:1,data:Buffer.alloc(15)}));
+      assert.equal(a.pending.size,0);
+    }
   } finally {a.close();b.close();clearInterval(hold);await rm(dir,{recursive:true,force:true});}
 });
 

@@ -56,7 +56,11 @@ namespace LanLink.Desktop {
       toast.Visibility=Visibility.Visible;
       toastTimer.Stop();toastTimer.Start();
     }
-    internal const double BarHeight=86;
+    const double MacInset=10;
+    bool MacTarget {get{return device.Platform=="darwin";}}
+    bool FixedAspect {get{return MacTarget||device.Platform=="android";}}
+    double FrameInsets {get{return MacTarget?2*MacInset:2;}}
+    internal double BarHeight {get{return MacTarget?38:86;}}
     internal double SideWidth {get;private set;}
     Grid viewer;
     void SetSideWidth(double width){
@@ -126,8 +130,8 @@ namespace LanLink.Desktop {
     }
     EdgeBar titleBar,keyBar;
     void AnimateEdges(bool title,bool keys){
-      if(title==titleBar.Showing&&keys==keyBar.Showing)return;
-      titleBar.Set(title);keyBar.Set(keys);
+      titleBar.Set(title);
+      if(keyBar!=null)keyBar.Set(keys);
     }
     void ResetEdges(){
       if(titleBar!=null)titleBar.Set(false,true);
@@ -136,9 +140,9 @@ namespace LanLink.Desktop {
     void Edges(Point point){
       if(moving||dragging||point.X<0||point.X>ActualWidth-SideWidth)return;
       bool top=point.Y>=0&&point.Y<=(titleBar.Showing?32:22);
-      bool bottom=point.Y<=ActualHeight-BarHeight&&point.Y>=ActualHeight-BarHeight-(keyBar.Showing?32:22);
+      bool bottom=keyBar!=null&&point.Y<=ActualHeight-BarHeight&&point.Y>=ActualHeight-BarHeight-(keyBar.Showing?32:22);
       if(!top&&!bottom)return;
-      AnimateEdges(top||titleBar.Showing,bottom||keyBar.Showing);
+      AnimateEdges(top||titleBar.Showing,bottom||(keyBar!=null&&keyBar.Showing));
       if(top)titleBar.Touch();
       if(bottom)keyBar.Touch();
     }
@@ -275,6 +279,47 @@ namespace LanLink.Desktop {
     internal void ExpandForTest(){var before=LayoutSnapshot();navigationExpand.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));if(SidebarCollapsed || !sidebar.IsHitTestVisible)throw new Exception("Expanded sidebar must receive input");VerifyStableLayout(before);}
     internal async Task WaitSidebarForTest(){for(int i=0;i<150 && sidebarTimer.IsEnabled;i++)await Task.Delay(20);if(sidebarTimer.IsEnabled)throw new Exception("Sidebar animation timed out");UpdateLayout();}
     internal async Task VerifySidebarAnimation(){var before=LayoutSnapshot();if(SidebarCollapsed)ExpandForTest();await WaitSidebarForTest();var middle=new TaskCompletionSource<bool>();sidebarAnimationProbe=delegate{if(sidebarExtent>0 && sidebarExtent<64){try{VerifyStableLayout(before);middle.TrySetResult(true);}catch(Exception ex){middle.TrySetException(ex);}}};CollapseForTest();if(await Task.WhenAny(middle.Task,Task.Delay(3000))!=middle.Task)throw new Exception("Sidebar must expose intermediate widths");await middle.Task;sidebarAnimationProbe=null;await Task.Delay(1);ExpandForTest();await WaitSidebarForTest();if(Math.Abs(sidebarExtent-64)>.1)throw new Exception("Interrupted animation must reach expanded position");VerifyStableLayout(before);CollapseForTest();await WaitSidebarForTest();if(Math.Abs(sidebarExtent)>.1)throw new Exception("Sidebar must retract completely");VerifyStableLayout(before);}
+    internal void VerifyResizeAspect() {
+      var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
+      double extraW=(ActualWidth-image.ActualWidth)*scale.M11, extraH=(ActualHeight-image.ActualHeight)*scale.M22;
+      IntPtr memory=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SizingRect)));
+      try { for(int edge=1;edge<=8;edge++) {
+        Marshal.StructureToPtr(new SizingRect {Left=50,Top=50,Right=750,Bottom=1050},memory,false);
+        SendMessage(new WindowInteropHelper(this).Handle,0x0214,new IntPtr(edge),memory);
+        var r=(SizingRect)Marshal.PtrToStructure(memory,typeof(SizingRect));
+        double ratio=(r.Right-r.Left-extraW)/(r.Bottom-r.Top-extraH);
+        if(Math.Abs(ratio-screenRatio)>.003)throw new Exception(device.Platform+" resize edge="+edge+" ratio="+ratio+" expected="+screenRatio);
+      } } finally {Marshal.FreeHGlobal(memory);}
+    }
+    internal void VerifyMacViewport() {
+      previewPicture=true;
+      var pixels=Enumerable.Repeat(0x354661,640*400).ToArray();
+      image.Source=BitmapSource.Create(640,400,96,96,PixelFormats.Bgr32,null,pixels,640*4);
+      UpdateStatusBanner();FitScreen(640,400);UpdateLayout();
+      VerifyResizeAspect();
+      Edges(new Point(90,ActualHeight-BarHeight-1));
+      if(BarHeight!=38||keyBar!=null||navigationExpand!=null||HasRightToolbar||sideDock!=null||SideWidth!=0)
+        throw new Exception("Unexpected bottom or side tools in Mac viewer");
+      Edges(new Point(90,1));if(!titleBar.Showing)throw new Exception("Missing Mac title controls");
+      ResetEdges();
+      Height+=80;ClampWindow(); // A pre-existing window may have a different aspect.
+      for(int state=0;state<3;state++){
+        if(state>0)ToggleRemoteZoom();
+        UpdateLayout();
+        var origin=image.TranslatePoint(new Point(),viewer);
+        double w=image.ActualWidth,h=image.ActualHeight;
+        var edges=new[]{origin.X,origin.Y-38,viewer.ActualWidth-origin.X-w,viewer.ActualHeight-origin.Y-h};
+        if(edges.Any(n=>Math.Abs(n-MacInset)>1)||Math.Abs(w-1.6*h)>2)
+          throw new Exception("Incorrect Mac viewport "+w+"x"+h+" insets "+string.Join(",",edges));
+        foreach(double x in new[]{0,.5,1})foreach(double y in new[]{0,.5,1}){
+          var p=new Point(x*(w+4)-2,y*(h+4)-2);
+          dynamic move=Coordinates(p);
+          if(screenFrame.InputHitTest(image.TranslatePoint(p,screenFrame))==null||move==null||
+             Math.Abs(move.x-x)>.00001||Math.Abs(move.y-y)>.00001)
+            throw new Exception("Mac pointer mismatch at "+x+","+y);
+        }
+      }
+    }
     internal void VerifyPhoneSizing() {
       UpdateLayout();
       // Exercise real picture layout: an empty viewer does not expose Image's desired size.
@@ -283,15 +328,7 @@ namespace LanLink.Desktop {
       if(Math.Abs(screenFrame.ActualWidth/screenFrame.ActualHeight-720.0/1600)>.001 || Math.Abs(image.ActualHeight-screenFrame.ActualHeight)>1 || Math.Abs(image.ActualWidth-screenFrame.ActualWidth)>1) throw new Exception("Phone frame must fill the picture without letterboxing: frame="+screenFrame.ActualWidth+"x"+screenFrame.ActualHeight+" image="+image.ActualWidth+"x"+image.ActualHeight);
       if(titleBar.Showing||keyBar.Showing)throw new Exception("Bars must start retracted");
       if(navigationKeys.Children.Count!=3||((Button)navigationKeys.Children[0]).Width<64)throw new Exception("Navigation keys missing");
-      var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
-      double extraW=(ActualWidth-screenFrame.ActualWidth)*scale.M11, extraH=(ActualHeight-screenFrame.ActualHeight)*scale.M22;
-      IntPtr memory=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SizingRect)));
-      try { for(int edge=1;edge<=8;edge++) {
-        Marshal.StructureToPtr(new SizingRect {Left=50,Top=50,Right=750,Bottom=1050},memory,false);
-        SendMessage(new WindowInteropHelper(this).Handle,0x0214,new IntPtr(edge),memory);
-        var r=(SizingRect)Marshal.PtrToStructure(memory,typeof(SizingRect));
-        if(Math.Abs((r.Right-r.Left-extraW)/(r.Bottom-r.Top-extraH)-screenRatio)>.003) throw new Exception("Phone resize edge="+edge+" ratio="+((r.Right-r.Left-extraW)/(r.Bottom-r.Top-extraH))+" expected="+screenRatio+" extra="+extraW+","+extraH);
-      } } finally {Marshal.FreeHGlobal(memory);}
+      VerifyResizeAspect();
       Edges(new Point(90,1));if(!remoteCaption.IsHitTestVisible||navigationHotspot.IsHitTestVisible)throw new Exception("Title hover failed");
       Edges(new Point(90,ActualHeight-BarHeight-2));if(!remoteCaption.IsHitTestVisible||!navigationHotspot.IsHitTestVisible)throw new Exception("Navigation hover failed");
       Edges(new Point(90,ActualHeight/2));if(!remoteCaption.IsHitTestVisible||!navigationHotspot.IsHitTestVisible)throw new Exception("Bars must linger");
@@ -549,9 +586,11 @@ namespace LanLink.Desktop {
     IntPtr ConstrainSize(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
       if(msg==0x0084&&WindowState==WindowState.Normal&&!dragging){ // WM_NCHITTEST
         var p=PointFromScreen(new Point((short)lParam.ToInt64(),(short)(lParam.ToInt64()>>16)));
-        double top=titleBar.Showing?0:38,bottom=ActualHeight-(keyBar.Showing?0:48);
-        int horizontal=p.X<6?-1:p.X>=ActualWidth-SideWidth-6&&p.X<ActualWidth-SideWidth?1:0;
-        int vertical=p.Y<top+6?-1:p.Y>=bottom-6?1:0;
+        double top=titleBar.Showing?0:38,bottom=ActualHeight-(keyBar!=null&&!keyBar.Showing?48:0);
+        // Leave a usable pointer band inside the native resize handles.
+        double grip=MacTarget?4:6;
+        int horizontal=p.X<grip?-1:p.X>=ActualWidth-SideWidth-grip&&p.X<ActualWidth-SideWidth?1:0;
+        int vertical=p.Y<top+grip?-1:p.Y>=bottom-grip?1:0;
         if(p.X<ActualWidth-SideWidth&&(horizontal!=0||vertical!=0)){
           handled=true;return new IntPtr(vertical<0?(horizontal==0?12:horizontal<0?13:14):vertical>0?(horizontal==0?15:horizontal<0?16:17):horizontal<0?10:11);
         }
@@ -573,11 +612,11 @@ namespace LanLink.Desktop {
         moving=false;ClampWindow();titleBar.Touch();
         if(dockEdge!=null){PositionDock();Used();}else ClearDock();
       }
-      if(msg==0x0021&&device.Platform=="android"){handled=true;return new IntPtr(1);} // WM_MOUSEACTIVATE: deliver the activating click.
-      if (msg != 0x0214 || device.Platform != "android" || screenFrame == null || screenFrame.ActualWidth < 1) return IntPtr.Zero;
+      if(msg==0x0021&&FixedAspect){handled=true;return new IntPtr(1);} // WM_MOUSEACTIVATE: deliver the activating click.
+      if (msg != 0x0214 || !FixedAspect || screenFrame == null || screenFrame.ActualWidth < 1) return IntPtr.Zero;
       var r = (SizingRect)Marshal.PtrToStructure(lParam, typeof(SizingRect));
       var scale = PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
-      double extraW = (ActualWidth - screenFrame.ActualWidth) * scale.M11, extraH = (ActualHeight - screenFrame.ActualHeight) * scale.M22;
+      double extraW = (ActualWidth - screenFrame.ActualWidth + 2*screenFrame.Padding.Left) * scale.M11, extraH = (ActualHeight - screenFrame.ActualHeight + 2*screenFrame.Padding.Top) * scale.M22;
       int edge = wParam.ToInt32();
       double w = r.Right-r.Left, h = r.Bottom-r.Top;
       if (edge == 3 || edge == 6) w = (h-extraH)*screenRatio+extraW; else h = (w-extraW)/screenRatio+extraH;
@@ -593,71 +632,18 @@ namespace LanLink.Desktop {
       Marshal.StructureToPtr(r,lParam,false); handled=true; return new IntPtr(1);
     }
     static bool Terminal(string error) { return error.StartsWith("CONSENT_DENIED:") || error.StartsWith("CONTROL_ENDED:") || (error.StartsWith("CONTROL_CONFLICT:") && !error.Contains("正在切换控制") && !error.Contains("正在连接该设备的画面")); }
-    public RemoteWindow(MainWindow owner, Device d) {
-      CompositionTarget.Rendering+=PicturePresented;fpsTimer.Tick+=delegate{UpdateFPS();};fpsTimer.Start();Closed+=delegate{fpsTimer.Stop();CompositionTarget.Rendering-=PicturePresented;};
-      SidebarCollapsed=true;main = owner; device = d; ShowInTaskbar = true; Title = Locale.T("桌面控制 · ") + d.Name; MinWidth = d.Platform=="android"?270:320; MinHeight = 360+BarHeight; Resources = owner.Resources; FontFamily = owner.FontFamily; Background = VideoBrush("#F5F8FE"); WindowStartupLocation = WindowStartupLocation.CenterScreen; FitScreen(d.Width, d.Height);
-      Action languageChanged=delegate { Title=Locale.T("桌面控制 · ")+device.Name;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");if(navigationExpand!=null){navigationExpand.ToolTip=SidebarCollapsed?Locale.T("展开侧栏"):Locale.T("收起侧栏");System.Windows.Automation.AutomationProperties.SetName(navigationExpand,(string)navigationExpand.ToolTip);} };
-      Locale.Changed+=languageChanged;Closed+=delegate{Locale.Changed-=languageChanged;};
-      bool phone = device.Platform == "android";
-      // The phone viewport is already constrained to the encoded pixel aspect.
-      // Ignore JPEG DPI/SAR metadata, which otherwise adds false letterboxing.
-      if(phone) image.Stretch=Stretch.Fill;
-      InputMethod.SetIsInputMethodEnabled(image,false); // Physical keys are composed by the phone's IME.
-      var shellRoot=new Grid();var dock=new Grid{ClipToBounds=true};shellRoot.Children.Add(dock);
-      toastText.TextWrapping=TextWrapping.Wrap;toastText.TextAlignment=TextAlignment.Center;
-      toast=new Border{Child=toastText,Background=VideoBrush("#E6202C43"),CornerRadius=new CornerRadius(10),
-        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom,MaxWidth=420,
-        Padding=new Thickness(16,10,16,10),Margin=new Thickness(14,14,14,36),Visibility=Visibility.Collapsed,IsHitTestVisible=false};
-      Panel.SetZIndex(toast,5);shellRoot.Children.Add(toast);
-      toastTimer.Tick+=delegate{toastTimer.Stop();toast.Visibility=Visibility.Collapsed;};
-      Closed+=delegate{toastTimer.Stop();};
-      dockLight=new Border{IsHitTestVisible=false,Visibility=Visibility.Collapsed};
-      shellRoot.Children.Add(dockLight);
-      dockTimer.Tick+=delegate{DockTick();};
-      PreviewKeyDown+=delegate{Used();};
-      PreviewMouseDown+=delegate{Used();};
-      PreviewMouseWheel+=delegate{Used();};
-      Closing+=delegate{ClearDock();};
-      var actions=new StackPanel{Orientation=Orientation.Horizontal};
+    void BuildRemoteTools(Grid outer,bool phone){
+      var footer=new Grid();
       navigationExpand=WindowShell.CaptionButton("expand-right","展开侧栏",ToggleSidebar,true);
       navigationExpand.Width=28;navigationExpand.Margin=new Thickness(0);navigationExpand.Padding=new Thickness(0);
-      if(phone){
-        Button more=null;var menu=new ContextMenu();
-        Action<string,Action> add=(title,run)=>{var entry=new MenuItem{Header=Locale.T(title)};entry.Click+=delegate{run();};menu.Items.Add(entry);};
-        add("重新控制",()=>Run(RestartControl));add("停止键鼠控制，保留画面",()=>Run(Release));
-        add("粘贴共享剪贴板",()=>Run(async()=>{await main.Client.Call("paste",new{id=device.Id});}));
-        add("输入文本",TextDialog);
-        add("ADB 授权",()=>Run(async()=>{await main.Client.Call("adb-guide-open",new{id=device.Id});main.Show();main.Activate();}));
-        more=MainWindow.Button("⋯",()=>{menu.PlacementTarget=more;menu.IsOpen=true;});more.ToolTip=Locale.T("更多操作");more.Width=28;more.Foreground=Brushes.White;more.Background=Brushes.Transparent;more.BorderThickness=new Thickness(0);more.Padding=new Thickness(0);
-        actions.Children.Add(more);
-      }
-      var pictureFrame=WindowShell.Wrap(this,shellRoot,true,true,true,actions,caption=>remoteCaption=caption,true,ToggleRemoteZoom,BeginDrag);
-      System.Windows.Shell.WindowChrome.SetWindowChrome(this,null);
-      AllowsTransparency=true;Background=Brushes.Transparent;
-      Content=null;
-      viewer=new Grid();
-      pictureFrame.Margin=new Thickness(0,38,0,48);
-      viewer.Children.Add(pictureFrame);
-      var outer=new Grid();outer.Children.Add(viewer);Content=outer;
-      remoteCaption.MouseMove+=delegate{if(dragging)MoveDrag();};
-      remoteCaption.MouseLeftButtonUp+=delegate{EndDrag(true);};
-      remoteCaption.LostMouseCapture+=delegate{EndDrag(false);};
-      ((Grid)remoteCaption.Parent).Children.Remove(remoteCaption);
-      var footer=new Grid();
       navigationExpand.HorizontalAlignment=HorizontalAlignment.Right;
       Panel.SetZIndex(navigationExpand,1);
       footer.Children.Add(navigationExpand);
       navigationHotspot=new Border{Height=0,ClipToBounds=true,VerticalAlignment=VerticalAlignment.Bottom,Background=Brushes.Black,Child=footer};
-      titleBar=new EdgeBar(this,remoteCaption,true);keyBar=new EdgeBar(this,navigationHotspot,false);
-
-      StateChanged+=delegate{
-        if(WindowState!=WindowState.Normal){ResetEdges();if(dockEdge!=null)ClearDock();}
-      };
-      PreviewMouseMove+=(s,e)=>{if(!previewPicture&&!moving&&e.LeftButton==MouseButtonState.Released)Edges(e.GetPosition(pictureFrame));};
-      PreviewMouseDown+=(s,e)=>{if(!previewPicture)Edges(e.GetPosition(pictureFrame));};
+      keyBar=new EdgeBar(this,navigationHotspot,false);
       var stats=new StackPanel{Width=58,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(3,8,3,6),ClipToBounds=true};
       foreach(var line in new[]{modeStat,codecStat,fpsStat,bitrateStat}){line.FontSize=10;line.TextAlignment=TextAlignment.Right;line.TextWrapping=TextWrapping.NoWrap;line.TextTrimming=TextTrimming.CharacterEllipsis;line.Margin=new Thickness(0,2,0,2);stats.Children.Add(line);}
-      var statusProperty=System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock));EventHandler statusChanged=delegate{statusVersion++;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");stats.ToolTip=status.Text; UpdateStatusBanner();};statusProperty.AddValueChanged(status,statusChanged);Closed+=delegate{statusProperty.RemoveValueChanged(status,statusChanged);};
+      stats.SetBinding(FrameworkElement.ToolTipProperty,new System.Windows.Data.Binding("Text"){Source=status});
       var bar = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment=HorizontalAlignment.Center, Margin = new Thickness(4,0,0,0) };HasRightToolbar = true;
       sidebar=new Grid{Width=64,HorizontalAlignment=HorizontalAlignment.Left,Background=VideoBrush("#D9000000")};
       sidebar.RowDefinitions.Add(new RowDefinition());sidebar.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
@@ -681,12 +667,11 @@ namespace LanLink.Desktop {
         PhoneTool(bar,"panel","关闭屏幕亮度（触屏恢复）");PhoneTool(bar,"shake","摇一摇");
         PhoneTool(bar,"keep-bright","点击不降低屏幕亮度");
       }else{
-      AddTool(bar, phone, "开始", "重新控制", () => Run(RestartControl));
-      AddTool(bar, phone, "暂停", "停止键鼠控制，保留画面", () => Run(Release));
-      AddTool(bar, phone, "粘贴", "粘贴共享剪贴板", () => Run(async () => { if (!controlling) throw new Exception(Locale.T("请先开始控制")); await main.Client.Call("paste", new { id = device.Id }); }));
-      AddTool(bar, phone, "文字", "输入文本", TextDialog);
+        AddTool(bar, phone, "开始", "重新控制", () => Run(RestartControl));
+        AddTool(bar, phone, "暂停", "停止键鼠控制，保留画面", () => Run(Release));
+        AddTool(bar, phone, "粘贴", "粘贴共享剪贴板", () => Run(async () => { if (!controlling) throw new Exception(Locale.T("请先开始控制")); await main.Client.Call("paste", new { id = device.Id }); }));
+        AddTool(bar, phone, "文字", "输入文本", TextDialog);
       }
-      var screen = new Grid();
       if (phone) {
         var keys = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center }; navigationKeys=keys;
         footer.Children.Add(keys);
@@ -698,9 +683,71 @@ namespace LanLink.Desktop {
           System.Windows.Automation.AutomationProperties.SetName(button,key[2]);keys.Children.Add(button);NavigationKeyCount++;
         }
       }
+      sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();if(SidebarCollapsed)SetSideWidth(0);WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
+    }
+    public RemoteWindow(MainWindow owner, Device d) {
+      CompositionTarget.Rendering+=PicturePresented;fpsTimer.Tick+=delegate{UpdateFPS();};fpsTimer.Start();Closed+=delegate{fpsTimer.Stop();CompositionTarget.Rendering-=PicturePresented;};
+      SidebarCollapsed=true;main = owner; device = d; ShowInTaskbar = true; Title = Locale.T("桌面控制 · ") + d.Name; MinWidth = d.Platform=="android"?270:320; MinHeight = 360+BarHeight; Resources = owner.Resources; FontFamily = owner.FontFamily; Background = VideoBrush("#F5F8FE"); WindowStartupLocation = WindowStartupLocation.CenterScreen; FitScreen(d.Width, d.Height);
+      Action languageChanged=delegate { Title=Locale.T("桌面控制 · ")+device.Name;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");if(navigationExpand!=null){navigationExpand.ToolTip=SidebarCollapsed?Locale.T("展开侧栏"):Locale.T("收起侧栏");System.Windows.Automation.AutomationProperties.SetName(navigationExpand,(string)navigationExpand.ToolTip);} };
+      Locale.Changed+=languageChanged;Closed+=delegate{Locale.Changed-=languageChanged;};
+      bool phone = device.Platform == "android";
+      // A fixed-aspect viewport is already constrained to the encoded pixel aspect.
+      // Ignore JPEG DPI/SAR metadata, which otherwise adds false letterboxing.
+      if(FixedAspect) image.Stretch=Stretch.Fill;
+      InputMethod.SetIsInputMethodEnabled(image,false); // Physical keys are composed by the phone's IME.
+      var shellRoot=new Grid();var dock=new Grid{ClipToBounds=true};shellRoot.Children.Add(dock);
+      toastText.TextWrapping=TextWrapping.Wrap;toastText.TextAlignment=TextAlignment.Center;
+      toast=new Border{Child=toastText,Background=VideoBrush("#E6202C43"),CornerRadius=new CornerRadius(10),
+        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom,MaxWidth=420,
+        Padding=new Thickness(16,10,16,10),Margin=new Thickness(14,14,14,36),Visibility=Visibility.Collapsed,IsHitTestVisible=false};
+      Panel.SetZIndex(toast,5);shellRoot.Children.Add(toast);
+      toastTimer.Tick+=delegate{toastTimer.Stop();toast.Visibility=Visibility.Collapsed;};
+      Closed+=delegate{toastTimer.Stop();};
+      dockLight=new Border{IsHitTestVisible=false,Visibility=Visibility.Collapsed};
+      shellRoot.Children.Add(dockLight);
+      dockTimer.Tick+=delegate{DockTick();};
+      PreviewKeyDown+=delegate{Used();};
+      PreviewMouseDown+=delegate{Used();};
+      PreviewMouseWheel+=delegate{Used();};
+      Closing+=delegate{ClearDock();};
+      var actions=new StackPanel{Orientation=Orientation.Horizontal};
+      if(phone||MacTarget){
+        Button more=null;var menu=new ContextMenu();
+        Action<string,Action> add=(title,run)=>{var entry=new MenuItem{Header=Locale.T(title)};entry.Click+=delegate{run();};menu.Items.Add(entry);};
+        add("重新控制",()=>Run(RestartControl));add("停止键鼠控制，保留画面",()=>Run(Release));
+        add("粘贴共享剪贴板",()=>Run(async()=>{if(MacTarget&&!controlling)throw new Exception(Locale.T("请先开始控制"));await main.Client.Call("paste",new{id=device.Id});}));
+        add("输入文本",TextDialog);
+        if(phone)add("ADB 授权",()=>Run(async()=>{await main.Client.Call("adb-guide-open",new{id=device.Id});main.Show();main.Activate();}));
+        more=MainWindow.Button("⋯",()=>{menu.PlacementTarget=more;menu.IsOpen=true;});more.ToolTip=Locale.T("更多操作");more.Width=28;more.Foreground=Brushes.White;more.Background=Brushes.Transparent;more.BorderThickness=new Thickness(0);more.Padding=new Thickness(0);
+        actions.Children.Add(more);
+      }
+      var pictureFrame=WindowShell.Wrap(this,shellRoot,true,true,true,actions,caption=>remoteCaption=caption,true,ToggleRemoteZoom,BeginDrag);
+      System.Windows.Shell.WindowChrome.SetWindowChrome(this,null);
+      AllowsTransparency=true;Background=Brushes.Transparent;
+      Content=null;
+      viewer=new Grid();
+      if(MacTarget)pictureFrame.BorderThickness=new Thickness(0);
+      pictureFrame.Margin=new Thickness(0,38,0,BarHeight-38);
+      viewer.Children.Add(pictureFrame);
+      var outer=new Grid();outer.Children.Add(viewer);Content=outer;
+      remoteCaption.MouseMove+=delegate{if(dragging)MoveDrag();};
+      remoteCaption.MouseLeftButtonUp+=delegate{EndDrag(true);};
+      remoteCaption.LostMouseCapture+=delegate{EndDrag(false);};
+      ((Grid)remoteCaption.Parent).Children.Remove(remoteCaption);
+      titleBar=new EdgeBar(this,remoteCaption,true);
+      if(!MacTarget)BuildRemoteTools(outer,phone);
+
+      StateChanged+=delegate{
+        if(WindowState!=WindowState.Normal){ResetEdges();if(dockEdge!=null)ClearDock();}
+      };
+      PreviewMouseMove+=(s,e)=>{if(!previewPicture&&!moving&&e.LeftButton==MouseButtonState.Released)Edges(e.GetPosition(pictureFrame));};
+      PreviewMouseDown+=(s,e)=>{if(!previewPicture)Edges(e.GetPosition(pictureFrame));};
+      var statusProperty=System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock));EventHandler statusChanged=delegate{statusVersion++;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");UpdateStatusBanner();};statusProperty.AddValueChanged(status,statusChanged);Closed+=delegate{statusProperty.RemoveValueChanged(status,statusChanged);};
+      var screen = new Grid();
       SourceInitialized += delegate { HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(ConstrainSize); };
       StateChanged += delegate { if (WindowState == WindowState.Maximized) { WindowState = WindowState.Normal; ToggleRemoteZoom(); } };
       var frame = new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(phone ? 6 : 12), Child = image, ClipToBounds = true }; screenFrame=frame; screen.Children.Add(frame); dock.Children.Add(screen);
+      if(MacTarget)frame.Padding=new Thickness(MacInset);
       if (phone) {
         screen.Children.Add(CreateDisplayOverlay());
         displayTimer.Tick += async delegate { await RefreshPhoneDisplay(); };
@@ -710,7 +757,7 @@ namespace LanLink.Desktop {
       var connection = new StackPanel(); status.TextWrapping=TextWrapping.Wrap;status.TextTrimming=TextTrimming.None;status.Margin=new Thickness(0,0,0,10);System.Windows.Automation.AutomationProperties.SetLiveSetting(status,System.Windows.Automation.AutomationLiveSetting.Assertive);connection.Children.Add(status);
       var recover=new StackPanel{Orientation=Orientation.Horizontal};retryControlButton=MainWindow.LButton("重试",()=>Run(RestartControl));retryControlButton.Margin=new Thickness(0,0,8,0);recover.Children.Add(retryControlButton);recover.Children.Add(MainWindow.LButton("结束",Close));connection.Children.Add(recover);
       statusBanner=new Border{Child=connection,Background=VideoBrush("#E6232934"),Padding=new Thickness(16),CornerRadius=new CornerRadius(12),Margin=new Thickness(12),VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Stretch};Panel.SetZIndex(statusBanner,3);dock.Children.Add(statusBanner);UpdateStatusBanner();
-      sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();if(SidebarCollapsed)SetSideWidth(0);WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
+
       Closing+=delegate{ResetEdges();FinishSidebarAnimation();};
       Loaded += async delegate { if(!loadingGeometry)return;UpdateLayout();FitScreen(d.Width,d.Height);string file=WindowSize.RemoteFile(MainWindow.DataDir,device.Id);restoredGeometry=WindowSize.RestoreRemote(this,file);if(!restoredGeometry){int others=Application.Current.Windows.OfType<RemoteWindow>().Count(w=>w!=this&&w.IsLoaded);Left+=28*others;Top+=28*others;}ClampWindow();loadingGeometry=false;WindowSize.AttachRemote(this,file); frameTask=Frames(); await frameTask; };
       Closed += async delegate { main.RemoteClosing(Completion);closed = true; wantsControl=false;sessionVersion++;pendingMove=null;try { try { await main.Client.Call("adb-guide-cancel",new {id=device.Id}); await main.Client.Call("access-cancel",new {id=device.Id}); } catch {} try { await main.Client.Call("stream-close", new { id = device.Id }); } catch { } if(prepareCompletion!=null)await prepareCompletion.Task;try{await frameTask;}catch{}await inputs;await Release(); } finally { closeCompletion.TrySetResult(null); } };
@@ -730,21 +777,31 @@ namespace LanLink.Desktop {
         }
         if(IsActive)await ResumeAfterFocus();
       };
-      image.MouseMove += delegate(object sender, MouseEventArgs e) { if (controlling&&IsActive) { pendingMove = Coordinates(e.GetPosition(image)); FlushMove(); } };
-      image.MouseDown += async delegate(object sender, MouseButtonEventArgs e) {
+      // Keep focus and drag capture on the image. Captured events bubble to the border.
+      FrameworkElement pointerSurface=MacTarget?(FrameworkElement)frame:image;
+      pointerSurface.MouseMove += delegate(object sender, MouseEventArgs e) { if (controlling&&IsActive) { pendingMove = Coordinates(e.GetPosition(image)); FlushMove(); } };
+      pointerSurface.MouseDown += async delegate(object sender, MouseButtonEventArgs e) {
         var position=Coordinates(e.GetPosition(image));if(position==null)return;
         e.Handled=true;image.Focus();image.CaptureMouse();
         int button=MouseButton(e.ChangedButton);
         pressReady=Press(position,button,pressReady);
         await pressReady;
       };
-      image.MouseUp += async delegate(object sender, MouseButtonEventArgs e) {
+      pointerSurface.MouseUp += async delegate(object sender, MouseButtonEventArgs e) {
         var position=Coordinates(e.GetPosition(image));int button=MouseButton(e.ChangedButton);
         e.Handled=true;await pressReady;
         if(heldButtons.Remove(button))await SendButton(position,button,false);
         image.ReleaseMouseCapture();
       };
-      image.MouseWheel += async delegate(object sender, MouseWheelEventArgs e) { if (!controlling) return; e.Handled = true; await Send(new { kind = "wheel", delta = Math.Max(-2400, Math.Min(2400, e.Delta)) }); };
+      pointerSurface.MouseWheel += async delegate(object sender, MouseWheelEventArgs e) { if (!controlling) return; e.Handled = true; await Send(new { kind = "wheel", delta = Math.Max(-2400, Math.Min(2400, e.Delta)) }); };
+      if(MacTarget)pointerSurface.MouseLeave+=(s,e)=>{
+        // A fast move can jump over the entire inset between pointer samples.
+        Point p=e.GetPosition(image);
+        if(controlling&&IsActive&&!moving&&!dragging&&!image.IsMouseCaptured&&
+          (p.X<=0||p.X>=image.ActualWidth||p.Y<=0||p.Y>=image.ActualHeight)){
+          pendingMove=Coordinates(p);FlushMove();
+        }
+      };
       image.PreviewKeyDown += async delegate(object sender, KeyEventArgs e) {
         if (!controlling) return; e.Handled = true; var key = PhysicalKey(e);
         if (key == Key.V && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Windows)) != 0) { if (!e.IsRepeat) Run(async () => { await main.Client.Call("paste", new { id = device.Id }); }); return; }
@@ -786,12 +843,16 @@ namespace LanLink.Desktop {
     public void ResumeFallback(bool accepted) { controlling = false; fallbackAccepted = accepted; wantsControl = accepted; ControlRequested = false; retryAt = DateTime.MinValue; }
     public void CancelAdbGuide() { wantsControl=false; prepared=false; controlling=false; resumeOnActivate=false; sessionVersion++; inputFailure=null; ShowTransientStatus(Locale.T("已取消连接 · 点击重新控制可再次连接")); }
     int MouseButton(System.Windows.Input.MouseButton button) { return button == System.Windows.Input.MouseButton.Right ? 2 : button == System.Windows.Input.MouseButton.Middle ? 1 : 0; }
+    static int FrameWidth(ImageSource frame) { return frame is D3DImage ? ((D3DImage)frame).PixelWidth : ((BitmapSource)frame).PixelWidth; }
+    static int FrameHeight(ImageSource frame) { return frame is D3DImage ? ((D3DImage)frame).PixelHeight : ((BitmapSource)frame).PixelHeight; }
     object Coordinates(Point p) {
-      var bitmap = image.Source as BitmapSource; if (bitmap == null) return null;
-      if(device.Platform=="android"&&image.ActualWidth>0&&image.ActualHeight>0)
+      var bitmap = image.Source; if (bitmap == null) return null;
+      if(FixedAspect&&image.ActualWidth>0&&image.ActualHeight>0)
         return new{kind="move",x=Math.Max(0,Math.Min(1,p.X/image.ActualWidth)),y=Math.Max(0,Math.Min(1,p.Y/image.ActualHeight))};
-      double scale = Math.Min(image.ActualWidth / bitmap.PixelWidth, image.ActualHeight / bitmap.PixelHeight);
-      double width = bitmap.PixelWidth * scale, height = bitmap.PixelHeight * scale, left = (image.ActualWidth - width) / 2, top = (image.ActualHeight - height) / 2;
+      int pw=FrameWidth(bitmap),ph=FrameHeight(bitmap);
+      if(pw<=0 || ph<=0)return null;
+      double scale = Math.Min(image.ActualWidth / pw, image.ActualHeight / ph);
+      double width = pw * scale, height = ph * scale, left = (image.ActualWidth - width) / 2, top = (image.ActualHeight - height) / 2;
       if (width <= 0 || height <= 0 || (!image.IsMouseCaptured && (p.X < left || p.Y < top || p.X > left + width || p.Y > top + height))) return null;
       return new { kind = "move", x = Math.Max(0, Math.Min(1, (p.X - left) / width)), y = Math.Max(0, Math.Min(1, (p.Y - top) / height)) };
     }
@@ -955,8 +1016,8 @@ namespace LanLink.Desktop {
         beforeZoom=new Rect(Left,Top,Width,Height);
         var area=CurrentWorkArea();
         double h=area.Height-BarHeight;
-        Width=device.Platform=="android"?Math.Min(area.Width,(h-2)*screenRatio+2+SideWidth):area.Width;
-        Height=device.Platform=="android"?Math.Min(h,(Width-SideWidth-2)/screenRatio+2)+BarHeight:area.Height;
+        Width=FixedAspect?Math.Min(area.Width,(h-FrameInsets)*screenRatio+FrameInsets+SideWidth):area.Width;
+        Height=FixedAspect?Math.Min(h,(Width-SideWidth-FrameInsets)/screenRatio+FrameInsets)+BarHeight:area.Height;
         Left=area.Left+(area.Width-Width)/2;Top=area.Top+(area.Height-Height)/2;
       }
       ClampWindow();
@@ -965,7 +1026,13 @@ namespace LanLink.Desktop {
     void ClampWindow(){if(IsLoaded)ClampWindow(CurrentWorkArea());}
     void ClampWindow(Rect area){
       if(!IsLoaded||WindowState!=WindowState.Normal)return;
-      if(device.Platform=="android"){
+      if(MacTarget){
+        // Older desktop windows could be saved at any aspect ratio.
+        double available=Math.Min(area.Width-FrameInsets,(area.Height-BarHeight-FrameInsets)*screenRatio);
+        double minimum=Math.Max(MinWidth-FrameInsets,(MinHeight-BarHeight-FrameInsets)*screenRatio);
+        double w=Math.Min(available,Math.Max(minimum,Math.Min(Width-FrameInsets,(Height-BarHeight-FrameInsets)*screenRatio)));
+        Width=w+FrameInsets;Height=w/screenRatio+BarHeight+FrameInsets;
+      }else if(device.Platform=="android"){
         if(Width>area.Width)Height=(area.Width-SideWidth-2)/screenRatio+2+BarHeight;
         if(Height>area.Height)Width=(area.Height-BarHeight-2)*screenRatio+2+SideWidth;
       }
@@ -983,13 +1050,13 @@ namespace LanLink.Desktop {
       var source=PresentationSource.FromVisual(IsLoaded?(System.Windows.Media.Visual)this:main);var dpi=source==null?Matrix.Identity:source.CompositionTarget.TransformFromDevice;
       var work=monitor.WorkingArea;var area=new Rect(work.Left*dpi.M11,work.Top*dpi.M22,work.Width*dpi.M11,work.Height*dpi.M22);
       double defaultExtent=.8*Math.Min(monitor.Bounds.Width*dpi.M11,monitor.Bounds.Height*dpi.M22);
-      bool phone = device.Platform == "android"; double chrome=BarHeight+2,horizontal=SideWidth+2;
+      bool phone = device.Platform == "android"; double chrome=BarHeight+FrameInsets,horizontal=SideWidth+FrameInsets;
       double desiredHeight=(restoredGeometry||fitted)?Height-chrome:Math.Min(defaultExtent,area.Height-24)-chrome;
       double widthLimit=(restoredGeometry||fitted)?area.Width-24:Math.Min(area.Width-24,defaultExtent);
       if(rotating){desiredHeight=oldWidth-horizontal;widthLimit=Math.Min(oldHeight-chrome+horizontal,area.Width);}
       double scale = Math.Min((widthLimit-horizontal) / width, Math.Min(area.Height-chrome-24,desiredHeight) / height);
-      if(phone){
-        MinWidth=Math.Min(270+SideWidth,area.Width-24);MinHeight=Math.Min((screenRatio>1?180:360)+BarHeight,area.Height-24);
+      if(FixedAspect){
+        MinWidth=Math.Min((phone?270:320)+SideWidth,area.Width-24);MinHeight=Math.Min((screenRatio>1?180:360)+BarHeight,area.Height-24);
         double maxScale=Math.Min((area.Width-(rotating?0:24)-horizontal)/width,(area.Height-24-chrome)/height);
         scale=Math.Min(maxScale,Math.Max(scale,Math.Max((MinWidth-horizontal)/width,(MinHeight-chrome)/height)));
         MinHeight=Math.Min(MinHeight,height*scale+chrome);MinWidth=Math.Min(MinWidth,width*scale+horizontal);
@@ -1016,6 +1083,38 @@ namespace LanLink.Desktop {
       catch (Exception ex) { if(closed || version!=sessionVersion)return;if(ex.Message.StartsWith("CONSENT_") || ex.Message.StartsWith("PERMISSION_")) freshRequest=false; prepared=false; status.Text = MainWindow.DisplayError(ex.Message); if(!Terminal(ex.Message) && !ex.Message.StartsWith("CONSENT_") && !ex.Message.StartsWith("PERMISSION_") && !ex.Message.StartsWith("ADB_SETUP_REQUIRED:")) status.Text=Locale.T("正在重新连接 · ")+status.Text; if (Terminal(ex.Message)) { conflict = true; wantsControl = false; } }
       finally { preparing=false;UpdateStatusBanner();prepareCompletion.TrySetResult(null); }
     }
+    // Resolve only the application's local runtime. All calls are made on
+    // the window dispatcher. D3DImage holds its own back-buffer reference.
+    static class GpuApi {
+      [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+      static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
+      [DllImport("kernel32.dll", ExactSpelling=true)]
+      static extern IntPtr GetProcAddress(IntPtr module,string symbol);
+      [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr OpenFn(IntPtr window,IntPtr pixels,int width,int height);
+      [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr UploadFn(IntPtr handle);
+      [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void CloseFn(IntPtr handle);
+      internal static readonly OpenFn Open;
+      internal static readonly UploadFn Upload;
+      internal static readonly CloseFn Close;
+      static GpuApi() {
+        var file=System.IO.Path.Combine(MainWindow.Root,"runtime","lanlink_core.dll");
+        var module=LoadLibraryEx(file,IntPtr.Zero,0x900);
+        if(module==IntPtr.Zero)throw new DllNotFoundException(file);
+        Open=(OpenFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_open"),typeof(OpenFn));
+        Upload=(UploadFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_upload"),typeof(UploadFn));
+        Close=(CloseFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_close"),typeof(CloseFn));
+      }
+    }
+    sealed class VideoTexture : D3DImage {
+      internal void VerifyPixel(int expected) {
+        var pixel=new byte[4];
+        var snapshot=CopyBackBuffer();
+        if(snapshot==null)throw new InvalidOperationException("No Direct3D back buffer");
+        snapshot.CopyPixels(new Int32Rect(0,0,1,1),pixel,4,0);
+        if((BitConverter.ToInt32(pixel,0)&0xffffff)!=expected)
+          throw new InvalidOperationException("Unexpected Direct3D pixel");
+      }
+    }
     sealed class VideoSurface : IDisposable {
       const int Capacity = 4096 * 2048 * 4;
       readonly MemoryMappedFile mapping;
@@ -1023,26 +1122,76 @@ namespace LanLink.Desktop {
       WriteableBitmap bitmap;
       public readonly string Name = @"Local\LanLinkVideo-" + Guid.NewGuid().ToString("N");
 
-      public VideoSurface() {
+      readonly IntPtr window;
+      bool gpu=Environment.GetEnvironmentVariable("LANLINK_VIDEO_ENGINE")=="gpu";
+      IntPtr adapter;
+      VideoTexture texture;
+      public VideoSurface(IntPtr windowHandle) {
+        window=windowHandle;
         mapping = MemoryMappedFile.CreateNew(Name, Capacity);
         try { view = mapping.CreateViewAccessor(0, Capacity, MemoryMappedFileAccess.Read); }
         catch { mapping.Dispose(); throw; }
       }
-      public BitmapSource Present(object frame) {
+      void Detach() {
+        if(adapter==IntPtr.Zero)return;
+        try {
+          texture.Lock();
+          try {texture.SetBackBuffer(D3DResourceType.IDirect3DSurface9,IntPtr.Zero);}
+          finally {texture.Unlock();}
+        } finally {GpuApi.Close(adapter);adapter=IntPtr.Zero;texture=null;}
+      }
+      ImageSource Upload(int width,int height) {
+        if(texture!=null && (texture.PixelWidth!=width || texture.PixelHeight!=height))Detach();
+        if(adapter==IntPtr.Zero) {
+          texture=new VideoTexture();
+          adapter=GpuApi.Open(window,view.SafeMemoryMappedViewHandle.DangerousGetHandle(),width,height);
+          if(adapter==IntPtr.Zero)throw new InvalidOperationException("Direct3D initialization failed");
+        }
+        if(!texture.IsFrontBufferAvailable)throw new InvalidOperationException("Direct3D surface unavailable");
+        texture.Lock();
+        try {
+          IntPtr target=GpuApi.Upload(adapter);
+          if(target==IntPtr.Zero)throw new InvalidOperationException("Direct3D upload failed");
+          texture.SetBackBuffer(D3DResourceType.IDirect3DSurface9,target);
+          texture.AddDirtyRect(new Int32Rect(0,0,width,height));
+        } finally {texture.Unlock();}
+        return texture;
+      }
+      public ImageSource Present(object frame) {
         int width = (int)Json.Number(frame,"width",0), height = (int)Json.Number(frame,"height",0);
         if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long)width * height * 4 > Capacity)
           throw new InvalidOperationException("Invalid shared video frame dimensions");
-        if (bitmap == null || bitmap.PixelWidth != width || bitmap.PixelHeight != height)
-          bitmap = new WriteableBitmap(width,height,96,96,PixelFormats.Bgr32,null);
-        if (!Json.Flag(frame,"unchanged"))
+        if(gpu) {
+          try {return Upload(width,height);}
+          catch(Exception error) {gpu=false;Detach();Client.RecordDiagnostic("Video texture",error.Message);}
+        }
+        bool fresh=bitmap == null || bitmap.PixelWidth != width || bitmap.PixelHeight != height;
+        if (fresh) bitmap = new WriteableBitmap(width,height,96,96,PixelFormats.Bgr32,null);
+        if (fresh || !Json.Flag(frame,"unchanged"))
           bitmap.WritePixels(new Int32Rect(0,0,width,height),view.SafeMemoryMappedViewHandle.DangerousGetHandle(),width*height*4,width*4);
         return bitmap;
       }
-      public void Dispose() { view.Dispose(); mapping.Dispose(); }
+      public void Dispose() { try {Detach();} finally {view.Dispose(); mapping.Dispose();} }
+    }
+    internal static void TestTexture(Window owner) {
+      using(var surface=new VideoSurface(new WindowInteropHelper(owner).Handle))
+      using(var mapping=MemoryMappedFile.OpenExisting(surface.Name))
+      using(var input=mapping.CreateViewAccessor()){
+        int color=0x123456;
+        foreach(int width in new[]{320,320,240}){
+          color^=0xffffff;
+          input.Write(0,color);
+          var frame=new Dictionary<string,object>{{"width",width},{"height",560-width}};
+          var picture=surface.Present(frame);
+          if(!(picture is D3DImage) || FrameWidth(picture)!=width || FrameHeight(picture)!=560-width)
+            throw new InvalidOperationException("GPU surface self-test failed");
+          ((VideoTexture)picture).VerifyPixel(color);
+        }
+      }
     }
     async Task Frames() {
       VideoSurface surface = null;
-      try { surface = new VideoSurface(); } catch (Exception ex) { Client.RecordDiagnostic("Remote video surface",ex.Message); }
+      try { surface = new VideoSurface(new WindowInteropHelper(this).Handle); } catch (Exception ex) { Client.RecordDiagnostic("Remote video surface",ex.Message); }
       using (surface) await Frames(surface);
     }
     async Task Frames(VideoSurface surface) {
@@ -1073,15 +1222,21 @@ namespace LanLink.Desktop {
           }
           var frame = await main.Client.Call(streaming ? "stream-next" : "screen", new { id = device.Id });
           if(closed)break;if(version!=sessionVersion)continue;
-          BitmapSource bitmap;
+          ImageSource bitmap;
           if (Json.Flag(frame,"surface")) {
             try { bitmap = surface.Present(frame); }
             catch (Exception ex) { throw new Exception("VIDEO_SURFACE_FAILED: " + ex.Message,ex); }
           } else {
-            bitmap = Json.Flag(frame,"unchanged") ? image.Source as BitmapSource :
+            bitmap = Json.Flag(frame,"unchanged") ? image.Source :
               await Task.Run(() => MainWindow.DecodeImage(Json.Text(frame, "data")));
           }
-          if (!closed && version==sessionVersion) { if(!Json.Flag(frame,"unchanged")){image.Source = bitmap;picturePending=bitmap!=null;} if (!dragging && bitmap != null && (!fitted || Math.Abs(screenRatio - (double)bitmap.PixelWidth/bitmap.PixelHeight) > .0001)) { bool ratioChanged=Math.Abs(screenRatio-(double)bitmap.PixelWidth/bitmap.PixelHeight)>.0001;fitted=true; UpdateLayout();if(!restoredGeometry || ratioChanged)FitScreen(bitmap.PixelWidth,bitmap.PixelHeight); }
+          if (!closed && version==sessionVersion) {
+            if(!Json.Flag(frame,"unchanged") || image.Source!=bitmap){image.Source = bitmap;picturePending=bitmap!=null;}
+            if (!dragging && bitmap != null) {
+              int pw=FrameWidth(bitmap),ph=FrameHeight(bitmap);
+              bool ratioChanged=Math.Abs(screenRatio-(double)pw/ph)>.0001;
+              if(!fitted || ratioChanged){fitted=true; UpdateLayout();if(!restoredGeometry || ratioChanged)FitScreen(pw,ph);}
+            }
             modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");codecStat.Text=streaming?(Json.Text(frame,"codec")=="h264"?"H.264":"JPEG"):Locale.T("截图");bitrateStat.Text=Json.Get(frame,"bitrate")==null?"-- Mbps":(Json.Number(frame,"bitrate",0)/1000000).ToString("0.0")+" Mbps";
             status.Text = modeStat.Text+" · "+codecStat.Text+" · "+fpsStat.Text+" · "+bitrateStat.Text;
             if(Json.Text(frame,"audioStatus")=="permission-required")status.Text+=" · "+Locale.T("请在被控设备授权共享系统声音");

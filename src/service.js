@@ -1,3 +1,4 @@
+import {permissions as allPermissions,required,appEnabled,systemReady,labels,grantPatch,migratePermissions} from './permission-policy.js';
 import {mouseDevices,mouseRecords,mouseExchange,receiveMouseFeel,applyLocalMouse,checkLocalMousePermission} from './mouse-feel.js';
 import {Updater} from './updater.js';
 import {buildInfo} from './build-info.js';
@@ -59,7 +60,7 @@ export class Service extends EventEmitter {
   constructor(config, dir, native, options = {}) {
     super(); Object.assign(this, { config, dir, native, options }); this.peers = new Map(); this.sockets = new Set(); this.connecting = new Map(); this.edge = new EdgeSwitch(); this.offers = new Map(); this.position = { x: .5, y: .5 }; this.keys = new Set(); this.logs = []; this.owner = null; this.active = null;
     this.config.deviceGrants ||= {}; this.consent = new Consent(this.config.deviceGrants); this.permissionNotice = null;
-    this.group = new Group(this);this.clipboardSync=new ClipboardSync(this);this.staging=new Staging(this); delete this.config.pausedPeers;
+    this.group = new Group(this);migratePermissions(this.config,this.group.data.id);this.clipboardSync=new ClipboardSync(this);this.staging=new Staging(this); delete this.config.pausedPeers;
     this.inboundGeneration=0; this.preparedInbound=new WeakMap(); this.stoppedInbound=new WeakMap();
     this.adb = new AdbManager(this); this.links = new LinkManager(this);this.quic=new QuicManager(this); this.adbGuide = new AdbGuide(this); this.access = new Access(this);
     this.outgoingIntents = new Set(); this.screenViewers = new Map(); this.screenTargets = new Map(); this.returning = 0; this.messageTasks = new Set();
@@ -72,7 +73,7 @@ export class Service extends EventEmitter {
   }
   log(message) { this.logs.unshift({ time: Date.now(), message: String(message).slice(0, 300) }); this.logs.length = Math.min(this.logs.length, runtimeLogLimit); this.emit('change'); }
   trackTask(task) { this.messageTasks.add(task); const done = () => this.messageTasks.delete(task); task.then(done, done); return task; }
-  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,pointerClick:1,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, memberKey: this.group.own.key } }; }
+  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,pointerClick:1,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,bulkFast:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, memberKey: this.group.own.key } }; }
   async start() {
     this.updater=new Updater(this);
     await this.updater.loadResult();
@@ -199,49 +200,59 @@ export class Service extends EventEmitter {
     this.edge.suppress();this.cancelEdgeFeedback();await this.native.call('inputBatch',{inputs:checked});
   }
   needsFallback(peer, capabilities = peer.info?.capabilities) { return peer.info?.platform === 'android' && capabilities?.inputMode === 'accessibility-limited'; }
-  canShareClipboard(id) { return !Object.hasOwn(this.config.deviceGrants,id) || this.consent.allowed(id, 'clipboard'); }
+  canShareClipboard(id) { return this.consent.allowed(id,'clipboard'); }
+  authorizeFeature(peer, feature, bluetooth = false) {
+    for (const key of required(feature)) this.authorize(peer,key,bluetooth && key==='input');
+  }
   authorize(peer, permission, bluetooth = false) {
     if (this.config.dissolvedGroups?.[this.group.data.id]) throw Error('当前组已解散');
     if (this.group.excluded(peer.remote.id) || !this.currentPeer(peer)) throw new Error('设备连接已结束');
     if (permission === 'input' || permission === 'screen') this.assertCanReceiveControl();
-    // A local user who is actively controlling a target may transfer their clipboard to it.
-    // This is session-scoped and never overrides an explicit saved per-device denial.
-    if (permission !== 'clipboard' || !this.canShareClipboard(peer.remote.id)) this.consent.require(peer.remote.id, peer.info?.name, permission);
-    if (!this.config.permissions[permission] || !bluetooth && this.native.capabilities[permission] === false) {
+    this.consent.require(peer.remote.id, peer.info?.name, permission);
+    if (!appEnabled(this,permission) || !bluetooth && systemReady(this,permission) === false) {
       this.permissionNotice = { requestId: randomUUID(), id: peer.remote.id, name: peer.info?.name || '已配对设备', permission, expires: Date.now() + 120000 };
-      throw new Error('PERMISSION_REQUIRED: 被控设备尚未允许此功能或缺少系统权限，请在被控设备开启');
+      throw new Error('PERMISSION_REQUIRED: 请在「'+this.config.name+'」允许'+labels[permission]+'并检查系统授权');
     }
   }
   decideConsent(a){return this.configure(()=>this.applyConsentDecision(a));}
   async applyConsentDecision(a) {
-    this.getPeer(a.id); const priorGrant = this.config.deviceGrants[a.id]; this.consent.decide(a.id, a.requestId, a.accepted === true, a.permissions);
-    const previous = { ...this.config.permissions };
-    if (a.accepted === true) for (const k of ['input', 'screen', 'clipboard', 'shutdown']) if (a.permissions?.[k] === true) this.config.permissions[k] = true;
-    try { await saveConfig(this.dir, this.config); } catch (e) { this.config.permissions = previous; if (priorGrant === undefined) delete this.config.deviceGrants[a.id]; else this.config.deviceGrants[a.id] = priorGrant; throw e; } this.emit('change');
+    this.getPeer(a.id);
+    const changes=this.consent.decision(a.id,a.requestId,a.accepted===true,a.permissions);
+    if(changes)return this.applyConsent(a.id,changes);
+    this.emit('change');
   }
   async revokeConsent(id) {
     if (typeof id !== 'string' || !Object.hasOwn(this.config.deviceGrants,id) && !this.peers.has(id) && !this.group.data.members[id] && !this.config.knownDevices?.[id]) return;
-    return this.setConsent(id,Object.fromEntries(permissionNames.map(key=>[key,false])));
+    return this.setConsent(id,Object.fromEntries(allPermissions.map(key=>[key,false])));
   }
   setConsent(id,permissions){return this.configure(()=>this.applyConsent(id,permissions));}
   async applyConsent(id,permissions) {
     if(typeof id!=='string'||id===this.config.id||this.group.excluded(id)||!this.peers.has(id)&&!this.group.data.members[id]&&!this.config.knownDevices?.[id])throw Error('请选择本组的其他设备');
-    if(!permissions||typeof permissions!=='object'||Array.isArray(permissions)||!Object.keys(permissions).length||Object.entries(permissions).some(([key,value])=>!permissionNames.includes(key)||typeof value!=='boolean'))throw Error('设备权限无效');
-    const grant=Object.fromEntries(permissionNames.map(key=>[key,Object.hasOwn(permissions,key)?permissions[key]:this.consent.allowed(id,key)]));
-    await commitConfig(this.dir,this.config,current=>({deviceGrants:{...current.deviceGrants,[id]:grant}}));
+    if(!permissions||typeof permissions!=='object'||Array.isArray(permissions)||!Object.keys(permissions).length||Object.entries(permissions).some(([key,value])=>!allPermissions.includes(key)||typeof value!=='boolean'))throw Error('设备权限无效');
+    const grant=grantPatch(this.config.deviceGrants,id,permissions);
+    await commitConfig(this.dir,this.config,current=>{
+      const patch={deviceGrants:{...current.deviceGrants,[id]:grant}};
+      if(Object.keys(permissions).some(k=>['audio','microphone'].includes(k))){
+        const audio=this.audioSharing.config;
+        patch.audioSharing={...audio,rev:audio.rev+1};
+      }
+      return patch;
+    });
     this.consent.grants=this.config.deviceGrants;this.consent.disconnect(id);this.consent.denied.delete(id);
     const warnings=[];const effect=async work=>{try{await work();}catch(error){warnings.push(error.message);this.log('授权已保存，运行状态恢复失败：'+error.message);}};
-    const endsInput=!grant.input&&this.owner?.id===id;
+    this.audioSharing.permissionsChanged(id,permissions);
+    const endsInput=this.owner?.id===id && (!grant.input || this.owner.screen && (!grant.screen || grant.audio===false));
     const endsScreen=!grant.screen&&(this.liveScreens(this.screenViewers).includes(id)||[...this.videoHost.sessions.values()].some(session=>session.peer.remote.id===id));
     if(endsInput||endsScreen)try{this.peers.get(id)?.send({type:'control-ended',...(!endsScreen&&this.owner?.edgeSession?{session:this.owner.edgeSession}:{})});}catch{}
-    if(!grant.screen){this.screenViewers.delete(id);this.videoHost.closePeer(id);}
-    if(!grant.input&&this.owner?.id===id){this.clearInboundEdge();this.owner=null;await effect(()=>this.native.call('release'));}
-    if(!grant.clipboard){if(this.clipboard?.source===id)this.clipboard=null;await effect(()=>this.staging.cancelPeer(id));}
-    if(!grant.shutdown)this.cancelShutdown();this.emit('change');return warnings.length?{message:'授权已保存，部分运行状态未能恢复，请重启服务',warning:warnings.join('；')}:{};
+    if(!grant.screen || endsInput && this.owner.screen || permissions.audio===false && [...this.videoHost.sessions.values()].some(session=>session.peer.remote.id===id && session.audio)){this.screenViewers.delete(id);this.videoHost.closePeer(id);}
+    if(endsInput){this.clearInboundEdge();this.owner=null;await effect(()=>this.native.call('release'));}
+    if(!grant.clipboard){this.clipboardSync.prune();if(this.clipboard?.source===id)this.clipboard=null;await effect(()=>this.staging.cancelPeer(id));}
+    if(!grant.shutdown&&this.shutdownRequester===id)this.cancelShutdown();this.emit('change');return warnings.length?{message:'授权已保存，部分运行状态未能恢复，请重启服务',warning:warnings.join('；')}:{};
   }
   requireOwner(peer, heartbeat = false, session) {
     const owner = this.owner, bluetooth = owner?.id === peer.remote.id && owner?.transport === 'bluetooth';
     this.authorize(peer, 'input', bluetooth);
+    if(owner?.id===peer.remote.id && owner.screen)for(const key of required('remoteDesktop'))if(key!=='input')this.authorize(peer,key);
     if (owner?.id !== peer.remote.id || owner.until < Date.now()) throw Error('请先取得控制权');
     if (bluetooth && (!heartbeat || session !== owner.edgeSession)) throw Error('此会话使用蓝牙键鼠');
     if (!bluetooth && session && session !== owner.edgeSession) throw Error('控制会话已结束');
@@ -304,7 +315,7 @@ export class Service extends EventEmitter {
       if(m.mouseFeel)await receiveMouseFeel(this,m.mouseFeel);if(m.masterSelection)await applyMaster(this,m.masterSelection);if(m.layout)await applyLayout(this,m.layout);this.emit('change');return;
     }
     if(m.type==='externals'){await this.externals.receive(peer,m.devices);return;}
-    if(m.type==='mouse-feel'){await receiveMouseFeel(this,m.mouseFeel);return;}
+    if(m.type==='mouse-feel'){await receiveMouseFeel(this,m.mouseFeel,peer);return;}
     if(m.type==='master-selection'){await applyMaster(this,m.choice);return;}
     if(m.type==='layout-update'){await applyLayout(this,m.layout);return;}
     if (m.type === 'ping'||m.type==='pong') { rememberLayoutVersion(this,peer,m.layoutVersion);if(m.mouseFeel)await receiveMouseFeel(this,m.mouseFeel);if(m.masterSelection)await applyMaster(this,m.masterSelection);if(m.layout)await applyLayout(this,m.layout);if(m.type==='ping'&&this.currentPeer(peer))peer.send({ type: 'pong',mouseFeel:mouseExchange(this),masterSelection:masterSelection(this),...layoutExchange(this,peer) });return; }
@@ -321,6 +332,18 @@ export class Service extends EventEmitter {
   async handle(peer, method, a) {
     if (this.group.excluded(peer.remote.id)) throw Error('设备已移出组');
     if (!this.currentPeer(peer)) throw Error('设备连接已结束');
+    // A plain permission-status message is a background poll, including on
+    // older peers. Only check ScreenCaptureKit for an actual source operation.
+    if (this.native?.mediaChecks) {
+      const requestingScreen = method==='screen' || method==='videoOpen' ||
+        (method==='prepare' || method==='acquire') && a?.screen===true;
+      const checking = (method==='permission-status' || method==='permission-prepare') && Array.isArray(a?.permissions);
+      const keys = requestingScreen ? ['screen'] : checking ? a.permissions : [];
+      if (['screen','audio'].some(k=>keys.includes(k) && appEnabled(this,k) && this.consent.allowed(peer.remote.id,k))) {
+        await this.native.checkMedia('screen');
+        if (!this.currentPeer(peer)) throw Error('设备连接已结束');
+      }
+    }
     if (method === 'audio-route') return this.audioSharing.change(a,peer);
     if (method === 'hid-link-status') {
       await this.inputTransport.refresh();
@@ -343,7 +366,13 @@ export class Service extends EventEmitter {
     if (method === 'external-keep') return this.externals.keep(peer, a);
     if (method === 'external-release') return this.externals.release(peer, a);
     if (method === 'runtime-logs') return { logs: this.logs.slice() };
-    if (method === 'mouse-feel-check') return checkLocalMousePermission(this,peer.remote.id,peer.info?.name);
+    if (method === 'mouse-feel-check') {
+      for (const key of required('mouseFeel')) {
+        this.consent.require(peer.remote.id,peer.info?.name,key);
+        if(!appEnabled(this,key))throw Error('请在「'+this.config.name+'」开启'+labels[key]);
+      }
+      return checkLocalMousePermission(this,peer.remote.id,peer.info?.name);
+    }
     if (method === 'permission-guide-open') return showPermissionGuide(this, a.permission, peer.remote.id, peer.info?.name);
     if (method === 'permission-toggle') return receivePermissionToggle(this, peer, a.permission, a.enabled);
     if(method==='permission-request') { const keys = Array.isArray(a.permissions) ? [...new Set(a.permissions.filter(key => permissionNames.includes(key)))] : permissionNames; if (!keys.length) throw Error('请选择需要的权限'); const ready = this.consent.request(peer.remote.id,peer.info?.name,Date.now(),keys) === true;this.emit('change');return {ready}; }
@@ -351,7 +380,7 @@ export class Service extends EventEmitter {
     if(method==='permission-prepare') {
       await this.refreshCapabilities();
       if(!this.currentPeer(peer))throw Error('设备连接已结束');
-      const permission=(a.permissions||[]).find(k=>['input','screen','clipboard','shutdown'].includes(k) && (!this.config.permissions[k] || !this.native.capabilities[k]));
+      const permission=(a.permissions||[]).find(k=>k!=='microphone' && allPermissions.includes(k) && (!appEnabled(this,k) || systemReady(this,k)===false));
       if(permission)this.permissionNotice={requestId:randomUUID(),id:peer.remote.id,name:peer.info?.name,permission,expires:Date.now()+120000};
       this.emit('change');return {};
     }
@@ -364,7 +393,7 @@ export class Service extends EventEmitter {
     if(method==='quicOpen')return this.quic.offer(peer);
     if (method === 'linkPing') return {};
     if (method === 'qualityTransfer') return qualityTransfer(peer,a);
-    if(method==='bulkOpen'){this.authorize(peer,'clipboard');if(!Number.isSafeInteger(a.end)||a.end<a.offset)throw Error('文件范围无效');return this.bulk.open(peer,a);}
+    if(method==='bulkOpen'){this.authorizeFeature(peer,'fileTransfer');if(!Number.isSafeInteger(a.end)||a.end<a.offset)throw Error('文件范围无效');return this.bulk.open(peer,a);}
     if (method === 'inputReset') { this.requireOwner(peer); await this.native.call('release'); return {}; }
     if (method === 'videoOpen') return this.links.reverseVideo(peer, await this.videoHost.open(peer, a));
     if (method === 'videoKeep') return this.videoHost.keep(peer, a.id, a.feedback);
@@ -381,13 +410,14 @@ export class Service extends EventEmitter {
       if (bluetooth && (!session || !(a.pointer === true || hidTouchpad) || a.screen === true)) throw Error('蓝牙键鼠控制请求无效');
       if (bluetooth && this.inputTransport.preference(peer.remote.id) === 'network_only') throw Error('BLUETOOTH_NOT_READY: 已停用蓝牙键鼠');
       if(session)this.preparedInbound.set(peer,session);
-      this.consent.require(peer.remote.id, peer.info?.name, 'input');
-      if (a.screen === true) this.consent.require(peer.remote.id, peer.info?.name, 'screen');
+      const needs=required(a.screen===true?'remoteDesktop':a.touchpad?'touchpad':'sharedMouse');
+      const denied=needs.filter(k=>!this.consent.allowed(peer.remote.id,k));
+      if(denied.length)throw Error('CONSENT_DENIED: 被控设备未允许'+denied.map(k=>labels[k]).join('、'));
       await this.refreshCapabilities();
       this.checkInbound(generation,peer,session);
       this.authorize(peer, 'input', bluetooth);
       if (bluetooth && this.inputTransport.preference(peer.remote.id) === 'network_only') throw Error('BLUETOOTH_NOT_READY: 已停用蓝牙键鼠');
-      if (a.screen === true) this.authorize(peer, 'screen');
+      for(const key of needs)if(key!=='input')this.authorize(peer,key);
       if (a.pointer === true && masterSelection(this) && masterSelection(this).id !== peer.remote.id) throw Error('CONTROL_CONFLICT: 只有本组选择的主控鼠标可以跨屏控制');
       if (this.owner && this.owner.id !== peer.remote.id && this.owner.until > Date.now()) throw new Error('CONTROL_CONFLICT: 设备正在被其他来源控制');
       if (method === 'prepare') return { ready: true };
@@ -442,25 +472,25 @@ export class Service extends EventEmitter {
       if (typeof a.text !== 'string' || a.text.length > 100000) throw new Error('文本过长');
       return this.native.call('text', a);
     }
-    if (method === 'screen') { const generation=this.inboundGeneration; this.authorize(peer, 'screen'); if (this.capturing) throw new Error('屏幕正在捕获'); this.capturing = true; this.screenViewers.set(peer.remote.id, Date.now() + 4000); try { const frame = await this.native.call('screen'); this.checkInbound(generation,peer); this.authorize(peer, 'screen'); return frame; } catch (e) { this.screenViewers.delete(peer.remote.id); throw e; } finally { this.capturing = false; } }
+    if (method === 'screen') { const generation=this.inboundGeneration; this.authorizeFeature(peer,'screenView'); if (this.capturing) throw new Error('屏幕正在捕获'); this.capturing = true; this.screenViewers.set(peer.remote.id, Date.now() + 4000); try { const frame = await this.native.call('screen'); this.checkInbound(generation,peer); this.authorizeFeature(peer,'screenView'); return frame; } catch (e) { this.screenViewers.delete(peer.remote.id); throw e; } finally { this.capturing = false; } }
     if(method==='clipboard-sync'){if(!this.clipboardSync.allowed(peer.remote.id))throw Error('剪贴板共享未授权');await this.clipboardSync.inventory(peer,a.ids);return {latest:this.clipboardSync.latest};}
-    if (method === 'clipboardGet') { this.authorize(peer, 'clipboard'); return this.snapshotClipboard(false); }
+    if (method === 'clipboardGet') { this.authorizeFeature(peer,'clipboard'); return this.snapshotClipboard(false); }
     if (method === 'stage-preview') return this.staging.applyPreview(peer,a.preview);
     if (method === 'stage-offer') return this.staging.accept(peer,a);
-    if (method === 'stage-status') {this.authorize(peer,'clipboard');return this.staging.available(peer,a.id);}
-    if (method === 'stage-begin') {this.authorize(peer,'clipboard');return this.staging.begin(peer,a.id,a.resume===true);}
+    if (method === 'stage-status') {this.authorizeFeature(peer,'fileTransfer');return this.staging.available(peer,a.id);}
+    if (method === 'stage-begin') {this.authorizeFeature(peer,'fileTransfer');return this.staging.begin(peer,a.id,a.resume===true);}
     if (method === 'stage-complete') return this.staging.complete(peer,a.id);
     if (method === 'stage-cancel') return this.staging.remoteCancel(peer,a.id);
     if (method === 'stage-failed') return this.staging.failed(peer,a.id,a.error);
     if (method === 'stage-receipt') return this.staging.receipt(peer,a.id);
     if (method === 'stage-retract') return this.staging.retract(peer,a.session);
-    if (method === 'fileChunk') { this.authorize(peer, 'clipboard'); return this.fileChunk(a,peer.remote.id); }
-    if (method === 'paste') { this.requireOwner(peer); this.authorize(peer, 'clipboard'); if (this.pasting) throw new Error('正在准备粘贴'); this.pasting = true; try { await this.materialize({ ...this.validateOffer(a.offer), source: a.offer.source }); this.requireOwner(peer); this.authorize(peer, 'clipboard'); await this.native.call('paste'); return {}; } finally { this.pasting = false; } }
-    if (method === 'shutdown') { this.authorize(peer, 'shutdown'); if (this.shutdownAt) throw new Error('已有待执行关机'); this.shutdownAt = Date.now() + 30000; this.shutdownTimer = setTimeout(() => { this.shutdownAt = null; this.native.call('shutdown').catch(e => this.log('关机未执行：' + e.message)); }, 30000); this.log('收到关机请求，30 秒内可取消'); return { at: this.shutdownAt }; }
+    if (method === 'fileChunk') { this.authorizeFeature(peer,'fileTransfer'); return this.fileChunk(a,peer.remote.id); }
+    if (method === 'paste') { this.requireOwner(peer); this.authorizeFeature(peer,'dragFiles'); if (this.pasting) throw new Error('正在准备粘贴'); this.pasting = true; try { await this.materialize({ ...this.validateOffer(a.offer), source: a.offer.source }); this.requireOwner(peer); this.authorizeFeature(peer,'clipboard'); await this.native.call('paste'); return {}; } finally { this.pasting = false; } }
+    if (method === 'shutdown') { this.authorizeFeature(peer,'shutdown'); if (this.shutdownAt) throw new Error('已有待执行关机'); this.shutdownRequester=peer.remote.id; this.shutdownAt = Date.now() + 30000; this.shutdownTimer = setTimeout(() => { this.shutdownAt = null; this.native.call('shutdown').catch(e => this.log('关机未执行：' + e.message)); }, 30000); this.log('收到关机请求，30 秒内可取消'); return { at: this.shutdownAt }; }
     if (method === 'cancelShutdown') { this.cancelShutdown(); return {}; }
     throw new Error('不支持的操作');
   }
-  cancelShutdown() { clearTimeout(this.shutdownTimer); this.shutdownAt = null; this.emit('change'); }
+  cancelShutdown() { clearTimeout(this.shutdownTimer); this.shutdownRequester=null; this.shutdownAt = null; this.emit('change'); }
   async refreshCapabilities() {
     if (this.capabilityRefresh) return this.capabilityRefresh;
     this.capabilityRefresh = this.native.call('capabilities').then(caps => {
@@ -692,13 +722,24 @@ export class Service extends EventEmitter {
     const p = this.getPeer(this.active);
     if (e.kind === 'move') {
       const width = p.info?.capabilities?.width || 1920, height = p.info?.capabilities?.height || 1080;
-      this.position.x = Math.max(0, Math.min(1, this.position.x + e.dx * (p.info?.capabilities?.mouseFeel===1 ? mouseRecords(this)[this.active]?.settings.sensitivity??1:1) / width)); this.position.y = Math.max(0, Math.min(1, this.position.y + e.dy * (p.info?.capabilities?.mouseFeel===1 ? mouseRecords(this)[this.active]?.settings.sensitivity??1:1) / height));
+      let {dx, dy} = e;
+      if (![dx, dy].every(Number.isFinite)) return;
+      if (p.info?.platform === 'android' && !session?.game) {
+        // A discontinuity in an absolute pointing device or a backed-up
+        // capture pipe must not cross a whole phone (or trigger a return).
+        const limit = Math.min(width, height) / 8;
+        const distance = Math.hypot(dx, dy);
+        if (distance > limit) { dx *= limit / distance; dy *= limit / distance; }
+      }
+      const sensitivity = p.info?.capabilities?.mouseFeel === 1 ? mouseRecords(this)[this.active]?.settings.sensitivity ?? 1 : 1;
+      this.position.x = Math.max(0, Math.min(1, this.position.x + dx * sensitivity / width));
+      this.position.y = Math.max(0, Math.min(1, this.position.y + dy * sensitivity / height));
       const intent=this.controlIntent;
       if(intent?.fromSession===this.activeSession && intent.edgeTrigger && !intent.committed && !this.positionTouches(intent.edge,width,height))this.cancelPendingEdge();
       // The per-peer input queue coalesces movement and adapts its rate. Enqueue
       // immediately so clicks remain behind their position and switching peers
       // cannot redirect an old pending move to a newly selected device.
-      await p.request('input', { kind: 'move', ...this.position, dx: e.dx, dy: e.dy }); return;
+      await p.request('input', { kind: 'move', ...this.position, dx, dy }); return;
     }
     if (e.kind === 'key') {
       if (e.down) this.keys.add(e.code); else this.keys.delete(e.code);
@@ -842,9 +883,14 @@ export class Service extends EventEmitter {
         check();
         await this.access.check(p, { id, edge, capture, newSession, fallbackAccepted, screen, transport }); check();
         const args = { newSession, fallbackAccepted, screen, pointer:capture, edge, edgeSession:intent.edgeSession, ...(autoGame ? { autoGame:true } : {}), ...(transport === 'bluetooth' ? { inputTransport:transport } : {}) };
+        // Anchor the system mouse in the reliable acquire request. A first
+        // Datagram could otherwise be lost or superseded by a raw movement.
+        if (capture && transport === 'network' && p.info?.platform === 'android')
+          args.pointerEntry = this.entryPosition(edge, transition?.position);
         if (p.info?.capabilities?.controlPrepare) { await p.request('prepare', args); check(); }
         const leaseStart = Date.now();
         const capabilities = await p.request('acquire', args); intent.acquired = true; check();
+        intent.pointerPositioned = !!args.pointerEntry && capabilities?.pointerPositioned === true;
         intent.gameDetected=autoGame && capabilities?.gameActive===true;
         intent.notifyHere=capabilities?.notifyHere;
         if (transport === 'bluetooth') intent.leaseUntil = leaseStart + 3500;
@@ -883,7 +929,7 @@ export class Service extends EventEmitter {
         await p.request('external-input', { id, session:intent.edgeSession, input:event }, 3000);
       });
       if (transport === 'network' && p.inputScheduler?.pacing) p.inputScheduler.pacing.floor = MOTION_INTERVAL.min;
-      if (capture && transport === 'network') await p.request('input', { kind: 'move', ...this.position });
+      if (capture && transport === 'network' && !intent.pointerPositioned) await p.request('input', { kind: 'move', ...this.position });
       check(); if (capture) await this.native.call('mode', { remote: true, ...(transport === 'bluetooth' ? { inputTransport:transport } : {}) }); check();
       if (transport === 'network') for(const code of intent.carriedKeys||[]){await p.request('input',{kind:'key',code,down:true});this.keys.add(code);check();}
       intent.committed=true;this.edge.reset();
@@ -970,6 +1016,14 @@ export class Service extends EventEmitter {
     return this.getPeer(id).request('paste', { offer: this.clipboard }, 120000);
   }
   async tick() {
+    if (this.native.mediaChecks) {
+      // Only live outbound streams need revocation checks. An idle listener
+      // and a device playing another machine's audio are not capturing.
+      const hosts = [...this.audioSharing.hosts].filter(([,entry])=>entry.host?.streaming);
+      const check = key => this.native.checkMedia(key).catch(e=>this.log(e.message));
+      if (this.videoHost.sessions.size || this.owner?.screen || hosts.some(([key])=>key.startsWith('out:'))) void check('screen');
+      if (hosts.some(([key])=>key.startsWith('mic:'))) void check('microphone');
+    }
     this.audioSharing.tick();
     this.staging.tick().catch(()=>{});
     this.access.poll().catch(()=>{});

@@ -64,7 +64,7 @@ final class GroupConsentProbe {
       check(service.consent.allowed(b.id, "screen"), "restriction cannot affect another computer");
       service.revokeConsent(a.id);
       DeviceConsent reloaded = new DeviceConsent(prefs.getString("device_grants", "{}"));
-      for (String key : DeviceConsent.KEYS) check(!reloaded.allowed(a.id, key), "explicit revocation survives restart " + key);
+      for (String key : PermissionPolicy.ALL) check(!reloaded.allowed(a.id, key), "explicit revocation survives restart " + key);
       check(reloaded.allowed(b.id, "input"), "other computer remains allowed after reload");
       boolean denied = false;
       try { service.consent.require(a.id, "revoked fixture", "input"); }
@@ -75,6 +75,8 @@ final class GroupConsentProbe {
       check(pending != null && pending.id.equals(a.id), "explicit request can restore revoked access");
       service.decideConsent(pending, true, Wire.obj("input", true, "screen", false, "clipboard", false));
       check(service.consent.allowed(a.id, "input") && !service.consent.allowed(a.id, "screen"), "restored selection preserves partial restrictions");
+      check(!service.consent.allowed(a.id,"audio") && !java.util.Arrays.asList(PermissionPolicy.ALL).contains("playback") &&
+          !service.consent.allowed(a.id,"microphone"), "restoring input must leave all audio revocations intact");
       service.setAllowed("input", false);
       JSONObject restricted = service.handle(b, "permission-status", Wire.obj());
       check(restricted.getJSONObject("permissions").getJSONObject("input").getBoolean("peerAllowed") &&

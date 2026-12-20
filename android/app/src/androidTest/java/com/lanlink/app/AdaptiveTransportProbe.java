@@ -8,6 +8,11 @@ import org.json.JSONObject;
 final class AdaptiveTransportProbe {
   static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
   static String run() throws Exception {
+    check(BulkTransfer.mediaBudget(4000000,false)==8*BulkTransfer.MIB,"healthy video leaves file capacity");
+    check(BulkTransfer.mediaBudget(4000000,true)==75000,"congested video protects feedback");
+    check(BulkTransfer.mediaBudget(500000,false)==9375,"weak links preserve small records");
+    check(BulkTransfer.requestedRate(Wire.obj())==32*BulkTransfer.MIB,"legacy file ceiling");
+    check(BulkTransfer.requestedRate(Wire.obj("maxRate",128*BulkTransfer.MIB))==BulkTransfer.MAX_RATE,"fast file ceiling");
     long[] clock={1000};
     QuicMotion.Sender sender=new QuicMotion.Sender(()->clock[0]);
     QuicMotion.Receiver receiver=new QuicMotion.Receiver();

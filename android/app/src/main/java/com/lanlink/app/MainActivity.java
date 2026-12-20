@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
 
   private void dismissPopupPage() {
     if (popupDialog == null) return;
+    peerKeepAliveRows.clear();
     Dialog previous = popupDialog; popupDialog = null;
     previous.setOnDismissListener(null); previous.dismiss();
   }
@@ -159,6 +160,9 @@ public class MainActivity extends Activity {
   private Dialog permissionDialog;
   private Dialog backgroundGuide;
   private TextView backgroundGuideStatus;
+  private final Map<String, TextView> peerKeepAliveRows = new HashMap<>();
+  private final Map<String, Switch> keepAliveSwitches = new HashMap<>();
+  private boolean syncingKeepAlive;
   private String permissionDialogKey = "";
   private String consentRequestId = "";
   private final Map<Button, java.util.function.BooleanSupplier> permissionRows = new HashMap<>();
@@ -691,7 +695,7 @@ public class MainActivity extends Activity {
       if (logFile != null) pendingLogExport = new File(getCacheDir(), logFile);
       incompleteLogs = state.getBoolean("incompleteLogs");
     }
-    startForegroundService(new Intent(this, LinkService.class));
+    startForegroundService(new Intent(this, LinkService.class).setAction(KeepAlive.OPEN));
     renderPage();
     if (Build.VERSION.SDK_INT >= 33
         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -1092,6 +1096,7 @@ public class MainActivity extends Activity {
             + ":" + service.shell.shizukuReady()
             + ":" + (service.shizuku == null ? "" : service.shizuku.status())
             + ":" + service.shell.backend()
+            + ":" + keepAliveStatus(service)
             + ":"
             + service.shell.ready()
             + ":"
@@ -1188,6 +1193,11 @@ public class MainActivity extends Activity {
       if (service != null && service.shell.ready())
         permissions.addView(ui.text(Language.t("当前控制通道：") + (service.shell.backend().equals("shizuku") ? "Shizuku" : "ADB"), 12, Ui.MUTED));
     }
+    ui.line(permissions);
+    String keepStatus=keepAliveStatus(service);
+    permissions.addView(authorizationRow("settings",Language.t("增强保活"),
+        Language.t("授权成功后自动开启，可随时关闭"),Language.t(keepStatus),
+        "保活正常".equals(keepStatus),()->showBackgroundGuide(null)));
     layout.addView(permissions);
     ui.gap(layout, 16);
     LinearLayout glowCard=ui.card(),glowRow=ui.row();glowRow.addView(ui.text(Language.t("键鼠切换边缘光效"),14,Ui.INK),new LinearLayout.LayoutParams(0,-2,1));
@@ -1222,8 +1232,6 @@ public class MainActivity extends Activity {
             }));
     ui.line(options);
     options.addView(ui.item("link", Language.t("使用说明"), Language.t("配对、授权与常见问题"), null, this::showUsage));
-    ui.line(options);
-    options.addView(ui.item("settings", Language.t("后台运行与自启动"), Language.t("设置省电白名单，减少后台连接中断"), null, () -> showBackgroundGuide(null)));
     layout.addView(options);
     clipboardSettingsCard();
     arrangeSettingsColumns(identity, permissions, glowCard, options);
@@ -1330,13 +1338,61 @@ public class MainActivity extends Activity {
 
     LinearLayout body = informationDialogBody(dialog, "开发者选项", "返回");
     LinearLayout card = ui.card();
+    card.addView(ui.button(Language.t("麦克风测试"), false, () -> showMicrophoneTest(preferences)));
     card.addView(ui.button(Language.t("关闭开发者选项"), false, () -> {
+      LinkService service = LinkService.instance;
+      if (service != null && service.audioSharing != null) service.audioSharing.setMicrophoneTesting(false);
       preferences.edit().putBoolean("developer_options", false).apply();
       entry.setVisibility(View.GONE);
       dialog.dismiss();
     }));
     body.addView(card);
     dialog.show();
+  }
+
+  private void showMicrophoneTest(SharedPreferences preferences) {
+    if (!preferences.getBoolean("developer_options", false)) return;
+    LinkService s = LinkService.instance;
+    if (s == null || s.audioSharing == null) { toast("设备服务尚未就绪"); return; }
+    AudioSharing audio = s.audioSharing;
+    Dialog dialog = new Dialog(this, Ui.dialogTheme());
+    sheets.add(dialog);
+    LinearLayout body = informationDialogBody(dialog, "麦克风测试", "返回开发者选项");
+    Runnable refresh = new Runnable() {
+      String stamp = "";
+      public void run() {
+        if (!dialog.isShowing()) return;
+        if (s != LinkService.instance || !preferences.getBoolean("developer_options",false)) {
+          dialog.dismiss();
+          return;
+        }
+        boolean testing = audio.microphoneTesting(), allowed = s.allowed("microphone");
+        boolean granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        String next = testing + ":" + allowed + ":" + granted + (testing ? audio.rows().toString() : "");
+        if (!stamp.equals(next)) {
+          stamp = next;
+          body.removeAllViews();
+          body.addView(ui.text(Language.t("请在两端开启测试。已有授权和路由会生效，重启应用后测试关闭。"),13,Ui.MUTED));
+          body.addView(ui.button(Language.t(testing?"停止麦克风测试":"开启本次麦克风测试"),false,()->{
+            audio.setMicrophoneTesting(!testing);
+            main.removeCallbacks(this);
+            run();
+          }));
+          if (testing) {
+            body.addView(ui.button(Language.t(allowed?"禁止转发本机麦克风":"允许转发本机麦克风"),false,()->s.setAllowed("microphone",!allowed)));
+            if (allowed && !granted) body.addView(ui.button(Language.t("授权录音"),false,MainActivity.this::requestMicrophoneIfNeeded));
+            new AudioPanel(MainActivity.this,ui,audio,true,a->MainActivity.this.run(()->{
+              audio.change(a,null);
+              main.post(()->toast("音频设置已保存"));
+            })).render(body);
+          }
+        }
+        main.postDelayed(this,750);
+      }
+    };
+    dialog.setOnDismissListener(ignored -> { main.removeCallbacks(refresh); sheets.remove(dialog); });
+    dialog.show();
+    refresh.run();
   }
 
   private LinearLayout informationDialogBody(Dialog dialog, String title, String backLabel) {
@@ -1734,6 +1790,7 @@ public class MainActivity extends Activity {
     }
     layout.addView(ui.text(Language.t("同组设备默认允许全部功能，无需首次确认。可单独关闭某台设备的功能；离线设备的设置也会保存。系统 ADB / Root 权限仍需单独配置。"), 13, Ui.MUTED));
     ui.gap(layout, 16);
+    peerKeepAliveRows.clear();
     JSONObject known = service.authorizationDevices();
     ArrayList<String> ids = new ArrayList<>();
     Iterator<String> iterator = known.keys();
@@ -1751,11 +1808,16 @@ public class MainActivity extends Activity {
               service.peers.containsKey(id) ? Language.t("在线 · 可随时编辑授权") : Language.t("离线 · 可提前设置授权"),
               null,
               null));
+      TextView background = ui.text(peerKeepAlive(service,id,info.optString("platform")),12,Ui.MUTED);
+      background.setTag(info.optString("platform"));
+      peerKeepAliveRows.put(id,background);
+      card.addView(background);
       TextView grantSummary = ui.text(deviceGrantSummary(service, id), 13, Ui.MUTED);
       card.addView(grantSummary);
-      String[] names = {Language.t("键鼠标操作"), Language.t("屏幕共享"), Language.t("剪贴板文件共享")};
-      for (int i = 0; i < DeviceConsent.KEYS.length; i++) {
-        final String key = DeviceConsent.KEYS[i];
+      card.addView(ui.text(Language.t("扬声器转发允许此设备接收本机播放的声音。"),12,Ui.MUTED));
+      String[] names = {Language.t("键鼠标操作"), Language.t("屏幕共享"), Language.t("剪贴板文件共享"), Language.t("扬声器转发")};
+      for (int i = 0; i < PermissionPolicy.VISIBLE.length; i++) {
+        final String key = PermissionPolicy.VISIBLE[i];
         ui.line(card);
         LinearLayout row = ui.row();
         row.addView(ui.text(names[i], 14, Ui.INK), new LinearLayout.LayoutParams(0, -2, 1));
@@ -1796,11 +1858,16 @@ public class MainActivity extends Activity {
     settingsFooter();
   }
 
+  private void requestMicrophoneIfNeeded() {
+    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+      requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},633);
+  }
+
   private String deviceGrantSummary(LinkService service, String id) {
     if (!service.consent.hasGrant(id)) return Language.t("组内默认 · 全部允许");
     int count = 0;
-    for (String key : DeviceConsent.KEYS) if (service.consent.allowed(id, key)) count++;
-    return count == 0 ? Language.t("已保存 · 暂不允许任何功能") : count == DeviceConsent.KEYS.length ? Language.t("已保存 · 全部授权") : Language.t("已保存 · 有限授权（") + count + "/" + DeviceConsent.KEYS.length + "）";
+    for (String key : PermissionPolicy.VISIBLE) if (service.consent.allowed(id, key)) count++;
+    return count == 0 ? Language.t("已保存 · 暂不允许任何功能") : count == PermissionPolicy.VISIBLE.length ? Language.t("已保存 · 全部授权") : Language.t("已保存 · 有限授权（") + count + "/" + PermissionPolicy.VISIBLE.length + "）";
   }
 
   private void showUsage() {
@@ -2463,7 +2530,7 @@ public class MainActivity extends Activity {
     if(centerContent==null||!page.equals("center"))return;meters.clear();centerContent.removeAllViews();layout=centerContent;centerSignature=centerKey();
     if(centerSelection.equals("audio")){
       LinkService s=LinkService.instance;
-      if(s!=null&&s.audioSharing!=null)new AudioPanel(this,ui,s.audioSharing,a->run(()->{
+      if(s!=null&&s.audioSharing!=null)new AudioPanel(this,ui,s.audioSharing,false,a->run(()->{
         s.audioSharing.change(a,null);
         main.post(()->{toast("音频设置已保存");if(centerSelection.equals("audio"))refreshCenter();});
       })).render(layout);
@@ -3396,9 +3463,11 @@ public class MainActivity extends Activity {
     ui.gap(box, 8);
     if (request.explicit) {
       box.addView(ui.text(Language.t("来自 ") + request.name + Language.t(" 的权限设置请求"), 14, Ui.INK));
+      for (String need : request.needs)
+        if (Arrays.asList(PermissionPolicy.VISIBLE).contains(need)) box.addView(ui.text(Language.t(PermissionPolicy.label(need)),14,Ui.INK));
       box.addView(ui.button(Language.t("开启本机权限并允许请求设备"), true, () -> run(() -> {
         if (s.permissionNotice.peek(System.currentTimeMillis()) != request) throw new java.io.IOException("请求已结束，请重新打开权限引导");
-        for (String need : request.needs) if (Arrays.asList(DeviceConsent.KEYS).contains(need)) {
+        for (String need : request.needs) if (Arrays.asList(PermissionPolicy.VISIBLE).contains(need)) {
           s.setAllowed(need, true);
           if (!request.peer.equals(s.deviceId)) s.setDevicePermission(request.peer, need, true);
         }
@@ -3493,7 +3562,7 @@ public class MainActivity extends Activity {
                           || s.allowed("screen") && s.screenReady())
                       && (!request.needs.contains("clipboard") || s.allowed("clipboard"));
               if (request.explicit) for (String need : request.needs)
-                if (Arrays.asList(DeviceConsent.KEYS).contains(need) && !request.peer.equals(s.deviceId)) ready &= s.consent.allowed(request.peer, need);
+                if (Arrays.asList(PermissionPolicy.VISIBLE).contains(need) && !request.peer.equals(s.deviceId)) ready &= s.consent.allowed(request.peer, need);
               if (!ready) {
                 toast(Language.t("仍有权限未开启，请完成上方设置"));
                 return;
@@ -3544,13 +3613,14 @@ public class MainActivity extends Activity {
     LinearLayout box = sheet(Language.t("设备授权确认"));
     Dialog dialog = (Dialog) box.getTag();
     consentDialog = dialog;
-    box.addView(ui.text(request.name + Language.t(" 希望控制这台手机。默认允许全部功能，可在高级选项中调整。"), 15, Ui.INK));
+    box.addView(ui.text(request.name + Language.t(" 希望控制这台手机。仅修改下方列出的权限。"), 15, Ui.INK));
     Map<String, CheckBox> choices = new LinkedHashMap<>();
-    LinearLayout advanced = ui.column(); advanced.setVisibility(View.GONE);
+    LinearLayout advanced = ui.column(); advanced.setVisibility(View.VISIBLE);
     box.addView(ui.button(Language.t("高级选项"), false, () -> advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));
     box.addView(advanced);
     String[] labels = {Language.t("键鼠标操作"), Language.t("屏幕共享"), Language.t("剪贴板文件共享")};
     for (int i = 0; i < DeviceConsent.KEYS.length; i++) {
+      if (!request.keys.contains(DeviceConsent.KEYS[i])) continue;
       CheckBox check = new CheckBox(this);
       check.setText(labels[i]);
       check.setTextColor(Ui.INK);
@@ -3632,7 +3702,16 @@ public class MainActivity extends Activity {
 
   private void refreshBackgroundGuide(LinkService service) {
     if (service == null || service.backgroundRecovery == null) return;
-    if (backgroundGuideStatus != null) backgroundGuideStatus.setText(backgroundStatus());
+    if ("permissions".equals(page)) {
+      for (Map.Entry<String,TextView> entry:peerKeepAliveRows.entrySet()) {
+        TextView row=entry.getValue();
+        row.setText(peerKeepAlive(service,entry.getKey(),String.valueOf(row.getTag())));
+      }
+    }
+    if (backgroundGuideStatus != null) {
+      backgroundGuideStatus.setText(backgroundStatus());
+      syncKeepAlive(service);
+    }
     if (!resumed || !alive || isFinishing() || !hasWindowFocus() || backgroundGuide != null
         || permissionDialog != null || consentDialog != null || pairDialog != null || viewer != null
         || !sheets.isEmpty() || service.consent.peek() != null
@@ -3641,13 +3720,69 @@ public class MainActivity extends Activity {
     if (pending != null) showBackgroundGuide(pending);
   }
 
+  private String peerKeepAlive(LinkService service,String id,String platform) {
+    Wire peer=service.peers.get(id);
+    if (peer!=null && peer.info!=null) platform=peer.info.optString("platform",platform);
+    return Language.t(KeepAlive.peerStatus(platform,peer!=null && peer.connected?service.peerAccess.get(id):null));
+  }
+
+  private String keepAliveStatus(LinkService service) {
+    return KeepAlivePolicy.status("android",service==null || service.keepAlive==null?null:service.keepAlive.localChecks());
+  }
+
+  private void syncKeepAlive(LinkService service) {
+    if (service.keepAlive==null) return;
+    syncingKeepAlive=true;
+    try {
+      for (Map.Entry<String,Switch> entry:keepAliveSwitches.entrySet()) {
+        String key=entry.getKey();
+        Switch toggle=entry.getValue();
+        toggle.setEnabled(KeepAlive.ENABLED.equals(key) || service.keepAlive.choice(KeepAlive.ENABLED));
+        toggle.setChecked(service.keepAlive.choice(key));
+      }
+    } finally { syncingKeepAlive=false; }
+  }
+
+  private void keepAliveSwitch(LinearLayout box,String key,String label) {
+    LinearLayout row=ui.row();
+    row.addView(ui.text(label,14,Ui.INK),new LinearLayout.LayoutParams(0,-2,1));
+    Switch toggle=new Switch(this);
+    toggle.setContentDescription(label);
+    keepAliveSwitches.put(key,toggle);
+    toggle.setOnCheckedChangeListener((button,on)->{
+      LinkService s=LinkService.instance;
+      if (syncingKeepAlive || s==null || s.keepAlive==null) return;
+      s.keepAlive.change(key,on);
+      syncKeepAlive(s);
+      if (backgroundGuideStatus!=null) backgroundGuideStatus.setText(backgroundStatus());
+    });
+    row.addView(toggle);
+    box.addView(row);
+  }
+
   private String backgroundStatus() {
-    JSONObject policy = BackgroundRecovery.readPolicy(this);
-    String battery = policy.optBoolean("batteryExempt")
-        ? Language.t("省电白名单：已加入") : Language.t("省电白名单：尚未加入");
-    String restricted = policy.optBoolean("backgroundRestricted")
-        ? Language.t("后台运行：系统当前有限制") : Language.t("后台运行：未检测到系统限制");
-    return battery + "\n" + restricted + "\n" + Language.t("自启动：请在系统设置中确认");
+    LinkService s=LinkService.instance;
+    if (s==null || s.keepAlive==null) return Language.t("服务正在启动…");
+    Map<String,Boolean> checks=s.keepAlive.localChecks();
+    StringBuilder status=new StringBuilder(Language.t(KeepAlivePolicy.status("android",checks)));
+    for (String key:PermissionPolicy.KEEP_ALIVE) {
+      if ("enabled".equals(key)) continue;
+      boolean ready=Boolean.TRUE.equals(checks.get(key));
+      String label;
+      switch(key){
+        case "foreground": label="前台服务"; break;
+        case "notification": label="常驻通知"; break;
+        case "battery": label="省电白名单"; break;
+        case "background": label="后台运行无限制"; break;
+        case "recovery": label="异常退出自动恢复"; break;
+        case "boot": label=!ready && s.keepAlive.choice(KeepAlive.ENABLED) && s.keepAlive.choice(KeepAlive.BOOT)
+            ? "开机自动启动（待重启验证）" : "开机自动启动"; break;
+        case "channel": label=ready?"授权通道已连接":"等待授权通道连接"; break;
+        default: continue;
+      }
+      status.append(ready?"\n✓  ":"\n○  ").append(Language.t(label));
+    }
+    return status.toString();
   }
 
   private void showBackgroundGuide(JSONObject recovery) {
@@ -3661,7 +3796,7 @@ public class MainActivity extends Activity {
     dialog.setCanceledOnTouchOutside(false);
     dialog.setOnDismissListener(ignored -> {
       sheets.remove(dialog);
-      if (backgroundGuide == dialog) { backgroundGuide = null; backgroundGuideStatus = null; }
+      if (backgroundGuide == dialog) { backgroundGuide = null; backgroundGuideStatus = null; keepAliveSwitches.clear(); }
     });
     if (recovery != null) {
       String message;
@@ -3673,6 +3808,14 @@ public class MainActivity extends Activity {
       box.addView(ui.text(Language.t(message), 14, Ui.INK));
       ui.gap(box, 14);
     }
+    if (service!=null && service.keepAlive!=null) {
+      keepAliveSwitch(box,KeepAlive.ENABLED,Language.t("增强保活"));
+      keepAliveSwitch(box,KeepAlive.BOOT,Language.t("开机自动启动"));
+      keepAliveSwitch(box,KeepAlive.RECOVERY,Language.t("异常退出自动恢复"));
+      syncKeepAlive(service);
+      box.addView(ui.text(Language.t("系统回收后尝试恢复协作服务。主动停止后不会自动重启，也不会恢复控制或录屏会话。"),12,Ui.MUTED));
+      ui.gap(box,12);
+    }
     box.addView(ui.title(Build.MANUFACTURER + " · " + Build.MODEL, 16));
     ui.gap(box, 10);
     box.addView(ui.text(BackgroundRecovery.guidance(), 14, Ui.MUTED));
@@ -3680,6 +3823,12 @@ public class MainActivity extends Activity {
     backgroundGuideStatus = ui.text(backgroundStatus(), 13, Ui.MUTED);
     box.addView(backgroundGuideStatus);
     ui.gap(box, 16);
+    box.addView(ui.button(Language.t("设置常驻通知"),false,()->{
+      try { startActivity(new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()).putExtra(Settings.EXTRA_CHANNEL_ID,"lanlink")); }
+      catch (RuntimeException unavailable) { toast(Language.t("无法打开系统设置，请手动进入 LanLink 应用信息进行设置")); }
+    }));
+    ui.gap(box,10);
     box.addView(ui.button(Language.t("设置电池使用限制"), true, () -> {
       if (!BackgroundRecovery.openBatterySettings(this)) toast(Language.t("无法打开系统设置，请手动进入 LanLink 应用信息进行设置"));
     }));

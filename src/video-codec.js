@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { decoderSlots } from './video-slots.js';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -193,13 +194,30 @@ export function createDecoder(exe, onFrame, onError, raw) {
     : ['-c:v', 'mjpeg', '-threads:v', '1', '-q:v', '3', '-f', 'image2pipe'];
   // Frame threading retains reference frames before output. One decode thread
   // with slice threading presents immediately, including a static final frame.
-  const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-thread_type', 'slice', '-f', 'h264', '-i', 'pipe:0', '-an', ...output, '-fps_mode', 'passthrough', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const size = raw && raw.width * raw.height * 4;
+  const slots = raw?.borrow ? decoderSlots(size,onFrame) : null;
+  const args = ['-hide_banner', '-loglevel', 'error', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-thread_type', 'slice', '-f', 'h264', '-i', 'pipe:0', '-an', ...output, '-fps_mode', 'passthrough', '-flush_packets', '1', 'pipe:1'];
+  const hardware = !!slots && raw.hardware === true;
+  if(hardware){
+    args.splice(args.indexOf('-i'),0,'-hwaccel','d3d11va');
+    // Normalize NV12 before scaling so software and GPU use the same matrix.
+    const filter=args.indexOf('-vf')+1;
+    args[filter]='format=yuv420p,'+args[filter];
+  }
+  let p;
+  try {
+    p = spawn(slots ? slots.exe : exe, slots ? [slots.id, String(size), exe, ...args] : args,
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch(e) { slots?.close(); throw e; }
   let diagnostic = '';
   p.stderr.setEncoding('utf8').on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1024); });
-  let stopped = false, needKey = true, blockedAt = 0;
+  let stopped = false, needKey = true, blockedAt = 0, warming = hardware;
   p.stdin.on('drain', () => { blockedAt = 0; });
-  const parser = raw ? new RawFrameParser(raw.width * raw.height * 4, onFrame) : new JpegParser(onFrame);
-  p.stdout.on('data', d => { if (!stopped) try { parser.push(d); } catch (e) { onError(e); } });
+  const parser = slots || (raw ? new RawFrameParser(size, onFrame) : new JpegParser(onFrame));
+  p.stdout.on('data', d => { if (!stopped) try {
+    parser.push(d);
+    if (slots?.started) warming = false;
+  } catch (e) { onError(e); } });
   p.stdin.on('error', () => {});
   p.on('error', e => { if (!stopped) onError(e); });
   // Wait for stdout/stderr to drain. Keep the diagnostic out of the UI message.
@@ -208,12 +226,13 @@ export function createDecoder(exe, onFrame, onError, raw) {
       cause: Error(`FFmpeg ${signal ?? code}: ${diagnostic.trim()}`)
     }));
   });
-  return { push(frame) { if (stopped || p.stdin.destroyed || !p.stdin.writable) return false; // A byte limit alone would reject the first key frames of a high-rate stream
+  return { native: !!slots, hardware, pid:p.pid, get codecPid(){return slots ? slots.pid : p.pid;},
+    push(frame) { if (stopped || p.stdin.destroyed || !p.stdin.writable) return false; // A byte limit alone would reject the first key frames of a high-rate stream
     // while the decoder is still starting. Input is stale once it has stayed
-    // undrained for 200 ms, or when far more than one picture is waiting.
-    if (p.stdin.writableLength > 2 * 1024 * 1024 || blockedAt && performance.now() - blockedAt > 200 && p.stdin.writableLength > 256 * 1024) { needKey = true; return false; } if (needKey && !frame.key) return false; needKey = false;
+    // undrained for 200 ms (500 ms for GPU initialization) or exceeds 2 MiB.
+    if (p.stdin.writableLength > 2 * 1024 * 1024 || blockedAt && performance.now() - blockedAt > (warming ? 500 : 200) && p.stdin.writableLength > 256 * 1024) { needKey = true; return false; } if (needKey && !frame.key) return false; needKey = false;
     // The authenticated channel already delimits access units. Preserve that
     // boundary in FFmpeg's byte stream so its parser need not await another image.
     if (!p.stdin.write(Buffer.concat([frame.data, accessUnitEnd]))) blockedAt ||= performance.now(); return true;
-  }, close() { stopped = true; parser.buffer = Buffer.alloc(0); return stopVideoProcess(p); } };
+  }, close() { stopped = true; if(slots)slots.close();else parser.buffer = Buffer.alloc(0); return stopVideoProcess(p); } };
 }

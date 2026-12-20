@@ -19,6 +19,9 @@ local.properties
 Thumbs.db
 native/macos/LanLinkBridge
 native/quic/target/
+native/core/target/
+native/virtual-mic/target/
+native/audio-engine/target/
 android/app/src/main/jniLibs/*/liblanlink_quic.so
 android/app/src/main/jniLibs/*/libc++_shared.so
 runtime/*.dylib

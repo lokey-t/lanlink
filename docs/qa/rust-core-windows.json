@@ -1,0 +1,579 @@
+{
+  "environment": {
+    "os": "Windows 10.0.26300 x64",
+    "cpu": "AMD Ryzen 7 9850X3D",
+    "node": "26.13.1",
+    "encoder": "h264_nvenc",
+    "base": "411eeec + pre-existing workspace changes"
+  },
+  "video": {
+    "encodedMbps": 30,
+    "warmup": 60,
+    "framesPerRun": 240,
+    "order": "ABCCBA",
+    "runs": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "legacy",
+        "frames": 240,
+        "fps": 60.101,
+        "totalCpuMs": 13.672,
+        "rustCpuMs": 0,
+        "nodeCpuMsPerFrame": 5.729,
+        "ffmpegCpuMsPerFrame": 7.943,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.587,
+        "p50Ms": 9.055,
+        "p95Ms": 11.51
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "rust",
+        "frames": 240,
+        "fps": 60.039,
+        "totalCpuMs": 9.245,
+        "rustCpuMs": 1.497,
+        "nodeCpuMsPerFrame": 1.628,
+        "ffmpegCpuMsPerFrame": 6.12,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.558,
+        "p50Ms": 7.318,
+        "p95Ms": 8.4
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "gpu",
+        "frames": 240,
+        "fps": 59.93,
+        "totalCpuMs": 6.641,
+        "rustCpuMs": 0.586,
+        "nodeCpuMsPerFrame": 0.391,
+        "ffmpegCpuMsPerFrame": 5.664,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.557,
+        "p50Ms": 4.884,
+        "p95Ms": 6.385
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "gpu",
+        "frames": 240,
+        "fps": 59.891,
+        "totalCpuMs": 5.729,
+        "rustCpuMs": 0.651,
+        "nodeCpuMsPerFrame": 0.651,
+        "ffmpegCpuMsPerFrame": 4.427,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.529,
+        "p50Ms": 4.778,
+        "p95Ms": 6.723
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "rust",
+        "frames": 240,
+        "fps": 60.016,
+        "totalCpuMs": 8.008,
+        "rustCpuMs": 0.846,
+        "nodeCpuMsPerFrame": 0.586,
+        "ffmpegCpuMsPerFrame": 6.576,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.508,
+        "p50Ms": 6.939,
+        "p95Ms": 7.675
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "mode": "legacy",
+        "frames": 240,
+        "fps": 60.04,
+        "totalCpuMs": 12.174,
+        "rustCpuMs": 0,
+        "nodeCpuMsPerFrame": 5.99,
+        "ffmpegCpuMsPerFrame": 6.185,
+        "outputMiBsAt60": 474.609,
+        "finalStepMeanMs": 0.615,
+        "p50Ms": 8.637,
+        "p95Ms": 10.461
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "legacy",
+        "frames": 240,
+        "fps": 60.152,
+        "totalCpuMs": 16.081,
+        "rustCpuMs": 0,
+        "nodeCpuMsPerFrame": 6.12,
+        "ffmpegCpuMsPerFrame": 9.961,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 1.072,
+        "p50Ms": 12.413,
+        "p95Ms": 16.212
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "rust",
+        "frames": 240,
+        "fps": 59.936,
+        "totalCpuMs": 11.654,
+        "rustCpuMs": 1.953,
+        "nodeCpuMsPerFrame": 1.628,
+        "ffmpegCpuMsPerFrame": 8.073,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 0.903,
+        "p50Ms": 10.591,
+        "p95Ms": 13.543
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "gpu",
+        "frames": 240,
+        "fps": 59.966,
+        "totalCpuMs": 14.648,
+        "rustCpuMs": 3.516,
+        "nodeCpuMsPerFrame": 1.302,
+        "ffmpegCpuMsPerFrame": 9.831,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 0.949,
+        "p50Ms": 9.546,
+        "p95Ms": 11.536
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "gpu",
+        "frames": 240,
+        "fps": 60.024,
+        "totalCpuMs": 13.151,
+        "rustCpuMs": 3.385,
+        "nodeCpuMsPerFrame": 1.432,
+        "ffmpegCpuMsPerFrame": 8.333,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 1.024,
+        "p50Ms": 9.034,
+        "p95Ms": 11.952
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "rust",
+        "frames": 240,
+        "fps": 59.834,
+        "totalCpuMs": 12.956,
+        "rustCpuMs": 2.409,
+        "nodeCpuMsPerFrame": 0.651,
+        "ffmpegCpuMsPerFrame": 9.896,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 0.999,
+        "p50Ms": 10.831,
+        "p95Ms": 14.299
+      },
+      {
+        "width": 2560,
+        "height": 1440,
+        "mode": "legacy",
+        "frames": 240,
+        "fps": 60.048,
+        "totalCpuMs": 18.75,
+        "rustCpuMs": 0,
+        "nodeCpuMsPerFrame": 8.268,
+        "ffmpegCpuMsPerFrame": 10.482,
+        "outputMiBsAt60": 843.75,
+        "finalStepMeanMs": 1.234,
+        "p50Ms": 14.088,
+        "p95Ms": 18.35
+      }
+    ]
+  },
+  "before": [
+    [
+      {
+        "name": "bulk pack",
+        "count": 1000,
+        "medianUs": 236.973,
+        "runs": [
+          247.756,
+          247.838,
+          236.107,
+          236.973,
+          210.999
+        ]
+      },
+      {
+        "name": "bulk unpack",
+        "count": 1000,
+        "medianUs": 120.094,
+        "runs": [
+          135.417,
+          116.516,
+          126.431,
+          120.094,
+          109.705
+        ]
+      },
+      {
+        "name": "bulk fragmented read",
+        "medianUs": 211.413,
+        "runs": [
+          217.888,
+          246.653,
+          211.413,
+          189.608,
+          205.462
+        ]
+      },
+      {
+        "name": "motion 125Hz",
+        "count": 20000,
+        "medianUs": 0.065,
+        "runs": [
+          0.54,
+          0.14,
+          0.065,
+          0.058,
+          0.054
+        ]
+      },
+      {
+        "name": "motion 1000Hz",
+        "count": 20000,
+        "medianUs": 0.301,
+        "runs": [
+          1.671,
+          0.299,
+          0.302,
+          0.299,
+          0.301
+        ]
+      },
+      {
+        "name": "motion 8000Hz",
+        "count": 20000,
+        "medianUs": 3.577,
+        "runs": [
+          12.373,
+          3.623,
+          3.577,
+          3.469,
+          3.464
+        ]
+      },
+      {
+        "name": "QUIC loopback",
+        "binary": false,
+        "n": 360,
+        "received": 360,
+        "cpuMsPerSecond": 255.167,
+        "p50Ms": 1.3,
+        "p95Ms": 1.679
+      }
+    ],
+    [
+      {
+        "name": "bulk pack",
+        "count": 1000,
+        "medianUs": 232.955,
+        "runs": [
+          236.523,
+          232.955,
+          239.572,
+          226.639,
+          194.831
+        ]
+      },
+      {
+        "name": "bulk unpack",
+        "count": 1000,
+        "medianUs": 107.124,
+        "runs": [
+          136.579,
+          105.926,
+          131.724,
+          107.124,
+          103.502
+        ]
+      },
+      {
+        "name": "bulk fragmented read",
+        "medianUs": 161.163,
+        "runs": [
+          129.978,
+          182.837,
+          124.483,
+          161.163,
+          175.786
+        ]
+      },
+      {
+        "name": "motion 125Hz",
+        "count": 20000,
+        "medianUs": 0.066,
+        "runs": [
+          0.46,
+          0.12,
+          0.066,
+          0.059,
+          0.06
+        ]
+      },
+      {
+        "name": "motion 1000Hz",
+        "count": 20000,
+        "medianUs": 0.304,
+        "runs": [
+          1.649,
+          0.304,
+          0.299,
+          0.294,
+          0.306
+        ]
+      },
+      {
+        "name": "motion 8000Hz",
+        "count": 20000,
+        "medianUs": 3.416,
+        "runs": [
+          12.294,
+          3.416,
+          3.425,
+          3.4,
+          3.367
+        ]
+      },
+      {
+        "name": "QUIC loopback",
+        "binary": false,
+        "n": 360,
+        "received": 360,
+        "cpuMsPerSecond": 247.333,
+        "p50Ms": 1.289,
+        "p95Ms": 1.639
+      }
+    ]
+  ],
+  "after": [
+    [
+      {
+        "name": "bulk pack",
+        "count": 1000,
+        "medianUs": 131.196,
+        "runs": [
+          131.196,
+          127.452,
+          131.862,
+          132.76,
+          129.861
+        ]
+      },
+      {
+        "name": "bulk unpack",
+        "count": 1000,
+        "medianUs": 125.522,
+        "runs": [
+          130.207,
+          125.522,
+          126.058,
+          120.208,
+          119.989
+        ]
+      },
+      {
+        "name": "bulk fragmented read",
+        "medianUs": 5.935,
+        "runs": [
+          20.401,
+          5.763,
+          5.935,
+          5.948,
+          5.436
+        ]
+      },
+      {
+        "name": "motion 125Hz",
+        "count": 20000,
+        "medianUs": 0.057,
+        "runs": [
+          0.257,
+          0.103,
+          0.057,
+          0.057,
+          0.056
+        ]
+      },
+      {
+        "name": "motion 1000Hz",
+        "count": 20000,
+        "medianUs": 0.208,
+        "runs": [
+          0.257,
+          0.233,
+          0.208,
+          0.208,
+          0.203
+        ]
+      },
+      {
+        "name": "motion 8000Hz",
+        "count": 20000,
+        "medianUs": 0.209,
+        "runs": [
+          0.277,
+          0.244,
+          0.204,
+          0.204,
+          0.209
+        ]
+      },
+      {
+        "name": "QUIC loopback",
+        "binary": true,
+        "n": 360,
+        "received": 360,
+        "cpuMsPerSecond": 91.167,
+        "p50Ms": 1.119,
+        "p95Ms": 1.513
+      }
+    ],
+    [
+      {
+        "name": "bulk pack",
+        "count": 1000,
+        "medianUs": 129.881,
+        "runs": [
+          132.586,
+          123.449,
+          129.881,
+          128.357,
+          130.582
+        ]
+      },
+      {
+        "name": "bulk unpack",
+        "count": 1000,
+        "medianUs": 125.722,
+        "runs": [
+          125.722,
+          129.975,
+          122.758,
+          126.227,
+          124.541
+        ]
+      },
+      {
+        "name": "bulk fragmented read",
+        "medianUs": 5.601,
+        "runs": [
+          8.064,
+          6.22,
+          5.445,
+          5.601,
+          4.914
+        ]
+      },
+      {
+        "name": "motion 125Hz",
+        "count": 20000,
+        "medianUs": 0.058,
+        "runs": [
+          0.231,
+          0.101,
+          0.058,
+          0.058,
+          0.057
+        ]
+      },
+      {
+        "name": "motion 1000Hz",
+        "count": 20000,
+        "medianUs": 0.211,
+        "runs": [
+          0.273,
+          0.241,
+          0.211,
+          0.207,
+          0.208
+        ]
+      },
+      {
+        "name": "motion 8000Hz",
+        "count": 20000,
+        "medianUs": 0.205,
+        "runs": [
+          0.262,
+          0.231,
+          0.203,
+          0.2,
+          0.205
+        ]
+      },
+      {
+        "name": "QUIC loopback",
+        "binary": true,
+        "n": 360,
+        "received": 360,
+        "cpuMsPerSecond": 10.5,
+        "p50Ms": 1.151,
+        "p95Ms": 1.533
+      }
+    ]
+  ],
+  "receive": [
+    {
+      "mode": "before",
+      "name": "bulk read and unpack",
+      "medianUs": 566.866,
+      "runs": [
+        596.2,
+        566.866,
+        565.962,
+        575.461,
+        564.574
+      ]
+    },
+    {
+      "mode": "after",
+      "name": "bulk read and unpack",
+      "medianUs": 145.625,
+      "runs": [
+        152.188,
+        145.625,
+        155.152,
+        143.033,
+        141.273
+      ]
+    },
+    {
+      "mode": "after",
+      "name": "bulk read and unpack",
+      "medianUs": 143.602,
+      "runs": [
+        143.602,
+        142.185,
+        145.55,
+        144.314,
+        138.283
+      ]
+    },
+    {
+      "mode": "before",
+      "name": "bulk read and unpack",
+      "medianUs": 524.884,
+      "runs": [
+        576.921,
+        554.432,
+        524.884,
+        435.791,
+        404.236
+      ]
+    }
+  ]
+}

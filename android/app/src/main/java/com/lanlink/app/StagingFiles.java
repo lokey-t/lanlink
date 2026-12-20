@@ -101,16 +101,14 @@ final class StagingFiles {
     JSONObject r; synchronized(this){checkActive(id);r=rows.get(id);if(r==null||r.optString("state").equals("ready"))return;service.requireClipboardPermission(service.peer(r.getString("source")));r.put("state","receiving").put("receiveStart",android.os.SystemClock.elapsedRealtime()).put("received",0).put("error","");save();}
     File partial=new File(root,id+".part"),destination=new File(root,id);delete(partial);partial.mkdirs();long total=0;
     try{checkActive(id);JSONObject offer=r.getJSONObject("offer");service.peer(r.getString("source")).request("stage-begin",obj("id",offer.getString("id"),"resume",resume));synchronized(this){r.put("started",true);save();}JSONArray directories=offer.getJSONArray("directories"),files=offer.getJSONArray("files");for(int i=0;i<directories.length();i++){File dir=new File(partial,directories.getString(i));if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("无法创建接收目录");}
-      for(int i=0;i<files.length();i++){JSONObject f=files.getJSONObject(i);File target=new File(partial,f.getString("relative"));target.getParentFile().mkdirs();long offset=0,size=f.getLong("size");BulkTransfer.Reader bulk=null;int retries=0;
+      for(int i=0;i<files.length();i++){JSONObject f=files.getJSONObject(i);File target=new File(partial,f.getString("relative"));target.getParentFile().mkdirs();
+        long size=f.getLong("size"),base=total;
         try(FileOutputStream out=new FileOutputStream(target)){
-          while(offset<size){checkActive(id);Wire p=service.peer(r.getString("source"));service.requireClipboardPermission(p);JSONObject args=obj("offerId",offer.getString("id"),"fileId",f.getString("id"),"offset",offset);byte[] bytes;
-            if(p.quicConn!=0&&p.fastPath==null){try{bytes=service.quic.file(p,args);if(bytes.length==0||bytes.length>192*1024||offset+bytes.length>size)throw new IOException("文件校验失败");checkActive(id);out.write(bytes);offset+=bytes.length;progress(r,total+offset);if(service.bulkRate()<32L*1024*1024)Thread.sleep(Math.min(1000,bytes.length*1000L/Math.max(8192,service.bulkRate())));continue;}catch(Exception e){checkActive(id);String reason=String.valueOf(e.getMessage());if(reason.contains("校验")||reason.contains("授权")||reason.contains("过期"))throw e;service.quic.drop(p);}}
-            if(p.info.optJSONObject("capabilities")!=null&&p.info.getJSONObject("capabilities").optInt("bulk")==1&&bulk==null){bulk=BulkTransfer.connect(p,p.request("bulkOpen",new JSONObject(args.toString()).put("end",size).put("completeAck",true)));readers.put(id,bulk);checkActive(id);}
-            JSONObject chunk=bulk==null?p.request("fileChunk",args):null;
-            try{bytes=bulk!=null?bulk.next():Base64.getDecoder().decode(chunk.getString("data"));}catch(EOFException|java.net.SocketException|java.net.SocketTimeoutException e){if(bulk==null||retries++>=2)throw e;bulk.close();bulk=null;Thread.sleep(500);continue;}
-            if(bytes.length==0||bytes.length>192*1024||offset+bytes.length>size||chunk!=null&&!Wire.hex(Wire.sha(bytes)).equals(chunk.getString("sha256")))throw new IOException("文件校验失败");checkActive(id);out.write(bytes);offset+=bytes.length;progress(r,total+offset);if(service.bulkRate()<32L*1024*1024)Thread.sleep(Math.min(1000,bytes.length*1000L/Math.max(8192,service.bulkRate())));
-          }
-        }finally{readers.remove(id);if(bulk!=null){try{if(offset==size&&!cancelled.contains(id))bulk.complete(size);}finally{bulk.close();}}}total=Math.addExact(total,size);
+          service.bulk.receive(r.getString("source"),offer.getString("id"),f.getString("id"),size,out,
+              ()->checkActive(id),offset->progress(r,base+offset),
+              reader->{if(reader==null)readers.remove(id);else readers.put(id,reader);});
+        }
+        total=Math.addExact(total,size);
       }
       service.requireClipboardPermission(service.peer(r.getString("source")));synchronized(this){checkActive(id);if(!partial.renameTo(destination))throw new IOException("无法完成接收文件");r.put("state","ready").put("received",total);save();}service.status="文件已接收到控制中心暂存区";
       String source=r.getString("source"),offerId=offer.getString("id");

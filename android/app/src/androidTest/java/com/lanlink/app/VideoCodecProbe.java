@@ -31,6 +31,18 @@ final class VideoCodecProbe {
   }
 
   static void quicRecovery() throws Exception {
+    QuicVideo alternating = new QuicVideo(null, 1, 4);
+    for(int i=0;i<6;i++){
+      if(alternating.stalled(60,60,false) || alternating.stalled(12,12,false))
+        throw new AssertionError("Cadence change without loss should keep QUIC");
+    }
+    for(int i=0;i<3;i++){
+      if(alternating.stalled(60,60,false))throw new AssertionError("Premature route change");
+      alternating.keyAt=0;
+      alternating.key();
+      if(alternating.stalled(12,12,false)!=(i==2))
+        throw new AssertionError("Alternating reference loss should recover over TCP");
+    }
     QuicVideo startup = new QuicVideo(null, 1, 3);
     byte[] delta=java.nio.ByteBuffer.allocate(17).put((byte)2).put((byte)0)
         .putShort((short)320).putShort((short)240).array();

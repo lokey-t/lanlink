@@ -1,5 +1,14 @@
 # Third-party components
 
+## Desktop video and input core
+
+The Windows helper and Direct3D presentation adapter use Microsoft windows-rs
+bindings (windows, windows-core, windows-interface, windows-implement 0.58.0,
+windows-result 0.2.0, windows-strings 0.1.0, windows-sys 0.59.0 and windows-targets
+0.52.6). The Microsoft MIT notice is included in
+`vendor/quic-notices/windows-sys-0.59.0/license-mit`. See `native/core/Cargo.lock`
+for the full dependency list.
+
 ## Native QUIC transport (0.3.40)
 
 The shared Rust core uses Cloudflare quiche 0.30.0 (BSD-2-Clause),

@@ -5,13 +5,13 @@ import {Access,accessState} from '../src/access.js';
 import {Consent} from '../src/consent.js';
 import {AdbManager} from '../src/adb.js';
 
-const report=(grant=null)=>({permissions:Object.fromEntries(['input','screen','clipboard','shutdown'].map(k=>[k,{supported:true,appEnabled:true,systemGranted:true,peerAllowed:grant}]))});
+const report=(grant=null)=>({permissions:Object.fromEntries(['input','screen','clipboard','shutdown','audio'].map(k=>[k,{supported:true,appEnabled:true,systemGranted:true,peerAllowed:grant}]))});
 test('device states separate readiness from full, absent and limited grants; Android excludes shutdown',()=>{
   const r=report(true);r.permissions.shutdown.supported=false;
   assert.equal(accessState(r,'android').status,'在线');r.permissions.input.peerAllowed=false;assert.equal(accessState(r,'android').status,'有限授权');
   for(const p of Object.values(r.permissions))p.peerAllowed=false;
   assert.equal(accessState(r,'android').status,'未授权');r.permissions.input.systemGranted=false;assert.equal(accessState(r,'android').status,'未就绪');
-  assert.equal(accessState(null,'win32').status,'未就绪');assert.equal(Object.keys(accessState(r,'android').permissions).length,3);
+  assert.equal(accessState(null,'win32').status,'未就绪');assert.equal(Object.keys(accessState(r,'android').permissions).length,4);
 });
 function fixture(r=report()){
   const calls=[],s=new EventEmitter();const peer={info:{name:'Phone',platform:'android'},request:async(m,a)=>{calls.push(m);return m==='permission-status'?r:{};}};

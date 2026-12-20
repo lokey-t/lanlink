@@ -12,6 +12,8 @@ import { discoveryRecord, verifyRecord } from '../src/discovery.js';
 import { EdgeSwitch } from '../src/edge.js';
 import { Service, safeName, validateInput } from '../src/service.js';
 import { MotionSender, MotionReceiver } from '../src/quic-motion.js';
+import { NativeBridge } from '../src/native.js';
+import { createActions } from '../src/actions.js';
 import { startUI } from '../src/http.js';
 
 const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -30,10 +32,49 @@ async function pair(t, permissions = { input: true, screen: true, clipboard: tru
   await services[0].settings({masterId:services[0].config.id});await until(()=>services.every(s=>s.state().masterId===services[0].config.id));
   return { a: services[0], b: services[1], folder };
 }
+test('Mac idle and input-only polls never check recording permissions, while live capture detects revocation', async t => {
+  const {a,b}=await pair(t);
+  const p=a.getPeer(b.config.id), source=b.getPeer(a.config.id);
+  const checks=[];
+  let granted=false;
+  const native=b.native, call=native.call.bind(native);
+  native.mediaChecks=new Map();
+  native.checkMedia=NativeBridge.prototype.checkMedia;
+  delete native.capabilities.screen;
+  native.call=async (method,args)=>{
+    if(method!=='mediaStatus')return call(method,args);
+    checks.push(args.key);
+    return {allowed:granted};
+  };
+  for(let i=0;i<100;i++)await b.handle(source,'permission-status',{});
+  await a.access.prepare(b.config.id,'sharedMouse');
+  await b.tick();
+  assert.deepEqual(checks,[]);
+  await assert.rejects(a.access.prepare(b.config.id,'screenView'),/PERMISSION_REQUIRED/);
+  await assert.rejects(a.access.prepare(b.config.id,'screenView'),/PERMISSION_REQUIRED/);
+  assert.deepEqual(checks,['screen']);
+  granted=true;
+  const local=createActions(b,{nativeVideoSurface:true});
+  await assert.rejects(p.request('media-status',{key:'screen'}));
+  await local('media-status',{key:'screen'});
+  await a.access.prepare(b.config.id,'screenView');
+  assert.equal(native.capabilities.screen,true);
+  granted=false;
+  b.owner={id:a.config.id,screen:true,until:Date.now()+4000};
+  await b.tick();
+  await until(()=>native.capabilities.screen===false);
+  assert.equal(native.capabilities.audio,false);
+  assert.ok(checks.every(k=>k==='screen'));
+  await local('developer-microphone',{enabled:true});
+  assert.equal(checks.at(-1),'microphone');
+  assert.equal(native.capabilities.microphone,false);
+  b.owner=null;
+});
 test('authenticated group requests work immediately, while explicit restrictions persist after reconnect', async t => {
   const { a, b } = await pair(t), p = a.getPeer(b.config.id);
   const report = await p.request('permission-status');
-  assert.ok(Object.values(report.permissions).every(permission => permission.peerAllowed));
+  assert.equal(report.permissions.microphone.peerAllowed,null);
+  assert.ok(Object.entries(report.permissions).every(([k,p]) => k==='microphone'||p.peerAllowed));
   assert.equal((await p.request('permission-request', { permissions: ['input', 'screen'] })).ready, true);
   await a.switchTo(b.config.id, 'right', false);
   assert.equal(b.owner.id, a.config.id);
@@ -95,7 +136,8 @@ test('target termination rejects only the ended session and permits the next aut
   assert.equal(ended.length,0,'revoking an idle peer must not send a late end notification that cancels its next approved session');
   await p.request('permission-request', {permissions:['input','screen']});
   await b.decideConsent({...b.state().consentRequests[0],accepted:true,permissions:{input:true,screen:true,clipboard:false,shutdown:false}});
-  assert.deepEqual(b.config.permissions,{input:true,screen:true,clipboard:false,shutdown:false});
+  assert.deepEqual(b.config.permissions,{input:false,screen:false,clipboard:false,shutdown:false,audio:true,microphone:true});
+  await b.settings({permissions:{input:true,screen:true}});
   await a.switchTo(b.config.id,'right',false,true); const oldSession=a.activeSession.edgeSession; await p.request('input',{kind:'relative',dx:30,dy:-12});
   await b.stopInbound(); await until(()=>a.controlEnded?.id===b.config.id&&!a.active);
   assert.equal(b.owner,null); assert.ok(b.native.calls.some(c=>c.method==='release'));

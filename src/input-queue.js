@@ -2,6 +2,9 @@ import {performance} from 'node:perf_hooks';
 const motion = (method, args) => method === 'input' && ['move', 'relative'].includes(args.kind);
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 export const MOTION_INTERVAL = { min: 4, max: 24 };
+// Cover one congested send interval plus jitter. Longer raw history can
+// fling the phone cursor in the old direction after a stall or reversal.
+export const PHONE_MOTION_MS = 32;
 // These lightweight operations reflect input responsiveness. File pacing,
 // encoder startup and text insertion are application work, not network RTT.
 export const motionRttSample = (method, args = {}) => method === 'linkPing' || method === 'keepControl' || method === 'input' && ['move', 'relative', 'button', 'key', 'wheel'].includes(args.kind);
@@ -61,25 +64,33 @@ export class InputQueue {
     this.send = send; this.queue = []; this.running = false; this.now = options.now || (() => performance.now());
     this.options = options; this.pacing = options.adaptive ? new AdaptiveMotion(this.now) : null; this.lastMotionAt = -Infinity;
     this.motionInterval = Number(options.motionInterval) || 0;
+    this.pendingMoves = new Set();
   }
   feedback(report) { const before = this.pacing?.interval; this.pacing?.feedback(report); if (this.pacing?.interval < before) this.wake?.(); }
   request(method, args, timeout) {
     return new Promise((resolve, reject) => {
       const at = this.now(), moving = motion(method, args), tail = this.queue.at(-1);
-      if (moving && tail && motion(tail.method, tail.args) && tail.args.kind === args.kind && (!args.motion || tail.args.motion?.epoch === args.motion.epoch && tail.args.conn === args.conn)) {
+      if (moving && tail && motion(tail.method, tail.args) && tail.args.kind === args.kind &&
+          (args.dx === undefined) === (tail.args.dx === undefined) &&
+          (!args.motion || tail.args.motion?.epoch === args.motion.epoch && tail.args.conn === args.conn)) {
         // Cumulative Datagram snapshots replace older snapshots, never add them.
         if (args.motion && args.motion.seq <= tail.args.motion.seq) { resolve({}); return; }
         tail.args = {...args}; tail.at = at;
         if (!args.motion && args.dx !== undefined) {
-          tail.samples = (tail.samples || []).filter(sample => at - sample.at <= 120);
+          const cutoff = at - (this.options.historyMs?.(args) ?? 120);
+          tail.samples = tail.samples.filter(sample => sample.at >= cutoff);
           tail.samples.push({at, dx: args.dx, dy: args.dy});
         } else tail.samples = [];
-        tail.waiters.push({resolve, reject}); return;
+        tail.waiters.push({resolve, reject});
+        // A short timer may round up to a full Windows clock tick. Raw
+        // input already wakes the event loop, so use it to meet the deadline.
+        if (this.wake && at - this.lastMotionAt >= (this.motionInterval || this.pacing.interval)) this.wake();
+        return;
       }
       if (this.queue.length >= 64) { reject(Error('输入队列繁忙，请稍后重试')); return; }
       this.queue.push({method, args: {...args}, timeout, at, samples: moving && !args.motion && args.dx !== undefined ? [{at, dx: args.dx, dy: args.dy}] : [], waiters: [{resolve, reject}]});
       // A click/key must not wait for an artificial motion pacing interval.
-      if (!moving) this.wake?.();
+      if (!moving || tail) this.wake?.();
       this.flush();
     });
   }
@@ -97,9 +108,17 @@ export class InputQueue {
         // Only movement may overlap a reliable input acknowledgement. A second
         // button/key/session boundary still waits, so reliable inputs cannot reorder.
         if(this.inflight&&(!motion(job.method,job.args)||!this.options.overlap?.('input',job.args))){await this.inflight;continue;}
+        // On an ordered phone stream only raw moves can share the same
+        // round trip. Drain before a click, session boundary or route change.
+        const route = motion(job.method, job.args) && this.options.motionRoute?.(job.args);
+        if (this.pendingMoves.size && (!route || route !== this.moveRoute || this.pendingMoves.size >= 3)) {
+          await Promise.race(this.pendingMoves);
+          continue;
+        }
         job = this.queue.shift();
         if (job.samples.length) {
-          const fresh = job.samples.filter(sample => this.now() - sample.at <= 120), limit = job.args.kind === 'relative' ? 1000 : 32000;
+          const cutoff = this.now() - (this.options.historyMs?.(job.args) ?? 120);
+          const fresh = job.samples.filter(sample => sample.at >= cutoff), limit = job.args.kind === 'relative' ? 1000 : 32000;
           job.args = {...job.args, dx: clamp(fresh.reduce((sum, s) => sum + s.dx, 0), -limit, limit), dy: clamp(fresh.reduce((sum, s) => sum + s.dy, 0), -limit, limit)};
         }
         const start = this.now(); if (motion(job.method, job.args)) this.lastMotionAt = start;
@@ -110,7 +129,15 @@ export class InputQueue {
             for(const waiter of job.waiters)waiter.resolve(result);
           }catch(error){for(const waiter of job.waiters)waiter.reject(error);}
         };
-        if(this.options.overlap?.(job.method,job.args)&&!motion(job.method,job.args)){
+        if (route) {
+          this.moveRoute = route;
+          const pending = complete();
+          this.pendingMoves.add(pending);
+          pending.finally(() => {
+            this.pendingMoves.delete(pending);
+            if (!this.pendingMoves.size) this.moveRoute = null;
+          });
+        } else if(this.options.overlap?.(job.method,job.args)&&!motion(job.method,job.args)){
           const pending=complete();this.inflight=pending;
           pending.finally(()=>{if(this.inflight===pending)this.inflight=null;});
         }else await complete();

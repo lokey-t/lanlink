@@ -25,6 +25,8 @@ class FakeNative extends EventEmitter {
 }
 const dir = await mkdtemp(path.join(os.tmpdir(), 'lanlink-adb-smoke-'));
 const config = await loadConfig(dir);
+// The emulator is behind NAT, so it must initiate the QUIC handshake.
+if (process.argv.includes('--quic')) config.id='ffffffff-ffff-4fff-bfff-ffffffffffff';
 config.permissions = { input: false, clipboard: false, screen: false, shutdown: false };
 const bluetoothFallback = process.argv.includes('--bluetooth-fallback');
 const service = new Service(config, dir, new FakeNative(), { port: 0, host: '0.0.0.0', noDiscovery: true });
@@ -40,6 +42,10 @@ try {
     await new Promise(r => setTimeout(r, 100));
   }
   const id = peer.remote.id;
+  if (process.argv.includes('--quic')) {
+    while (!peer.quicConn && Date.now() < deadline) await new Promise(r=>setTimeout(r,50));
+    if (!service.quic.modern(peer)) throw Error('Android did not negotiate binary QUIC motion');
+  }
   if(process.argv.includes('--auto-match')) { const match=await service.adb.match(id);if(!match.connected || match.serial!==serial)throw Error('Group identity did not match connected emulator');console.log('PASS: automatic USB matching verifies the paired Android identity.'); }
   let result;
   if (process.argv.includes('--reuse-helper')) {
@@ -139,11 +145,37 @@ try {
 
     if (!pointerState.externalMouse || !pointerState.externalKeyboard) throw Error('Native mouse and keyboard must both be registered: '+JSON.stringify(pointerState));
     const caps=peer.info.capabilities;
+    const inputDump = async () => (await exec(adb,['-s',serial,'shell','dumpsys','input'],
+      {windowsHide:true,maxBuffer:4*1024*1024})).stdout;
+    if (process.argv.includes('--pointer-trace')) {
+      if (!service.activeSession.pointerPositioned) throw Error('Initial pointer position was not acknowledged');
+      const readX = async () => {
+        await new Promise(r=>setTimeout(r,120));
+        const last=[...(await inputDump()).matchAll(/source=MOUSE[^\n]*?xCursorPosition=([\d.]+)/g)].at(-1);
+        if (!last) throw Error('Missing system mouse position');
+        return Number(last[1]);
+      };
+      // Measure the real Android cursor before the click fixture makes any corrections.
+      const start=await readX();
+      const travel=async dx=>{
+        const work=[];
+        for(let i=0;i<10;i++){
+          work.push(service.nativeEvent({type:'input',kind:'move',dx,dy:0}));
+          await new Promise(r=>setTimeout(r,4));
+        }
+        await Promise.all(work);
+        return readX();
+      };
+      const forward=await travel(12), back=await travel(-8);
+      if (process.argv.includes('--quic') && (peer.fastLink || peer.tcpLease || !service.quic.modern(peer)))
+        throw Error('Pointer trace left the QUIC channel');
+      console.log('System cursor trace', {route:service.links.status(peer),start,forward,back});
+      if (start>caps.width*.1 || Math.abs(forward-start-120)>45 || Math.abs(forward-back-80)>35)
+        throw Error('Unexpected Android system pointer gain or reversal');
+    }
     const speed = pointerState.externalMouse ? 1.8 : 1;
     await service.nativeEvent({type:'input',kind:'move',dx:(target.x-service.position.x)*caps.width/speed,dy:(target.y-service.position.y)*caps.height/speed});
     while(service.moving) await new Promise(resolve=>setTimeout(resolve,10));
-    const inputDump = async () => (await exec(adb,['-s',serial,'shell','dumpsys','input'],
-      {windowsHide:true,maxBuffer:4*1024*1024})).stdout;
     const driveNativeCursor=async (x,y) => {
       for (let attempt=0;attempt<12;attempt++) {
         const dump=await inputDump();

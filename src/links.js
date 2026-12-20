@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { Peer } from './wire.js';
 import { parseToken } from './identity.js';
 import { parseDevices } from './adb.js';
-import {InputQueue,motionRttSample} from './input-queue.js';
+import {InputQueue,motionRttSample,PHONE_MOTION_MS} from './input-queue.js';
 
 export const controlMethods = new Set(['input', 'text', 'acquire', 'release', 'keepControl', 'inputReset']);
 const validPort = n => Number.isInteger(n) && n > 0 && n < 65536;
@@ -21,7 +21,13 @@ export class LinkManager {
     primary.lanRequest = primary.request.bind(primary);
     const send=async(method,args,timeout)=>{
         const link = primary.fastLink;
-        if (!link || link.peer.closed) return primary.lanRequest(method, args, timeout);
+        // A newly negotiated QUIC channel has no input epoch for a TCP lease.
+        // Keep that lease on its original ordered stream until the next acquire/reset.
+        if (method==='acquire' || method==='inputReset') primary.tcpLease=!primary.quicConn;
+        if (!link || link.peer.closed) {
+          if (primary.tcpLease && primary.tcpRequest) return primary.tcpRequest(method,args,timeout);
+          return primary.lanRequest(method, args, timeout);
+        }
         const routeVersion = primary.routeVersion;
         try { return await link.peer.request(method, args, Math.min(timeout || 15000, 1500)); }
         catch (error) {
@@ -29,14 +35,27 @@ export class LinkManager {
             await this.drop(link);
             // A delayed failure (especially a heartbeat) belongs to the route
             // it used. It must not reset input on a replacement connection.
-            if (this.valid(primary) && !primary.fastLink && link.retiredVersion === routeVersion + 1 && primary.routeVersion === link.retiredVersion)
-              await primary.lanRequest('inputReset', {}, 1500).catch(() => {});
+            if (this.valid(primary) && !primary.fastLink && link.retiredVersion === routeVersion + 1 && primary.routeVersion === link.retiredVersion) {
+              // A disconnected stream can reject several moves at once.
+              link.resetInput ??= primary.lanRequest('inputReset', {}, 1500).catch(() => {});
+              await link.resetInput;
+            }
           }
           throw error; // Never repeat a possibly delivered key/click/text operation.
         }
     };
-    const measure=(method,args)=>motionRttSample(method,args)&&(!primary.quicConn||!!primary.fastLink);
-    primary.inputScheduler=new InputQueue(send,{adaptive:true,measure,overlap:(method)=>method==='input'&&!primary.fastLink&&this.service.quic?.modern(primary)});
+    const measure=(method,args)=>motionRttSample(method,args)&&(!primary.quicConn||primary.tcpLease||!!primary.fastLink);
+    const phoneMove = args => primary.info?.platform === 'android' && args.kind === 'move' && args.dx !== undefined;
+    primary.inputScheduler=new InputQueue(send,{
+      adaptive:true, measure,
+      overlap:method=>method==='input'&&!primary.tcpLease&&!primary.fastLink&&this.service.quic?.modern(primary),
+      historyMs:args => phoneMove(args) ? PHONE_MOTION_MS : 120,
+      motionRoute:args => {
+        if (!phoneMove(args) || primary.info.capabilities?.orderedPointer !== 1) return null;
+        if (primary.fastLink) return primary.fastLink.peer.closed ? null : primary.fastLink;
+        return primary.tcpLease || !primary.quicConn ? primary : null;
+      },
+    });
     let heartbeat;
     primary.request = (method,args={},timeout)=>{
       // Renewal has no input ordering semantics. Waiting for its network reply

@@ -1,3 +1,4 @@
+import {known} from './permission-policy.js';
 import {commitConfig} from './identity.js';
 import {masterChoices,masterSelection,defaultMasterPatch,masterChanged,publishMaster} from './master.js';
 import {layoutPatch,legacyPositions,publishLayout,layoutChanged} from './layout.js';
@@ -21,7 +22,7 @@ export async function applySettings(service,a){
   if(a.layoutPositions!==undefined&&a.edges!==undefined)throw Error('请只提交一种设备布局');
   if(a.layoutPositions!==undefined)Object.assign(patch,layoutPatch(service,a.layoutPositions));
   else if(a.edges!==undefined)Object.assign(patch,layoutPatch(service,legacyPositions(service,patch.edges)));
-  if(a.permissions!==undefined){if(!a.permissions||Array.isArray(a.permissions)||typeof a.permissions!=='object'||Object.entries(a.permissions).some(([key,value])=>!['input','screen','clipboard','shutdown'].includes(key)||typeof value!=='boolean'))throw Error('功能权限无效');patch.permissions={...c.permissions,...a.permissions};}
+  if(a.permissions!==undefined){if(!a.permissions||Array.isArray(a.permissions)||typeof a.permissions!=='object'||Object.entries(a.permissions).some(([key,value])=>!known(key)||typeof value!=='boolean'))throw Error('功能权限无效');patch.permissions={...c.permissions,...a.permissions};}
   const oldChoice=masterSelection(service);
   if(oldChoice)delete patch.master;
   if(a.masterId!==undefined){if(!masterChoices(service).some(d=>d.id===a.masterId))throw Error('请选择本组的 Windows 或 Mac 电脑');patch.masterSelection={group:service.group.data.id,id:a.masterId,revision:Math.max(Date.now(),(oldChoice?.revision||0)+1),origin:c.id};patch.master=a.masterId===c.id;}
@@ -35,7 +36,12 @@ export async function applySettings(service,a){
   if(patch.layout){await effect(()=>layoutChanged(service));publishLayout(service);}
   if(['switchMode','dwell','edgeHotkey','edgeGlow'].some(k=>a[k]!==undefined)){service.edge.reset();service.cancelEdgeFeedback();}
   if(a.edgeGlow!==undefined||a.edgeGlowHideAway!==undefined){service.emit('edge-feedback',{phase:'clear'});if(service.active&&service.capture&&c.edgeGlow!==false)service.emit('edge-feedback',{phase:'hold',edge:service.enteredEdge,hideAway:!!c.edgeGlowHideAway});}
-  if(!c.permissions.input&&service.owner){service.clearInboundEdge();service.owner=null;await effect(()=>service.native.call('release'));}
+  if(patch.permissions)service.audioSharing?.globalPermissionsChanged(patch.permissions);
+  if((!c.permissions.input||service.owner?.screen&&(!c.permissions.screen||c.permissions.audio===false))&&service.owner){
+    const {id}=service.owner;
+    if(service.owner.screen){service.videoHost.closePeer(id);service.screenViewers.delete(id);}
+    try {service.peers.get(id)?.send({type:'control-ended'});} catch {}
+    service.clearInboundEdge();service.owner=null;await effect(()=>service.native.call('release'));}
   if(!c.permissions.screen){await effect(()=>service.videoHost.closeAll());service.screenViewers.clear();}
   if(!c.permissions.clipboard)await effect(()=>service.staging.cancelAll());
   if(!c.permissions.shutdown)service.cancelShutdown();

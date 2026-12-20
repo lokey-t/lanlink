@@ -203,7 +203,7 @@ final class RemoteInteractionProbe {
                               message.getString("id"),
                               "result",
                               "permission-status".equals(message.optString("method"))
-                                  ? Wire.obj("permissions",Wire.obj("input",Wire.obj("appEnabled",true,"systemGranted",true,"peerAllowed",true),"screen",Wire.obj("appEnabled",true,"systemGranted",true,"peerAllowed",true)))
+                                  ? Wire.obj("permissions",Wire.obj("input",Wire.obj("appEnabled",true,"systemGranted",true,"peerAllowed",true),"screen",Wire.obj("appEnabled",true,"systemGranted",true,"peerAllowed",true),"audio",Wire.obj("appEnabled",true,"systemGranted",true,"peerAllowed",true)))
                                   : Wire.obj()));
                       if ("release".equals(message.optString("method"))) released.countDown();
                     }

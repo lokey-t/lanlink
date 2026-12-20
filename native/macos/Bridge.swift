@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import CoreGraphics
 import ScreenCaptureKit
+import AVFoundation
 import ApplicationServices
 
 // Build with the macOS 14+ SDK. Keep this executable at a stable path for TCC.
@@ -155,6 +156,14 @@ func injectInput(_ a: [String:Any], _ bounds: CGRect) -> Bool {
   }
  return true
 }
+// The input watchdog owns this snapshot. A peer poll must not query TCC.
+private var inputAccess = false, listenAccess = false
+func passiveCapabilities(_ bounds: CGRect) -> [String: Any] {
+ ["mouseFeel":1,"inputBatch":1,"compactMotion":1,"relativeInput":true,
+  "host":!inputUnavailable && !tapRecoveryPending && inputAccess && (tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false),
+  "input":inputAccess,"inputMonitoring":listenAccess,
+  "clipboard":true,"shutdown":true,"width":bounds.width,"height":bounds.height]
+}
 func command(_ message: [String: Any]) {
  guard let id = message["id"] as? String, let method = message["method"] as? String else { return }
  let a = message["args"] as? [String: Any] ?? [:]
@@ -193,7 +202,13 @@ func command(_ message: [String: Any]) {
  case "compactMotion": motionOutputLock.lock();compactMotionOutput=a["enabled"] as? Bool ?? false;motionOutputLock.unlock();reply(id)
  case "mouse-feel":
   mouseSmooth=a["smooth"] as? Bool ?? false;mouseReverse=a["reverse"] as? Bool ?? false;mouseDisableAcceleration=a["disableAcceleration"] as? Bool ?? false;mouseSensitivity=max(0.2,min(3,(a["sensitivity"] as? NSNumber)?.doubleValue ?? 1));wheelPending=0;reply(id)
- case "capabilities": ensureInputTap(); reply(id,["mouseFeel":1,"inputBatch":1,"compactMotion":1,"relativeInput":true,"host":!inputUnavailable && !tapRecoveryPending && AXIsProcessTrusted() && (tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false),"input":AXIsProcessTrusted(),"inputMonitoring":CGPreflightListenEventAccess(),"screen":CGPreflightScreenCaptureAccess(),"clipboard":true,"shutdown":true,"width":bounds.width,"height":bounds.height])
+ case "capabilities": reply(id,passiveCapabilities(bounds))
+ case "mediaStatus":
+  switch a["key"] as? String {
+  case "screen": reply(id, ["allowed":CGPreflightScreenCaptureAccess()])
+  case "microphone": reply(id, ["allowed":AVCaptureDevice.authorizationStatus(for: .audio) == .authorized])
+  default: failure(id,"未知权限")
+  }
  case "mode":
   wheelPending=0
   if a["remote"] as? Bool == true {
@@ -245,7 +260,7 @@ func command(_ message: [String: Any]) {
   if let files = a["files"] as? [String] { pb.writeObjects(files.map { NSURL(fileURLWithPath:$0) }) } else { pb.setString(a["text"] as? String ?? "",forType:.string) }
   clipboardCount = pb.changeCount; reply(id)
  case "screen":
-  guard CGPreflightScreenCaptureAccess() else { _ = CGRequestScreenCaptureAccess(); failure(id,"请授予屏幕录制权限，然后重启客户端"); return }
+  guard CGPreflightScreenCaptureAccess() else { failure(id,"请授予屏幕录制权限，然后重启客户端"); return }
   let requestedWidth = a["maxWidth"] as? Double ?? 1440, requestedQuality = a["quality"] as? Double ?? 0.65
   let maxWidth = Int(requestedWidth.isFinite ? max(320,min(1920,requestedWidth)) : 1440)
   let quality = requestedQuality.isFinite ? max(0.2,min(0.85,requestedQuality)) : 0.65
@@ -302,7 +317,9 @@ func interruptInput(preserveInbound: Bool = false) {
  return true
 }
 func ensureInputTap() {
- guard refreshInputPermissions(accessibility:AXIsProcessTrusted(),monitoring:CGPreflightListenEventAccess()) else { return }
+ inputAccess = AXIsProcessTrusted()
+ listenAccess = CGPreflightListenEventAccess()
+ guard refreshInputPermissions(accessibility:inputAccess,monitoring:listenAccess) else { return }
  guard !tapRecoveryPending, Date() >= tapRetryAfter else { return }
  if let t = tap {
   // Rebuild disabled/invalid ports outside the event callback, with a cooldown.
@@ -325,6 +342,11 @@ func ensureInputTap() {
 @main struct BridgeMain {
 static func main() {
 if CommandLine.arguments.dropFirst().first == "--video-capture" { StreamVideo.run(CommandLine.arguments.dropFirst(2)) }
+if CommandLine.arguments.contains("--audio-mute") {
+ signal(SIGPIPE, SIG_IGN)
+ do { try StreamAudio.muteWhileConnected() } catch { exit(1) }
+ exit(0)
+}
 if CommandLine.arguments.contains("--audio-probe") { exit(StreamAudio.virtualDevice() == nil ? 2 : 0) }
 if CommandLine.arguments.contains("--audio-mic") { StreamAudio.microphone() }
 if CommandLine.arguments.contains("--audio-virtual") {
@@ -382,7 +404,8 @@ Timer.scheduledTimer(withTimeInterval:0.02,repeats:true) { _ in
  if !remote && ticks%4==0 { MainActor.assumeIsolated { refreshForegroundGame() } }
  if !remote { let p=CGEvent(source:nil)?.location ?? .zero;let b=CGDisplayBounds(CGMainDisplayID());emit(["type":"cursor","x":p.x-b.minX,"y":p.y-b.minY,"width":b.width,"height":b.height,"gameActive":foregroundGame,"synthetic":syntheticCursor]) }
  ticks += 1
- if ticks%25==0 { ensureInputTap() }
+ // Check live input every 500 ms. Space out retries when no tap can be created.
+ if ticks % (inputUnavailable && !remote && held.isEmpty && buttons.isEmpty ? 250 : 25) == 0 { ensureInputTap() }
  if ticks%25==0 && NSPasteboard.general.changeCount != clipboardCount { clipboardCount=NSPasteboard.general.changeCount;emit(["type":"clipboardChanged"]) }
 }
 DispatchQueue.global().async {
