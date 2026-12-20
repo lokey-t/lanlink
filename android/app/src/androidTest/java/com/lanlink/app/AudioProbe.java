@@ -47,11 +47,17 @@ final class AudioProbe {
       check(audio.rows().getJSONObject(1).optString("outStatus").equals("待本机授权"),"revoke failed");
       JSONObject edit=obj("owner",s.deviceId,"controller","","kind","out","target",peer.id,"rev",2);
       try{audio.change(edit,peer);throw new AssertionError("unauthorized write");}catch(java.io.IOException expected){}
-      audio.change(edit,null);
+      check(audio.rows().getJSONObject(1).optBoolean("manageRequested"),"request shown on owner");
+      check(!audio.rows().getJSONObject(1).optBoolean("manage"),"request cannot grant itself");
+      check(audio.rows().getJSONObject(0).getLong("rev")==2,"request cannot change route");
+      audio.change(obj("owner",s.deviceId,"grant","manage","target",peer.id,"enabled",true),null);
+      check(!audio.rows().getJSONObject(1).optBoolean("manageRequested"),"approval clears request");
+      edit.put("rev",3);
+      audio.change(edit,peer);
       try{audio.change(edit,null);throw new AssertionError("stale edit");}catch(java.io.IOException expected){}
       set(s,"owner",peer.id);set(s,"ownerPointer",false);set(s,"ownerScreen",true);set(s,"ownerUntil",System.currentTimeMillis()+5000);
       check(audio.rows().getJSONObject(0).optString("mic").equals(peer.id),"controller default");
-      audio.change(obj("owner",s.deviceId,"controller",peer.id,"kind","both","target",s.deviceId,"rev",3),null);
+      audio.change(obj("owner",s.deviceId,"controller",peer.id,"kind","both","target",s.deviceId,"rev",4),null);
       set(s,"owner",null);
       check(audio.rows().getJSONObject(0).optString("out").equals(peer.id),"daily restore");
       set(s,"owner",peer.id);

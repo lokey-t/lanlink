@@ -57,7 +57,13 @@ final class VideoEncoderProbe {
       player.stopDecoder();
       long before = player.renderedFrames;
       int encoded = 0;
+      long nextFrame = System.nanoTime();
       for (int i = 0; i < 90; i++) {
+        // Respect KEY_MAX_FPS_TO_ENCODER even when the previous poll
+        // returned immediately. Otherwise the codec discards the burst.
+        long remaining = nextFrame - System.nanoTime();
+        if (remaining > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+        nextFrame = System.nanoTime() + 34_000_000L;
         if(i==30) encoder.setBitrate(800000); if(i==60) encoder.setBitrate(2600000);
         GLES20.glClearColor(i % 2 == 0 ? 1 : 0, i % 2 == 0 ? 0 : 1, 0.25f, 1);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);

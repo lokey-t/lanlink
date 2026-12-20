@@ -15,6 +15,10 @@ namespace LanLink.Desktop {
   public sealed class DevicePermissionsPage : Grid {
     readonly MainWindow main;
     readonly StackPanel content=new StackPanel();
+    readonly StackPanel offlineRows=new StackPanel{Visibility=Visibility.Collapsed};
+    readonly Button offlineHeader;
+    readonly RotateTransform offlineArrow=new RotateTransform();
+    readonly TextBlock offlineCount=MainWindow.Text("",13,"#65748B");
     readonly TextBlock status=MainWindow.LText("读取组内设备权限…",12,"#65748B");
     readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
     readonly Dictionary<string,DeviceCard> cards=new Dictionary<string,DeviceCard>();
@@ -34,6 +38,22 @@ namespace LanLink.Desktop {
       status.Margin=new Thickness(0,10,0,14);status.TextWrapping=TextWrapping.Wrap;header.Children.Add(status);
       var legend=new WrapPanel();foreach(string state in new[]{"ready","unready","disabled"}){var label=MainWindow.Text("● "+StateName(state),12,Color(state));label.Margin=new Thickness(0,0,18,0);legend.Children.Add(label);}header.Children.Add(legend);Children.Add(header);
       var body=new StackPanel{MinWidth=560};var columns=MatrixRow();columns.Margin=new Thickness(18,0,18,12);columns.Children.Add(MainWindow.LText("设备",13,"#65748B"));for(int i=0;i<Keys.Length;i++){var label=MainWindow.LText(Names[i],12,"#65748B");label.HorizontalAlignment=HorizontalAlignment.Center;SetColumn(label,i+1);columns.Children.Add(label);}body.Children.Add(columns);body.Children.Add(content);
+      offlineHeader=MainWindow.Button("",()=>{
+        bool open=offlineRows.Visibility!=Visibility.Visible;
+        ExpandOffline(open);
+        if(open&&offlineRows.Children.Count>0)((Border)offlineRows.Children[0]).BringIntoView();
+      });
+      offlineHeader.Visibility=Visibility.Collapsed;
+      offlineHeader.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+      offlineHeader.Padding=new Thickness(18,12,18,12);
+      offlineHeader.Margin=new Thickness(0,0,0,10);
+      offlineHeader.Background=MainWindow.Brush("#FFFFFF");
+      var row=new DockPanel();
+      var arrow=WindowShell.DisclosureArrow();arrow.RenderTransform=offlineArrow;
+      DockPanel.SetDock(arrow,Dock.Right);row.Children.Add(arrow);
+      row.Children.Add(MainWindow.LText("不在线设备",14));
+      offlineCount.Margin=new Thickness(10,0,0,0);row.Children.Add(offlineCount);
+      offlineHeader.Content=row;body.Children.Add(offlineHeader);body.Children.Add(offlineRows);
       var hint=MainWindow.LText("悬停查看含义 · 左键或右键打开菜单\n本机行：功能总开关；其他设备行：本机使用该设备的权限。",12,"#65748B");hint.Margin=new Thickness(18,14,18,0);body.Children.Add(hint);
       var scroll=new ScrollViewer{Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto};SetRow(scroll,1);Children.Add(scroll);
       timer.Tick+=async delegate{if(IsVisible)await Refresh();};IsVisibleChanged+=async delegate{if(IsVisible){timer.Start();await Refresh();}else{timer.Stop();foreach(var card in cards.Values)foreach(var cell in card.Cells.Values)if(cell.Button.ContextMenu!=null)cell.Button.ContextMenu.IsOpen=false;}};
@@ -41,8 +61,21 @@ namespace LanLink.Desktop {
     static Grid MatrixRow(){var row=new Grid();row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.8,GridUnitType.Star),MinWidth=180});for(int i=0;i<4;i++)row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star),MinWidth=82});return row;}
     public async Task Refresh(){if(busy)return;busy=true;int version=revision;try{var result=await main.Client.Call("group-permissions");if(version==revision)Display(result);}catch(Exception e){status.Text=MainWindow.DisplayError(e.Message)+Locale.T(" 点击刷新重试。");}finally{busy=false;}}
     internal Button PermissionButton(string id,string key){return cards[id].Cells[key].Button;}
+    void ExpandOffline(bool open){
+      offlineRows.Visibility=open?Visibility.Visible:Visibility.Collapsed;
+      double angle=open?90:0;
+      if(SystemParameters.ClientAreaAnimation)
+        offlineArrow.BeginAnimation(RotateTransform.AngleProperty,new DoubleAnimation(angle,TimeSpan.FromMilliseconds(180)));
+      else offlineArrow.Angle=angle;
+    }
+    static void PlaceRow(StackPanel panel,Border view,int index){
+      if(index<panel.Children.Count&&panel.Children[index]==view)return;
+      var previous=view.Parent as Panel;
+      if(previous!=null)previous.Children.Remove(view);
+      panel.Children.Insert(index,view);
+    }
     public void FocusDevice(string id){focusDevice=id;FocusRequested();}
-    void FocusRequested(){DeviceCard card;if(focusDevice!=null&&cards.TryGetValue(focusDevice,out card)){card.View.BringIntoView();card.Cells["input"].Button.Focus();focusDevice=null;}}
+    void FocusRequested(){DeviceCard card;if(focusDevice!=null&&cards.TryGetValue(focusDevice,out card)){if(!card.Online)ExpandOffline(true);card.View.BringIntoView();card.Cells["input"].Button.Focus();focusDevice=null;}}
     public static string CellState(object data){string state=Json.Text(data,"state");if(state!="")return state;if(Json.Text(data,"status")=="不支持")return "unsupported";if(Json.Text(data,"app")=="未开启"||Json.Text(data,"consent")=="未允许")return "disabled";if(Json.Text(data,"status")=="已就绪")return "ready";return Json.Text(data,"system")=="未就绪"?"unready":"unknown";}
     static string StateName(string state){return Locale.T(state=="ready"?"已就绪":state=="disabled"?"已禁用":state=="unsupported"?"不支持":state=="unknown"?"状态未知":"未就绪");}
     static string Color(string state){return state=="ready"?"#2F8566":state=="unready"?"#C04A5C":"#65748B";}
@@ -55,7 +88,7 @@ namespace LanLink.Desktop {
       identity.Children.Add(card.MasterBadge);identity.Children.Add(card.Heading);card.Heading.TextWrapping=TextWrapping.Wrap;card.Detail.TextWrapping=TextWrapping.Wrap;card.Detail.Margin=new Thickness(0,7,10,0);identity.Children.Add(card.Detail);card.Row.Children.Add(identity);
       for(int i=0;i<Keys.Length;i++){string key=Keys[i];var cell=new Cell();cell.Button=MainWindow.Button("",()=>OpenMenu(card,key));cell.Button.Width=48;cell.Button.Height=48;cell.Button.Padding=new Thickness(0);cell.Button.Margin=new Thickness(4);cell.Button.BorderThickness=new Thickness(0);cell.Button.HorizontalAlignment=HorizontalAlignment.Center;cell.Button.ContextMenuOpening+=(s,e)=>{e.Handled=true;OpenMenu(card,key);};cell.Button.PreviewMouseRightButtonUp+=(s,e)=>{e.Handled=true;OpenMenu(card,key);};cell.Button.KeyDown+=(s,e)=>{if(e.Key==Key.Apps || e.Key==Key.F10 && Keyboard.Modifiers==ModifierKeys.Shift){e.Handled=true;OpenMenu(card,key);}};ToolTipService.SetInitialShowDelay(cell.Button,200);SetColumn(cell.Button,i+1);card.Row.Children.Add(cell.Button);
         cell.Toggle=new CheckBox{Content=UiLocale.Content(local?"允许本组设备使用":"允许本机使用此设备"),Margin=new Thickness(0,12,0,6)};cell.Toggle.Click+=delegate{main.Run(()=>Change(card,key,cell));};card.Cells.Add(key,cell);if(local&&key=="input"){InputToggle=cell.Toggle;InputButton=cell.Button;}}
-      card.View=new Border{Child=card.Row,Padding=new Thickness(18,20,18,20),CornerRadius=new CornerRadius(16),Background=MainWindow.Brush("#FFFFFF"),BorderBrush=MainWindow.Brush("#DFE5EF"),BorderThickness=new Thickness(1),Margin=new Thickness(0,0,0,10)};cards.Add(id,card);content.Children.Add(card.View);return card;
+      card.View=new Border{Child=card.Row,Padding=new Thickness(18,20,18,20),CornerRadius=new CornerRadius(16),Background=MainWindow.Brush("#FFFFFF"),BorderBrush=MainWindow.Brush("#DFE5EF"),BorderThickness=new Thickness(1),Margin=new Thickness(0,0,0,10)};cards.Add(id,card);return card;
     }
     async Task Change(DeviceCard card,string key,Cell cell){if(cell.Pending)return;cell.Pending=true;revision++;cell.Toggle.IsEnabled=false;bool enabled=cell.Toggle.IsChecked==true;try{var result=await main.Client.Call("permission-toggle",new{id=card.Id,permission=key,enabled=enabled});if(Json.Flag(result,"guideRequired"))main.ShowPermissionTargetReminder(card.Name);else if(Json.Text(result,"warning")!="")main.SettingsResult(result,Locale.T("权限已保存"));else main.NotifyTransient(Locale.T("权限已保存"));}catch(Exception e){cell.Toggle.IsChecked=!enabled;main.Notify(e.Message);}finally{cell.Pending=false;revision++;}if(cell.Button.ContextMenu!=null)cell.Button.ContextMenu.IsOpen=false;await Refresh();}
     void OpenMenu(DeviceCard card,string key){
@@ -95,12 +128,17 @@ namespace LanLink.Desktop {
           }
           cell.Button.ToolTip=text;System.Windows.Automation.AutomationProperties.SetName(cell.Button,card.Name+" · "+text);if(!cell.Pending){cell.Toggle.IsChecked=Json.Text(cell.Data,"app")=="已开启" && (card.Local||Json.Text(cell.Data,"consent")=="已允许");cell.Toggle.IsEnabled=card.Online&&Json.Text(cell.Data,"system")=="已就绪";}}
       }
-      foreach(string id in cards.Keys.Where(id=>!seen.Contains(id)).ToArray()){content.Children.Remove(cards[id].View);cards.Remove(id);}
-      for(int index=0;index<order.Count;index++){
-        var view=order[index].View;
-        if(content.Children[index]==view)continue;
-        content.Children.Remove(view);content.Children.Insert(index,view);
+      foreach(string id in cards.Keys.Where(id=>!seen.Contains(id)).ToArray()){
+        var view=cards[id].View;((Panel)view.Parent).Children.Remove(view);cards.Remove(id);
       }
+      int online=0,offline=0;
+      foreach(var card in order){
+        if(card.Online)PlaceRow(content,card.View,online++);
+        else PlaceRow(offlineRows,card.View,offline++);
+      }
+      offlineCount.Text=offline.ToString();
+      offlineHeader.Visibility=offline>0?Visibility.Visible:Visibility.Collapsed;
+      System.Windows.Automation.AutomationProperties.SetName(offlineHeader,Locale.T("不在线设备")+" "+offlineCount.Text);
       status.Text=Locale.T("查看设备能力与权限，点击图标进行管理");FocusRequested();
     }
   }

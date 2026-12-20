@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm,stat} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';import {EventEmitter} from 'node:events';
+import {rename,mkdtemp,mkdir,writeFile,readFile,rm,stat} from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';import {EventEmitter} from 'node:events';
 import {Service} from '../src/service.js';import {newToken} from '../src/identity.js';import {validateStage,Staging} from '../src/staging.js';
 import {quicPath} from '../src/quic-native.js';
 import {createActions} from '../src/actions.js';
@@ -53,6 +53,75 @@ test('a preview from a different group member replaces the old target inbox',asy
 });
 async function pair(t,quic=false){const dir=await mkdtemp(path.join(os.tmpdir(),'lanlink-stage-')),token=newToken(),services=[];t.after(async()=>{await Promise.all(services.map(s=>s.close()));await rm(dir,{recursive:true,force:true});});for(const name of ['A','B']){const local=path.join(dir,name);await mkdir(local);const s=new Service({id:randomUUID(),name,token,permissions:{clipboard:true,input:false,screen:false},edges:{}},local,new Native(),{host:'127.0.0.1',port:0,noDiscovery:true,noQuic:!quic});services.push(s);await s.start();}const [a,b]=services;a.connect('127.0.0.1',b.port);await until(()=>a.peers.get(b.config.id)?.info&&b.peers.get(a.config.id)?.info);if(quic)await until(()=>a.peers.get(b.config.id)?.quicConn&&b.peers.get(a.config.id)?.quicConn);return {a,b,dir,services};}
 test('file/folder sharing receives into staging without input control or changing clipboard',async t=>{const {a,b,dir}=await pair(t),folder=path.join(dir,'资料');await mkdir(path.join(folder,'子目录'),{recursive:true});await mkdir(path.join(folder,'空目录'));const bytes=Buffer.alloc(430000,71);await writeFile(path.join(folder,'子目录','同名.txt'),bytes);await writeFile(path.join(folder,'同名.txt'),'hello');await a.staging.share(b.config.id,[folder]);await until(()=>b.staging.list()[0]?.state==='ready');const r=b.staging.list()[0],saved=await b.staging.ready(r.id);assert.equal(r.type,'folder');assert.equal(r.count,2);assert.deepEqual(await readFile(path.join(saved.path,'子目录','同名.txt')),bytes);assert.equal((await stat(path.join(saved.path,'空目录'))).isDirectory(),true);assert.equal(a.active,null);assert.equal(b.owner,null);assert.ok(!b.native.calls.some(c=>c.m==='clipboardSet'));await b.staging.tasks.get(r.id);const restored=new Staging(b);await restored.load();assert.equal(restored.list()[0].state,'ready');await b.staging.remove(r.id);assert.equal(b.staging.list().length,0);assert.equal(await readFile(path.join(folder,'同名.txt'),'utf8'),'hello');});
+test('sender leaves the queue if the file changes before stage-begin',async t=>{
+  const {a,b,dir}=await pair(t),file=path.join(dir,'changed.txt');
+  await writeFile(file,'old');
+  const begin=a.staging.begin.bind(a.staging);
+  a.staging.begin=async(...args)=>{await writeFile(file,'new contents');return begin(...args);};
+  await a.staging.share(b.config.id,[file]);
+  await until(()=>b.staging.list()[0]?.state==='failed'&&a.staging.outgoingList()[0]?.state==='failed');
+  assert.match(a.staging.outgoingList()[0].error,/源文件/);
+});
+
+test('sender confirms delivery even after the receiver saves the file and completion notifications are lost',async t=>{
+  const {a,b,dir}=await pair(t),file=path.join(dir,'receipt.txt');
+  await writeFile(file,'finished');
+  const peer=b.getPeer(a.config.id),request=peer.request.bind(peer);
+  peer.request=async(method,...args)=>{
+    if(method==='stage-complete')throw Error('timeout');
+    return request(method,...args);
+  };
+  await a.staging.share(b.config.id,[file]);
+  await until(()=>b.staging.list()[0]?.state==='ready'&&!b.staging.tasks.size);
+  const id=a.staging.outgoingList()[0].id;
+  assert.equal(a.staging.outgoingList()[0].state,'sending');
+  await b.staging.saveTo(b.staging.list()[0].id,path.join(dir,'saved.txt'));
+  assert.equal(b.staging.list().length,0);
+  assert.equal(b.staging.receipt({remote:{id:randomUUID()}},id).received,false);
+  await until(()=>a.staging.outgoingList()[0].state==='completed');
+  assert.equal(await readFile(path.join(dir,'saved.txt'),'utf8'),'finished');
+});
+
+test('pending completions survive restart and retry without duplicating the transfer',async t=>{
+  const {a,b,dir}=await pair(t),file=path.join(dir,'retry.txt');
+  await writeFile(file,'hello');
+  const peer=b.getPeer(a.config.id),request=peer.request.bind(peer);
+  peer.request=async(method,...args)=>{
+    if(method==='stage-complete')throw Error('offline');
+    return request(method,...args);
+  };
+  await a.staging.share(b.config.id,[file]);
+  await until(()=>b.staging.list()[0]?.state==='ready'&&!b.staging.tasks.size);
+  await b.staging.remove(b.staging.list()[0].id);
+  const inbox=new Staging(b);
+  await inbox.load();
+  assert.equal(inbox.receipts.size,1);
+  peer.request=request;
+  await inbox.tick();
+  await until(()=>!inbox.receipts.size);
+  assert.deepEqual(a.staging.outgoingList().map(row=>row.state),['completed']);
+});
+
+test('retrying a saved transfer with a delayed receipt does not create a second inbox entry',async t=>{
+  const {a,b,dir}=await pair(t),file=path.join(dir,'saved-once.txt');
+  await writeFile(file,'once');
+  const peer=b.getPeer(a.config.id),request=peer.request.bind(peer);
+  peer.request=async(method,...args)=>{
+    if(method==='stage-complete')throw Error('offline');
+    return request(method,...args);
+  };
+  await a.staging.share(b.config.id,[file]);
+  await until(()=>b.staging.list()[0]?.state==='ready'&&!b.staging.tasks.size);
+  const id=a.staging.outgoingList()[0].id;
+  await b.staging.saveTo(b.staging.list()[0].id,path.join(dir,'copy.txt'));
+  a.staging.disconnected(b.config.id);
+  await a.staging.retryOutgoing(id);
+  assert.deepEqual(b.staging.list(),[]);
+  assert.equal(a.staging.outgoingList()[0].state,'completed');
+  await a.staging.failed(a.getPeer(b.config.id),id,'late failure');
+  assert.equal(a.staging.outgoingList()[0].state,'completed');
+});
+
 test('drag offers remain metadata-only and disappear when source deletes or mouse session ends',async t=>{const {a,b,dir}=await pair(t),file=path.join(dir,'pending.txt'),session=randomUUID();await writeFile(file,'private');let reads=0;const original=a.fileBytes.bind(a);a.fileBytes=async(...args)=>{reads++;return original(...args);};await a.staging.share(b.config.id,[file],false,session);assert.equal(b.staging.list()[0].state,'pending');assert.equal(reads,0);await rm(file);await b.staging.tick();assert.equal(b.staging.list().length,0);await writeFile(file,'restored');await a.staging.share(b.config.id,[file],false,session);assert.equal(b.staging.list().length,1);a.staging.end(session);await until(()=>b.staging.list().length===0);});
 test('started drag transfer survives session ending; exports reject other recipients and revoked sharing',async t=>{const {a,b,dir}=await pair(t),file=path.join(dir,'data.bin'),bytes=Buffer.alloc(390000,31);await writeFile(file,bytes);const session=randomUUID();await a.staging.share(b.config.id,[file],false,session);const id=b.staging.list()[0].id,offer=[...a.staging.exports.values()][0].offer;await assert.rejects(a.fileBytes({offerId:offer.id,fileId:offer.files[0].id,offset:0},'another-device'),/指定设备/);await b.staging.start(id);a.staging.end(session);await pause(30);assert.equal(b.staging.list()[0].state,'ready');assert.deepEqual(await readFile((await b.staging.ready(id)).path),bytes);b.config.permissions.clipboard=false;await assert.rejects(a.staging.share(b.config.id,[file]),/授权|开启|就绪/);});
 test('staging manifest rejects escaping, duplicate and conflicting paths, and imprecise file sizes',()=>{const base={id:randomUUID(),name:'a',type:'folder',directories:['a'],files:[{id:randomUUID(),name:'b',relative:'a/b',size:10}]};assert.equal(validateStage(base).size,10);assert.equal(validateStage({...base,files:[{...base.files[0],size:2**40}]}).size,2**40);for(const modified of [{files:[{...base.files[0],relative:'a/../b'}]},{files:[{...base.files[0],relative:'outside/b'}]},{directories:['a','a/b']},{files:[base.files[0],{...base.files[0],id:randomUUID()}]},{files:[{...base.files[0],size:Number.MAX_SAFE_INTEGER+1}]}])assert.throws(()=>validateStage({...base,...modified}));});
@@ -82,3 +151,33 @@ test('completed Mac edge drop preserves the source and does not cancel the succe
 
 // More than the Android RPC worker count must queue without holding control workers.
 test('a large multi-file share queues receivers and completes every source exactly once',async t=>{const {a,b,dir}=await pair(t),paths=[];for(let i=0;i<12;i++){const file=path.join(dir,'batch-'+i+'.bin');await writeFile(file,Buffer.alloc(220001+i,i));paths.push(file);}const bytes=a.fileBytes.bind(a);let release;const gate=new Promise(r=>release=r);let held=false;a.fileBytes=async(...args)=>{held=true;await gate;return bytes(...args);};try{await a.staging.share(b.config.id,paths);await until(()=>b.staging.list().length===12&&b.staging.list().filter(r=>r.state==='receiving').length===4);assert.equal(b.staging.list().filter(r=>r.state==='receiving').length,4);assert.equal(b.staging.list().filter(r=>r.state==='queued').length,8);assert.deepEqual(await b.getPeer(a.config.id).request('linkPing',{}),{});}finally{release();}await until(()=>b.staging.list().every(r=>r.state==='ready')).catch(e=>{console.error(b.staging.list().map(r=>({name:r.name,state:r.state,error:r.error})));throw e;});for(let i=0;i<12;i++){const row=b.staging.list().find(r=>r.name==='batch-'+i+'.bin');assert.deepEqual(await readFile((await b.staging.ready(row.id)).path),Buffer.alloc(220001+i,i));}await until(()=>a.staging.exports.size===0);});
+
+test('hiding a transfer retains the local copy and only a finished move forgets it',async t=>{
+  const {a,b,dir}=await pair(t),file=path.join(dir,'source.txt');
+  await writeFile(file,'original');
+  await a.staging.share(b.config.id,[file]);
+  await until(()=>b.staging.list()[0]?.state==='ready');
+  const receive=createActions(b,{nativeVideoSurface:true}),send=createActions(a,{nativeVideoSurface:true});
+  const {id}=b.staging.list()[0],sent=a.staging.outgoingList()[0].id;
+  const source={id:sent,sending:true};
+  await assert.rejects(createActions(a)('stage-path',source));
+  assert.equal((await send('stage-path',source)).path,file);
+  await assert.rejects(receive('stage-remove',{id,expected:'pending'}));
+  await receive('stage-hide',{id});
+  const restored=new Staging(b);
+  await restored.load();
+  assert.equal(restored.list()[0].hidden,true);
+  assert.equal(await readFile((await restored.ready(id)).path,'utf8'),'original');
+  const copy=path.join(dir,'copy.txt');
+  await send('stage-copy-original',{...source,destination:copy});
+  await assert.rejects(send('stage-copy-original',{...source,destination:copy}));
+  assert.equal(await readFile(copy,'utf8'),'original');
+  await receive('stage-finish-move',{id});
+  assert.equal(b.staging.list()[0].hidden,true);
+  const moved=path.join(dir,'moved.txt');
+  await rename((await receive('stage-path',{id})).path,moved);
+  await receive('stage-finish-move',{id});
+  assert.equal(b.staging.list().length,0);
+  await send('stage-outgoing-remove',{id:sent});
+  for(const name of [file,moved])assert.equal(await readFile(name,'utf8'),'original');
+});

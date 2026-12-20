@@ -50,6 +50,270 @@
     }
   ],
   "messages": {
+    "如果系统设置已开启权限，LanLink 仍显示未授权，可能是更新后签名发生了变化。请在“系统设置 → 隐私与安全性”的对应权限列表中移除旧的 LanLink，再添加当前的 LanLink.app，开启权限后完全退出并重新打开应用。": {
+      "en": "If access is already enabled in System Settings but LanLink still shows it as missing, an update may have changed the app signature. In System Settings → Privacy & Security, remove the old LanLink entry from the affected permission list, add the current LanLink.app, enable access, then quit and reopen LanLink."
+    },
+    "调整本机鼠标需要在对应 Mac 上开启输入监控。": {
+      "en": "Enable Input Monitoring on that Mac to adjust its local mouse."
+    },
+    "调整鼠标手感只需系统权限，不会授予其他设备控制权。": {
+      "en": "Mouse adjustments only require system access. They do not give another device control."
+    },
+    "移动其他设备的气泡时，请在那台设备的音频共享页确认申请，再重新移动。": {
+      "en": "To move another device’s audio, approve the request on its Audio Sharing page and try again."
+    },
+    "对方申请管理本机音频": {
+      "en": "Requests access to manage this device’s audio"
+    },
+    "可管理对方音频": {
+      "en": "You can manage this device’s audio"
+    },
+    "管理对方音频需对方授权": {
+      "en": "Requires approval on the other device"
+    },
+    "允许管理本机音频": {
+      "en": "Allow managing local audio"
+    },
+    "锁屏": {
+      "en": "Lock screen",
+      "zh-Hant": "鎖定螢幕",
+      "ja": "画面をロック",
+      "ko": "화면 잠금",
+      "de": "Bildschirm sperren",
+      "fr": "Verrouiller l’écran",
+      "es": "Bloquear pantalla",
+      "pt": "Bloquear tela",
+      "it": "Blocca schermo",
+      "ru": "Заблокировать экран"
+    },
+    "音量+": {
+      "en": "Volume up",
+      "zh-Hant": "調高音量",
+      "ja": "音量を上げる",
+      "ko": "볼륨 높이기",
+      "de": "Lauter",
+      "fr": "Augmenter le volume",
+      "es": "Subir volumen",
+      "pt": "Aumentar volume",
+      "it": "Alza volume",
+      "ru": "Увеличить громкость"
+    },
+    "音量-": {
+      "en": "Volume down",
+      "zh-Hant": "調低音量",
+      "ja": "音量を下げる",
+      "ko": "볼륨 낮추기",
+      "de": "Leiser",
+      "fr": "Réduire le volume",
+      "es": "Bajar volumen",
+      "pt": "Diminuir volume",
+      "it": "Abbassa volume",
+      "ru": "Уменьшить громкость"
+    },
+    "关闭屏幕亮度（触屏恢复）": {
+      "en": "Turn off display (touch to restore)",
+      "zh-Hant": "關閉螢幕亮度（觸碰恢復）",
+      "ja": "画面を消す（タッチで復帰）",
+      "ko": "화면 끄기(터치하여 복원)",
+      "de": "Display ausschalten (zum Einschalten berühren)",
+      "fr": "Éteindre l’écran (toucher pour rallumer)",
+      "es": "Apagar pantalla (toca para restaurar)",
+      "pt": "Apagar tela (toque para restaurar)",
+      "it": "Spegni schermo (tocca per riattivare)",
+      "ru": "Выключить экран (коснитесь для включения)"
+    },
+    "点击不降低屏幕亮度": {
+      "en": "Keep the screen bright after clicks",
+      "zh-Hant": "點擊不降低螢幕亮度",
+      "ja": "クリック後も明るさを維持",
+      "ko": "클릭 후 화면 밝기 유지",
+      "de": "Bildschirm nach Klicks hell lassen",
+      "fr": "Conserver la luminosité après un clic",
+      "es": "Mantener el brillo tras hacer clic",
+      "pt": "Manter brilho após clicar",
+      "it": "Mantieni luminosità dopo il clic",
+      "ru": "Не снижать яркость после щелчка"
+    },
+    "摇一摇": {
+      "en": "Shake phone",
+      "zh-Hant": "搖一搖",
+      "ja": "端末を振る",
+      "ko": "휴대전화 흔들기",
+      "de": "Telefon schütteln",
+      "fr": "Secouer le téléphone",
+      "es": "Agitar teléfono",
+      "pt": "Agitar telefone",
+      "it": "Scuoti telefono",
+      "ru": "Встряхнуть телефон"
+    },
+    "工具": {
+      "en": "Tools",
+      "zh-Hant": "工具",
+      "ja": "ツール",
+      "ko": "도구",
+      "de": "Werkzeuge",
+      "fr": "Outils",
+      "es": "Herramientas",
+      "pt": "Ferramentas",
+      "it": "Strumenti",
+      "ru": "Инструменты"
+    },
+    "本机暂存文件": {
+      "en": "Local files",
+      "zh-Hant": "本機暫存檔案",
+      "ja": "ローカル一時ファイル",
+      "ko": "로컬 임시 파일",
+      "de": "Lokale Dateien",
+      "fr": "Fichiers locaux",
+      "es": "Archivos locales",
+      "pt": "Arquivos locais",
+      "it": "File locali",
+      "ru": "Локальные файлы"
+    },
+    "另存为": {
+      "en": "Save as",
+      "zh-Hant": "另存新檔",
+      "ja": "名前を付けて保存",
+      "ko": "다른 이름으로 저장",
+      "de": "Speichern unter",
+      "fr": "Enregistrer sous",
+      "es": "Guardar como",
+      "pt": "Salvar como",
+      "it": "Salva con nome",
+      "ru": "Сохранить как"
+    },
+    "移除全部": {
+      "en": "Remove all",
+      "zh-Hant": "全部移除",
+      "ja": "すべて削除",
+      "ko": "모두 삭제",
+      "de": "Alle entfernen",
+      "fr": "Tout supprimer",
+      "es": "Eliminar todo",
+      "pt": "Remover tudo",
+      "it": "Rimuovi tutto",
+      "ru": "Удалить всё"
+    },
+    "属性": {
+      "en": "Properties",
+      "zh-Hant": "內容",
+      "ja": "プロパティ",
+      "ko": "속성",
+      "de": "Eigenschaften",
+      "fr": "Propriétés",
+      "es": "Propiedades",
+      "pt": "Propriedades",
+      "it": "Proprietà",
+      "ru": "Свойства"
+    },
+    "仅删除记录": {
+      "en": "History only",
+      "zh-Hant": "僅刪除記錄",
+      "ja": "履歴のみ削除",
+      "ko": "기록만 삭제",
+      "de": "Nur Verlauf",
+      "fr": "Historique seul",
+      "es": "Solo historial",
+      "pt": "Só histórico",
+      "it": "Solo cronologia",
+      "ru": "Только историю"
+    },
+    "同时删除文件": {
+      "en": "Also delete files",
+      "zh-Hant": "一併刪除檔案",
+      "ja": "ファイルも削除",
+      "ko": "파일도 삭제",
+      "de": "Auch Dateien löschen",
+      "fr": "Supprimer aussi les fichiers",
+      "es": "Borrar también archivos",
+      "pt": "Excluir arquivos também",
+      "it": "Elimina anche i file",
+      "ru": "Удалить и файлы"
+    },
+    "是否同时删除本机暂存文件？": {
+      "en": "Also delete the staged copies on this device?",
+      "zh-Hant": "要一併刪除本機暫存檔案嗎？",
+      "ja": "この端末の一時ファイルも削除しますか？",
+      "ko": "이 기기의 임시 파일도 삭제할까요?",
+      "de": "Lokale Kopien ebenfalls löschen?",
+      "fr": "Supprimer aussi les copies locales ?",
+      "es": "¿Borrar también las copias locales?",
+      "pt": "Excluir também as cópias locais?",
+      "it": "Eliminare anche le copie locali?",
+      "ru": "Удалить и локальные копии?"
+    },
+    "永久删除所选本机暂存文件？此操作无法撤销。": {
+      "en": "Permanently delete the selected local copies? This cannot be undone.",
+      "zh-Hant": "永久刪除選取的本機暫存檔案？此操作無法復原。",
+      "ja": "選択した一時ファイルを完全に削除しますか？元に戻せません。",
+      "ko": "선택한 로컬 파일을 영구 삭제할까요? 되돌릴 수 없습니다.",
+      "de": "Lokale Kopien unwiderruflich löschen?",
+      "fr": "Supprimer définitivement les copies locales sélectionnées ?",
+      "es": "¿Eliminar las copias locales seleccionadas? No se puede deshacer.",
+      "pt": "Excluir as cópias locais selecionadas? Não é possível desfazer.",
+      "it": "Eliminare definitivamente le copie locali selezionate?",
+      "ru": "Безвозвратно удалить выбранные локальные копии?"
+    },
+    "删除所选记录？发送方原件不受影响。": {
+      "en": "Delete selected records? The sender’s originals will be kept.",
+      "zh-Hant": "刪除所選記錄？傳送端原檔不受影響。",
+      "ja": "選択した履歴を削除しますか？送信元のファイルは残ります。",
+      "ko": "선택한 기록을 삭제할까요? 원본은 유지됩니다.",
+      "de": "Einträge löschen? Die Originale bleiben erhalten.",
+      "fr": "Supprimer les entrées ? Les originaux seront conservés.",
+      "es": "¿Borrar registros? Se conservarán los originales.",
+      "pt": "Excluir registros? Os originais serão mantidos.",
+      "it": "Eliminare le voci? Gli originali verranno conservati.",
+      "ru": "Удалить записи? Оригиналы сохранятся."
+    },
+    "仅打开来自可信来源的文件。": {
+      "en": "Only open files from trusted sources.",
+      "zh-Hant": "僅開啟來自可信來源的檔案。",
+      "ja": "信頼できるファイルのみ開いてください。",
+      "ko": "신뢰할 수 있는 파일만 여세요.",
+      "de": "Nur vertrauenswürdige Dateien öffnen.",
+      "fr": "Ouvrez uniquement les fichiers de sources fiables.",
+      "es": "Abra solo archivos de confianza.",
+      "pt": "Abra apenas arquivos confiáveis.",
+      "it": "Apri solo file attendibili.",
+      "ru": "Открывайте только файлы из надёжных источников."
+    },
+    "更多操作": {
+      "en": "More actions",
+      "zh-Hant": "更多操作",
+      "ja": "その他の操作",
+      "ko": "추가 작업",
+      "de": "Weitere Aktionen",
+      "fr": "Autres actions",
+      "es": "Más acciones",
+      "pt": "Mais ações",
+      "it": "Altre azioni",
+      "ru": "Другие действия"
+    },
+    "文件状态已改变，请刷新后重试": {
+      "en": "File status changed. Refresh and retry.",
+      "zh-Hant": "檔案狀態已變更，請重新整理後重試",
+      "ja": "ファイルの状態が変わりました。更新してください。",
+      "ko": "파일 상태가 변경되었습니다. 새로 고침하세요.",
+      "de": "Dateistatus geändert. Bitte aktualisieren.",
+      "fr": "État du fichier modifié. Actualisez la liste.",
+      "es": "Estado modificado. Actualice la lista.",
+      "pt": "Estado alterado. Atualize a lista.",
+      "it": "Stato modificato. Aggiorna l’elenco.",
+      "ru": "Статус файла изменён. Обновите список."
+    },
+    "是否同时删除本机暂存文件？选择“否”仅删除记录，发送方原件不受影响。": {
+      "en": "Also delete the staged copies on this device? Choose No to delete only the history. The sender’s originals will be kept.",
+      "zh-Hant": "要一併刪除本機暫存檔案嗎？ 選「否」只刪除記錄，傳送端原檔不受影響。",
+      "ja": "この端末の一時ファイルも削除しますか？ 「いいえ」で履歴のみ削除します。送信元のファイルは残ります。",
+      "ko": "이 기기의 임시 파일도 삭제할까요? 아니요를 누르면 기록만 삭제됩니다. 원본은 유지됩니다.",
+      "de": "Lokale Kopien ebenfalls löschen? Nein löscht nur den Verlauf. Die Originale bleiben erhalten.",
+      "fr": "Supprimer aussi les copies locales ? Non supprime seulement l’historique. Les originaux restent intacts.",
+      "es": "¿Borrar también las copias locales? No borra solo el historial. Se conservan los originales.",
+      "pt": "Excluir também as cópias locais? Não exclui apenas o histórico. Os originais são mantidos.",
+      "it": "Eliminare anche le copie locali? No elimina solo la cronologia. Gli originali restano intatti.",
+      "ru": "Удалить и локальные копии? Нет удаляет только историю. Оригиналы сохранятся."
+    },
     "全部设备": {
       "en": "All devices",
       "zh-Hant": "所有裝置",
@@ -4368,6 +4632,10 @@
     "请先开始控制": {
       "en": "Start control first"
     },
+    "手机工具暂不可用，请检查手机端版本和输入助手": {
+      "en": "Phone tools are unavailable. Check the app version and input helper on your phone.",
+      "zh-Hant": "手機工具暫不可用，請檢查手機端版本和輸入助手"
+    },
     "请在被控设备允许本设备控制。": {
       "en": "Allow this device to control the remote device."
     },
@@ -6608,17 +6876,29 @@
       "en": "Bluetooth keyboard and mouse",
       "zh-Hant": "藍牙鍵鼠控制"
     },
+    "回到底部": {
+      "en": "Scroll to bottom",
+      "zh-Hant": "回到底部"
+    },
+    "游戏模式已生效": {
+      "en": "Game mode is active",
+      "zh-Hant": "遊戲模式已生效"
+    },
+    "已暂停屏幕边缘切换，离开游戏后自动恢复": {
+      "en": "Edge switching will resume when you leave the game.",
+      "zh-Hant": "已暫停螢幕邊緣切換，離開遊戲後自動恢復"
+    },
     "游戏模式": {
       "en": "Game mode",
       "zh-Hant": "遊戲模式"
     },
-    "键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Ctrl + Alt + F12 返回本机。": {
-      "en": "After switching to another device, keep the keyboard and mouse locked there and send raw mouse movement, for games that steer the view with the mouse. Press Ctrl + Alt + F12 to return to this computer.",
-      "zh-Hant": "鍵鼠切換到其他裝置後鎖定在該裝置，並傳送滑鼠原始位移，適合需要以滑鼠控制視角的遊戲。按 Ctrl + Alt + F12 返回本機。"
+    "检测到本机或当前控制的设备正在运行前台游戏时，自动暂停屏幕边缘切换。按 Ctrl + Alt + F12 返回本机。": {
+      "en": "Pause edge switching while a game is in the foreground on this or the controlled device. Press Ctrl + Alt + F12 to return to this computer.",
+      "zh-Hant": "偵測到本機或目前控制的裝置正在執行前景遊戲時，自動暫停螢幕邊緣切換。按 Ctrl + Alt + F12 返回本機。"
     },
-    "键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Control + Option + F12 返回本机。": {
-      "en": "After switching to another device, keep the keyboard and mouse locked there and send raw mouse movement, for games that steer the view with the mouse. Press Control + Option + F12 to return to this Mac.",
-      "zh-Hant": "鍵鼠切換到其他裝置後鎖定在該裝置，並傳送滑鼠原始位移，適合需要以滑鼠控制視角的遊戲。按 Control + Option + F12 返回本機。"
+    "检测到本机或当前控制的设备正在运行前台游戏时，自动暂停屏幕边缘切换。按 Control + Option + F12 返回本机。": {
+      "en": "Pause edge switching while a game is in the foreground on this or the controlled device. Press Control + Option + F12 to return to this computer.",
+      "zh-Hant": "偵測到本機或目前控制的裝置正在執行前景遊戲時，自動暫停螢幕邊緣切換。按 Control + Option + F12 返回本機。"
     },
     "拖动空白处可移动视角。": {
       "en": "Drag empty space to pan.",

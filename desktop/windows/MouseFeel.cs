@@ -34,7 +34,7 @@ namespace LanLink.Desktop {
         var name=Text(Json.Text(device,"name"),18);name.FontWeight=FontWeights.SemiBold;header.Children.Add(name);
         var chip=MouseFeelChip(MouseFeelPlatform(device)+Locale.T(Json.Flag(device,"online")?" · 在线":" · 离线"),Json.Flag(device,"online")?"#2F8566":"#65748B",Json.Flag(device,"online")?"#E3F3ED":"#F1F5FC");Grid.SetColumn(chip,1);header.Children.Add(chip);detail.Children.Add(header);
         if(!Json.Flag(device,"supported")){detail.Children.Add(MouseFeelNote("此设备暂不支持鼠标手感设置"));return;}
-        Action guide=()=>Run(async()=>{var result=await Client.Call("mouse-feel-check",new{id});if(Json.Flag(result,"guideRequired"))feedback.Text=Locale.T("请到该设备完成键鼠权限授权，授权后设置生效");});
+        Action guide=()=>Run(async()=>{var result=await Client.Call("mouse-feel-check",new{id});if(Json.Flag(result,"guideRequired"))feedback.Text=Locale.T("请到该设备完成键鼠权限授权，授权后设置生效");else if(Json.Flag(result,"needsMonitoring"))feedback.Text=Locale.T("调整本机鼠标需要在对应 Mac 上开启输入监控。");});
         Action<string,string> toggle=(key,title)=>{var check=SettingToggle(new CheckBox{IsChecked=Convert.ToBoolean(draft[key])},title,null);check.Click+=delegate{draft[key]=check.IsChecked==true;changed.Add(id);dirty();if(check.IsChecked==true)guide();};detail.Children.Add(check);detail.Children.Add(SettingsDivider());};
         toggle("smooth","平滑滚动");toggle("reverse","反向鼠标滚轮");
         if(Json.Text(device,"platform")=="darwin")toggle("disableAcceleration","关闭鼠标加速度");

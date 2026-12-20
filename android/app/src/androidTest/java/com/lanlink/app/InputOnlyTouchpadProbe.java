@@ -74,7 +74,7 @@ final class InputOnlyTouchpadProbe {
       try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
         Socket client = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
         Socket accepted = server.accept();
-        byte[] key = new byte[32];
+        byte[] key = Wire.parseToken(service.token);
         local = new Wire(client,
             Wire.obj("id", service.deviceId, "name", "input-only controller fixture", "capabilities", Wire.obj()),
             key, service);

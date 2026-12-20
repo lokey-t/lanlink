@@ -35,6 +35,13 @@ final class RemotePointerProbe {
   }
 
   static String run() throws Exception {
+    List<JSONObject> taps = new CopyOnWriteArrayList<>();
+    RemotePointer pointer = new RemotePointer(taps::add, error -> {throw new AssertionError(error);});
+    pointer.combinedClicks = true;
+    pointer.tap(.25f,.75f);
+    finish(pointer);
+    check(taps.size()==1 && "click".equals(taps.get(0).optString("kind"))
+        && taps.get(0).optDouble("x")==.25 && taps.get(0).optDouble("y")==.75, "single reliable click");
     orderedDragAndTap();
     closeReleases();
     failureReleases();

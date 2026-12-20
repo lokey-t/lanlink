@@ -168,7 +168,14 @@ final class VideoPlayer implements AutoCloseable {
     }
     if (needKey && !frame.key) return;
     drainOutput();
-    int index = decoder.dequeueInputBuffer(10000);
+    // A short Surface stall can fill the output queue. Drain while waiting
+    // instead of resetting the decoder (and losing its references) after 10 ms.
+    int index;
+    long deadline=SystemClock.elapsedRealtime()+35;
+    while((index=decoder.dequeueInputBuffer(2000))<0){
+      drainOutput();
+      if(SystemClock.elapsedRealtime()>=deadline)break;
+    }
     if (index < 0) {
       stopDecoder();
       return;
@@ -242,6 +249,7 @@ final class VideoPlayer implements AutoCloseable {
     try {
       while (!closed) {
         final AtomicBoolean startupTimedOut = new AtomicBoolean();
+        final AtomicBoolean switchToTcp = new AtomicBoolean();
         try {
           LinkService service = LinkService.instance;
           if (requireControl) {
@@ -254,7 +262,8 @@ final class VideoPlayer implements AutoCloseable {
           }
           if (!legacy && connection == null && rtc==null) {
             JSONObject info=null;
-            int maxFps = !jpegOnly && fastAvc ? 60 : 30;
+            boolean recoveringVideo = System.currentTimeMillis() < rtcCooldown;
+            int maxFps = !jpegOnly && fastAvc && !recoveringVideo ? 60 : 30;
             // A hardware decoder that reaches 60 fps also takes the wider bitrate range.
             JSONObject media = Wire.obj("h264", !jpegOnly, "audio", 1, "audioRouting", 1, "maxFps", maxFps, "maxBitrate", maxFps == 60 ? 20_000_000 : AdaptiveVideo.LEGACY_RATE);
             if(peer.fastPath==null&&peer.quicConn!=0&&System.currentTimeMillis()>rtcCooldown){
@@ -298,11 +307,35 @@ final class VideoPlayer implements AutoCloseable {
           final java.util.concurrent.ScheduledExecutorService keeper=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
           final String keepSession=session;final Wire keepPeer=peer;final VideoWire keepConnection=connection;final VideoTransport keepRtc=rtc;
           final long connectedAt=SystemClock.elapsedRealtime(), initialFrames=renderedFrames;
+          final java.util.concurrent.atomic.AtomicLong presentedAtPoll = new java.util.concurrent.atomic.AtomicLong(initialFrames);
           final boolean allowJpegFallback=!jpegOnly&&!h264Only;
           keeper.scheduleWithFixedDelay(()->{
             if(closed||keepSession==null||!keepSession.equals(session))return;
             if(allowJpegFallback&&renderedFrames==initialFrames&&SystemClock.elapsedRealtime()-connectedAt>=8000){startupTimedOut.set(true);if(keepConnection!=null)keepConnection.close();if(keepRtc!=null)keepRtc.close();return;}
-            try{long sent=SystemClock.elapsedRealtime();JSONObject result=keepPeer.request("videoKeep",Wire.obj("id",keepSession,"feedback",feedback.report().put("needKey",needsKeyFrame(keepRtc))));if(keepSession.equals(session)){feedback.rtt=SystemClock.elapsedRealtime()-sent;bitrate=result.optInt("bitrate",4000000);updateAudio(keepPeer,keepSession,result);}}
+            try {
+              JSONObject report=feedback.report();
+              boolean waiting=needsKeyFrame(keepRtc);
+              long presented=renderedFrames;
+              long count=presented-presentedAtPoll.getAndSet(presented);
+              // A lost first IDR means no frame has reached render() yet.
+              // Distinguish rejected AVC deltas from a quiet encoder startup.
+              QuicVideo quic = keepRtc instanceof QuicVideo ? (QuicVideo)keepRtc : null;
+              if(quic!=null && quic.sawAvc && surface!=null &&
+                  quic.stalled(count,report.optInt("frames"),waiting || quic.needsKey())){
+                // Keep control on QUIC. Reopen only the media stream on the
+                // authenticated TCP path, without falling back to screenshots.
+                switchToTcp.set(true);
+                keepRtc.close();
+                return;
+              }
+              long sent=SystemClock.elapsedRealtime();
+              JSONObject result=keepPeer.request("videoKeep",Wire.obj("id",keepSession,"feedback",report.put("needKey",waiting)));
+              if(keepSession.equals(session)){
+                feedback.rtt=SystemClock.elapsedRealtime()-sent;
+                bitrate=result.optInt("bitrate",4000000);
+                updateAudio(keepPeer,keepSession,result);
+              }
+            }
             catch(Exception error){keepaliveFailed(error,keepConnection,keepRtc);}
           },1,1,java.util.concurrent.TimeUnit.SECONDS);
           try {
@@ -342,6 +375,10 @@ final class VideoPlayer implements AutoCloseable {
           }
           } finally {keeper.shutdownNow();}
         } catch (Exception error) {
+          if(switchToTcp.get()){
+            rtcCooldown=System.currentTimeMillis()+30000;
+            continue; // finally closes the old session; no reconnect backoff.
+          }
           boolean retryStandardAvc = fastAvc
               && (startupTimedOut.get() || error instanceof MediaCodec.CodecException);
           if (retryStandardAvc) fastAvc = false;

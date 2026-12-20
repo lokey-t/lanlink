@@ -8,9 +8,9 @@ function permissionKey(key) {
 }
 
 // Opening a guide never grants system, application or per-device permissions.
-export function showPermissionGuide(service, key, requester = service.config.id, name = service.config.name) {
+export function showPermissionGuide(service, key, requester = service.config.id, name = service.config.name, source) {
   permissionKey(key);
-  service.permissionNotice = { id: requester, name, permission: key, requestId: randomUUID(), explicit: true, expires: Date.now() + 120000 };
+  service.permissionNotice = { id: requester, name, permission: key, requestId: randomUUID(), explicit: true, expires: Date.now() + 120000, ...(source ? {source} : {}) };
   service.emit('change');
   return { opened: true };
 }
@@ -41,6 +41,8 @@ export async function enablePermissionGuide(service, requestId) {
   if (!request || request.requestId !== requestId || request.expires <= Date.now()) throw Error('请求已结束，请重新打开权限引导');
   const key = permissionKey(request.permission);
   if (request.id !== service.config.id && service.group.excluded(request.id)) throw Error('设备已移出组');
+  // Pointer customization does not grant a peer control of this computer.
+  if (request.source === 'mouse-feel') return {};
   const result = await service.settings({ permissions: { [key]: true } });
   if (request.id !== service.config.id) await service.setConsent(request.id, { [key]: true });
   return result;

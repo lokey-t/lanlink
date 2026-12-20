@@ -13,6 +13,7 @@ final class RemotePointer implements VideoViewport.DragListener, AutoCloseable {
   private final Consumer<Exception> onError;
   private final ArrayDeque<JSONObject> pending = new ArrayDeque<>();
   private boolean draining, dragging, closed;
+  boolean combinedClicks;
   private float x, y;
 
   RemotePointer(TouchpadView.Sender sender, Consumer<Exception> onError) {
@@ -23,9 +24,14 @@ final class RemotePointer implements VideoViewport.DragListener, AutoCloseable {
   synchronized void tap(float x, float y) {
     if (closed || !valid(x, y)) return;
     releaseDrag();
-    position(x, y);
-    button(true);
-    button(false);
+    if (combinedClicks) {
+      pending.addLast(Wire.obj("kind","click","button",0,
+          "x",Math.max(0,Math.min(1,x)), "y",Math.max(0,Math.min(1,y))));
+    } else {
+      position(x, y);
+      button(true);
+      button(false);
+    }
     schedule();
   }
 

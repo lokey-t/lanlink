@@ -195,13 +195,48 @@ test('keyframe feedback cannot cancel startup before the encoder produces its fi
   for (let i = 0; i < 6; i++) { session.keyAt = 0; f.host.keep(f.peer, info.id, { needKey: true }); }
   assert.equal(sources.length, 1, 'receiver requests before first frame must not starve startup');
   sources[0].emit({ ...fixture, codec: 'h264' }); await client.next();
+  assert.equal(sources.length, 1, 'startup keyframe satisfies repeated feedback');
   session.keyAt = 0; f.host.keep(f.peer, info.id, { needKey: true });
   assert.equal(sources.length, 2, 'a running encoder can still supply a recovery keyframe');
   session.adaptive.set(500000); f.host.keep(f.peer, info.id, { needKey: true });
   assert.equal(sources.length, 2, 'bitrate changes also wait for startup');
   sources[1].emit({ ...fixture, codec: 'h264' }); await client.next();
-  f.host.keep(f.peer, info.id);
   assert.equal(sources.length, 3); assert.equal(sources[2].bitrate, 500000);
+});
+
+test('rapid capture changes coalesce after first image and never revive a closed session', async t => {
+  const f = fakeHost(), sources = [], started = Promise.withResolvers();
+  let width = 320;
+  f.allow();
+  f.service.options.videoSource = (_native, _h264, emit) => {
+    const source = { width, emit, close() { this.closed = true; } };
+    sources.push(source);
+    started.resolve();
+    return source;
+  };
+  t.after(() => f.host.closeAll());
+  const info = await f.host.open(f.peer), client = await connectVideo('127.0.0.1', info);
+  t.after(() => client.socket.destroy());
+  await started.promise;
+  const session = f.host.sessions.get(info.id);
+  for (width of [480, 640, 720]) session.restart();
+  session.ping();
+  assert.equal((await client.next()).codec, 'ping');
+  assert.equal(sources.length, 1);
+  sources[0].emit({ ...fixture, width: 320 });
+  await client.next();
+  assert.deepEqual(sources.map(s => s.width), [320, 720]);
+  assert.equal(sources[0].closed, true);
+  sources[0].emit({ ...fixture, width: 320 });
+  sources[1].emit({ ...fixture, width: 720 });
+  assert.equal((await client.next()).width, 720);
+  session.restart();
+  session.restart();
+  sources[2].emit(fixture);
+  f.host.stop(f.peer, info.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sources.length, 3);
+  assert.ok(sources.every(source => source.closed));
 });
 
 test('failed H.264 capture switches to JPEG on the same authenticated media connection', async t => {

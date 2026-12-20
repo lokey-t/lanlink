@@ -12,6 +12,54 @@ using System.Diagnostics;
 
 namespace LanLink {
  public static class Bridge {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint pid);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,System.Text.StringBuilder text,int length);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out RECT rect);
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+  [StructLayout(LayoutKind.Sequential)] struct CURSORINFO {public int size,flags; public IntPtr handle;public POINT point;}
+  static IntPtr gameWindow;
+  static uint gamePid;
+  static volatile int foregroundRevision, recognizedRevision;
+  static bool engineWindow;
+  static long nextClipCheck;
+  static bool confined;
+  internal static bool GamePath(string file) {
+   if(String.IsNullOrEmpty(file))return false;
+   string path=file.Replace('/','\\').ToLowerInvariant(),dir=Path.GetDirectoryName(file);
+   if(path.Contains("\\steamapps\\common\\") || path.Contains("\\xboxgames\\") ||
+      path.EndsWith("-win64-shipping.exe") || path.EndsWith("-win32-shipping.exe"))return true;
+   return !String.IsNullOrEmpty(dir) && (File.Exists(Path.Combine(dir,"UnityPlayer.dll")) ||
+      File.Exists(Path.Combine(dir,"GameAssembly.dll")));
+  }
+  static bool ForegroundGame() {
+   IntPtr window=GetForegroundWindow();uint pid;
+   if(window==IntPtr.Zero || GetWindowThreadProcessId(window,out pid)==0)return false;
+   if(window!=gameWindow || pid!=gamePid){
+    gameWindow=window;gamePid=pid;nextClipCheck=0;
+    int revision=foregroundRevision+1;foregroundRevision=revision;
+    var name=new System.Text.StringBuilder(128);GetClassName(window,name,name.Capacity);
+    engineWindow=name.ToString()=="UnityWndClass" || name.ToString()=="UnrealWindow";
+    // Never block the input hook on an executable path or a slow disk.
+    if(!engineWindow)ThreadPool.QueueUserWorkItem(delegate {
+     try {using(var process=Process.GetProcessById((int)pid)){
+      if(GamePath(process.MainModule.FileName) && revision==foregroundRevision)recognizedRevision=revision;
+     }}catch(Exception){}
+    });
+   }
+   if(engineWindow || recognizedRevision==foregroundRevision)return true;
+   long now=Stopwatch.GetTimestamp();
+   if(now>=nextClipCheck){
+    nextClipCheck=now+Stopwatch.Frequency/10;
+    RECT clip,frame;var info=new CURSORINFO{size=Marshal.SizeOf(typeof(CURSORINFO))};
+    var bounds=SystemInformation.VirtualScreen;
+    confined=!Clipped && GetClipCursor(out clip) && GetWindowRect(window,out frame) &&
+     (clip.right-clip.left<bounds.Width || clip.bottom-clip.top<bounds.Height) &&
+     clip.left>=frame.left && clip.right<=frame.right && clip.top>=frame.top && clip.bottom<=frame.bottom &&
+     GetCursorInfo(ref info) && info.flags==0;
+   }
+   return confined;
+  }
   delegate IntPtr Hook(int n, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook callback, IntPtr module, uint thread);
   [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
@@ -223,7 +271,7 @@ namespace LanLink {
     if(Remote){RECT clip;if(!GetClipCursor(out clip)||clip.left!=Anchor.x||clip.top!=Anchor.y||clip.right!=Anchor.x+1||clip.bottom!=Anchor.y+1){StopCapture();Emit(new{type="input-interrupted",blocked=false,reason="系统已解除鼠标捕获"});}}
     if(Remote&&DateTime.UtcNow>Lease){StopCapture();Emit(new {type="emergency"});}
     if((Held.Count>0||Buttons.Count>0)&&DateTime.UtcNow>InputLease)Release();
-    if(!Remote && !DesktopBlocked) {POINT p;if(GetCursorPos(out p)){Rectangle r=Screen.PrimaryScreen.Bounds;Output.Post(new {type="cursor",x=p.x-r.Left,y=p.y-r.Top,width=r.Width,height=r.Height,synthetic=SyntheticCursor},true);}}
+    if(!Remote && !DesktopBlocked) {POINT p;if(GetCursorPos(out p)){Rectangle r=Screen.PrimaryScreen.Bounds;Output.Post(new {type="cursor",x=p.x-r.Left,y=p.y-r.Top,width=r.Width,height=r.Height,gameActive=ForegroundGame(),synthetic=SyntheticCursor},true);}}
     if(++TickCount%30==0){uint seq=GetClipboardSequenceNumber();if(seq!=ClipboardSequence){ClipboardSequence=seq;Emit(new {type="clipboardChanged"});}}
    };timer.Start();try{Application.Run();}finally{timer.Stop();StopCapture();dispatcher.Dispose();if(Raw!=null){Raw.Dispose();Raw=null;}UnhookWindowsHookEx(MouseHandle);UnhookWindowsHookEx(KeyHandle);}
   }

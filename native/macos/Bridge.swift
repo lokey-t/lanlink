@@ -68,13 +68,13 @@ func mouseButton(_ button: Int, _ down: Bool) {
  if down { buttons.insert(button) } else { buttons.remove(button) }
 }
 func releaseAll() { wheelPending=0; for k in Array(held) { key(k, false) }; for b in Array(buttons) { mouseButton(b, false) } }
-func stopCapture() {
+func stopCapture(preserveInbound: Bool = false) {
  remote = false
  remoteBluetooth = false
  if cursorDetached { _ = CGAssociateMouseAndMouseCursorPosition(1); cursorDetached = false }
  capturedCursorPosition = nil
  if let display = capturedDisplay { _ = CGDisplayShowCursor(display); capturedDisplay = nil }
- releaseAll()
+ if !preserveInbound { releaseAll() }
  bluetoothHid.reset()
 }
 let callback: CGEventTapCallBack = { _, type, event, _ in
@@ -83,7 +83,7 @@ let callback: CGEventTapCallBack = { _, type, event, _ in
   // revoked; re-enabling it here can repeatedly seize the system input path.
   if !tapRecoveryPending {
    tapRecoveryPending = true
-   DispatchQueue.main.async { interruptInput() }
+   DispatchQueue.main.async { interruptTap() }
   }
   return Unmanaged.passUnretained(event)
  }
@@ -214,18 +214,20 @@ func command(_ message: [String: Any]) {
    }
    remoteBluetooth = a["inputTransport"] as? String == "bluetooth"
    lease = Date().addingTimeInterval(3)
-  } else { stopCapture() }
+  } else if remote || cursorDetached || capturedDisplay != nil { stopCapture() }
   reply(id)
  case "file-drag-cancel": if remote { key(53,true);key(53,false);mouseButton(0,false) }; reply(id)
  case "heartbeat": lease = Date().addingTimeInterval(3); inputLease = lease; reply(id)
  case "release": releaseAll(); reply(id)
  case "warp": CGWarpMouseCursorPosition(CGPoint(x: bounds.minX + (a["x"] as? Double ?? 0.5) * bounds.width, y: bounds.minY + (a["y"] as? Double ?? 0.5) * bounds.height)); reply(id)
  case "inputBatch":
+  guard inputSessionActive else { failure(id,"CONTROL_ENDED: 本机系统会话未激活"); return }
   guard AXIsProcessTrusted() else {failure(id,"缺少辅助功能权限");return}
   guard let inputs=a["inputs"] as? [[String:Any]],!inputs.isEmpty,inputs.count<=64,inputs.allSatisfy({["move","relative"].contains($0["kind"] as? String ?? "")}) else {failure(id,"无效批量输入");return}
   inputLease=Date().addingTimeInterval(3)
   for input in inputs {guard injectInput(input,bounds) else {failure(id,"不支持的输入");return}};reply(id)
  case "input":
+  guard inputSessionActive else { failure(id,"CONTROL_ENDED: 本机系统会话未激活"); return }
   guard AXIsProcessTrusted() else { failure(id,"请在系统设置中授予辅助功能权限，然后重启客户端"); return }
   inputLease = Date().addingTimeInterval(3)
   guard injectInput(a,bounds) else {failure(id,"不支持的输入");return}; reply(id)
@@ -267,10 +269,13 @@ func command(_ message: [String: Any]) {
  default: failure(id,"不支持的原生操作")
  }
 }
-func interruptInput() {
+func interruptTap() {
+ interruptInput(preserveInbound: inputSessionActive && AXIsProcessTrusted())
+}
+func interruptInput(preserveInbound: Bool = false) {
  let notify = !inputUnavailable
  inputUnavailable = true
- stopCapture()
+ stopCapture(preserveInbound: preserveInbound && !remote)
  if let source = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
  tapSource = nil
  if let t = tap { CGEvent.tapEnable(tap:t,enable:false); CFMachPortInvalidate(t) }
@@ -285,7 +290,13 @@ func interruptInput() {
 // notification, and a live heartbeat must not keep the local cursor detached.
 @discardableResult func refreshInputPermissions(accessibility: Bool, monitoring: Bool) -> Bool {
  guard accessibility && monitoring && inputSessionActive else {
-  if !inputUnavailable || tap != nil || remote || cursorDetached || capturedDisplay != nil || !held.isEmpty || !buttons.isEmpty { interruptInput() }
+  // Listening to local events and injecting remote events have different
+  // permissions. A missing listen grant must not end a valid inbound drag.
+  let canInject = accessibility && inputSessionActive
+  let mustRelease = !canInject && (!held.isEmpty || !buttons.isEmpty)
+  if !inputUnavailable || tap != nil || remote || cursorDetached || capturedDisplay != nil || mustRelease {
+   interruptInput(preserveInbound: canInject)
+  }
   return false
  }
  return true
@@ -295,7 +306,7 @@ func ensureInputTap() {
  guard !tapRecoveryPending, Date() >= tapRetryAfter else { return }
  if let t = tap {
   // Rebuild disabled/invalid ports outside the event callback, with a cooldown.
-  guard CFMachPortIsValid(t), CGEvent.tapIsEnabled(tap:t) else { interruptInput(); return }
+  guard CFMachPortIsValid(t), CGEvent.tapIsEnabled(tap:t) else { interruptTap(); return }
  } else {
   let types: [CGEventType] = [.keyDown,.keyUp,.flagsChanged,.mouseMoved,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp,.otherMouseDown,.otherMouseUp,.scrollWheel]
   let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
@@ -304,7 +315,7 @@ func ensureInputTap() {
   tap = t; tapSource = source
   CFRunLoopAddSource(CFRunLoopGetMain(),source,.commonModes)
   CGEvent.tapEnable(tap:t,enable:true)
-  guard CGEvent.tapIsEnabled(tap:t) else { interruptInput(); return }
+  guard CGEvent.tapIsEnabled(tap:t) else { interruptTap(); return }
  }
  if inputUnavailable { inputUnavailable = false; emit(["type":"input-restored"]) }
 }
@@ -346,11 +357,30 @@ let workspaceObservers = [
  }
 ]
 defer { workspaceObservers.forEach(workspace.removeObserver) }
+// Resolve the foreground bundle only when the active application changes.
+var gamePID: pid_t = -1
+var foregroundGame = false
+func refreshForegroundGame() {
+ guard let app = NSWorkspace.shared.frontmostApplication else {
+  gamePID = -1; foregroundGame = false; return
+ }
+ guard gamePID != app.processIdentifier else { return }
+ gamePID = app.processIdentifier
+ foregroundGame = false
+ guard let url = app.bundleURL else { return }
+ let category = Bundle(url: url)?.object(forInfoDictionaryKey:"LSApplicationCategoryType") as? String ?? ""
+ let path = url.path.lowercased()
+ foregroundGame = category == "public.app-category.games" || category.hasSuffix("-games")
+   || path.contains("/steamapps/common/") || path.contains("/applications/games/")
+   || FileManager.default.fileExists(atPath:url.appendingPathComponent("Contents/Frameworks/UnityPlayer.dylib").path)
+}
 var ticks = 0
 Timer.scheduledTimer(withTimeInterval:0.02,repeats:true) { _ in
  if remote && Date()>lease { stopCapture();emit(["type":"emergency"]) }
  if (!held.isEmpty || !buttons.isEmpty) && Date()>inputLease { releaseAll() }
- if !remote { let p=CGEvent(source:nil)?.location ?? .zero;let b=CGDisplayBounds(CGMainDisplayID());emit(["type":"cursor","x":p.x-b.minX,"y":p.y-b.minY,"width":b.width,"height":b.height,"synthetic":syntheticCursor]) }
+ // This timer is scheduled on the main run loop in BridgeMain.main().
+ if !remote && ticks%4==0 { MainActor.assumeIsolated { refreshForegroundGame() } }
+ if !remote { let p=CGEvent(source:nil)?.location ?? .zero;let b=CGDisplayBounds(CGMainDisplayID());emit(["type":"cursor","x":p.x-b.minX,"y":p.y-b.minY,"width":b.width,"height":b.height,"gameActive":foregroundGame,"synthetic":syntheticCursor]) }
  ticks += 1
  if ticks%25==0 { ensureInputTap() }
  if ticks%25==0 && NSPasteboard.general.changeCount != clipboardCount { clipboardCount=NSPasteboard.general.changeCount;emit(["type":"clipboardChanged"]) }

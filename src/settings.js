@@ -39,7 +39,7 @@ export async function applySettings(service,a){
   if(!c.permissions.screen){await effect(()=>service.videoHost.closeAll());service.screenViewers.clear();}
   if(!c.permissions.clipboard)await effect(()=>service.staging.cancelAll());
   if(!c.permissions.shutdown)service.cancelShutdown();
-  if(a.gameMode!==undefined&&service.active&&service.capture)await effect(()=>service.returnLocal());
+  if(a.gameMode!==undefined)await effect(()=>service.gameSettingChanged());
   if(!c.master&&service.capture)await effect(()=>service.returnLocal());
   service.emit('change');return warnings.length?{message:'设置已保存，部分运行状态未能恢复，请重启服务',warning:warnings.join('；')}:{};
 }

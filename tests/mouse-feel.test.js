@@ -8,6 +8,7 @@ import {Service} from '../src/service.js';
 import {EventEmitter} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {newToken} from '../src/identity.js';
+import {enablePermissionGuide} from '../src/permissions.js';
 
 async function fixture(t,id='a'){
   const dir=await mkdtemp(path.join(os.tmpdir(),'lanlink-mouse-'));t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -21,6 +22,20 @@ async function fixture(t,id='a'){
 test('master first even offline, then online, then offline; includes unsupported devices',async t=>{
   const {s}=await fixture(t);const devices=mouseDevices(s);
   assert.deepEqual(devices.map(d=>d.id),['c','b','a','d']);assert.equal(devices[1].needsPermission,true);assert.equal(devices[3].supported,false);
+});
+test('a sleeping Mac event tap and a missing monitoring grant do not prompt for keyboard control',async t=>{
+  const {s}=await fixture(t,'b');
+  s.native.capabilities={mouseFeel:1,host:false,input:true,inputMonitoring:true};
+  s.refreshCapabilities=async()=>{};
+  assert.equal(mouseDevices(s).find(d=>d.id==='b').needsPermission,false);
+  assert.equal((await checkMousePermission(s,'b')).guideRequired,false);
+  s.native.capabilities.inputMonitoring=false;
+  await saveMouseFeel(s,[{id:'b',settings:{...mouseDefaults,sensitivity:1.5}}]);
+  assert.deepEqual(await checkMousePermission(s,'b'),{guideRequired:false,needsMonitoring:true});
+  assert.equal(s.permissionNotice,undefined);
+  s.native.capabilities.input=false;
+  await applyLocalMouse(s);
+  assert.equal(s.permissionNotice,undefined,'synchronizing saved settings must not open a new sheet');
 });
 test('independent device edits persist and propagate without changing another device',async t=>{
   const {s,calls,sent}=await fixture(t);const settings={...mouseDefaults,sensitivity:1.8,reverse:true};
@@ -84,6 +99,13 @@ test('real authenticated devices sync edits in either direction and replay offli
   b.native.testCapabilities.input=false;
   assert.equal((await checkMousePermission(a,b.config.id)).guideRequired,true);
   assert.equal(b.permissionNotice.id,a.config.id);assert.equal(a.permissionNotice==null,true);
+  const first=b.permissionNotice.requestId;
+  await checkMousePermission(a,b.config.id);
+  assert.equal(b.permissionNotice.requestId,first);
+  const before=structuredClone(b.config.deviceGrants);
+  await enablePermissionGuide(b,first);
+  assert.deepEqual(b.config.deviceGrants,before);
   b.native.testCapabilities.input=true;
   assert.equal((await checkMousePermission(a,b.config.id)).guideRequired,false);
+  assert.equal(b.permissionNotice,null);
 });

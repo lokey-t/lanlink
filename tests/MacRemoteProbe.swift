@@ -3,6 +3,15 @@ import AppKit
 
 @main struct MacRemoteProbe {
     @MainActor static func main() async {
+        var status = ["supported":true, "tools":true, "canControl":false, "panelSupported":false]
+        require(PhoneDisplayState(status)?.allows("lock") == false, "view-only must hide controls")
+        status["canControl"] = true
+        let basic = PhoneDisplayState(status)!
+        require(basic.allows("lock") && !basic.allows("panel") && !basic.allows("keep-bright") && !basic.allows("shake"), "filter unsupported phone tools")
+        status["panelSupported"] = true
+        status["shakeSupported"] = true
+        let full = PhoneDisplayState(status)!
+        require(full.allows("panel") && full.allows("keep-bright") && full.allows("shake"), "show negotiated phone tools")
         let application = NSApplication.shared
         application.setActivationPolicy(.prohibited)
         let model = Model(), process = Process()

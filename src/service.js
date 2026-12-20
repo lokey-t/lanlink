@@ -72,7 +72,7 @@ export class Service extends EventEmitter {
   }
   log(message) { this.logs.unshift({ time: Date.now(), message: String(message).slice(0, 300) }); this.logs.length = Math.min(this.logs.length, runtimeLogLimit); this.emit('change'); }
   trackTask(task) { this.messageTasks.add(task); const done = () => this.messageTasks.delete(task); task.then(done, done); return task; }
-  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, memberKey: this.group.own.key } }; }
+  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,pointerClick:1,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, memberKey: this.group.own.key } }; }
   async start() {
     this.updater=new Updater(this);
     await this.updater.loadResult();
@@ -271,6 +271,8 @@ export class Service extends EventEmitter {
     if (m.type === 'edge-glow') { this.inboundEdge(peer,m);return; }
     if (m.type === 'cursor') {
       const session = this.activeSession;
+      if (this.active === peer.remote.id && session?.committed && session.edgeSession === m.edgeSession &&
+          typeof m.gameActive === 'boolean') this.setRemoteGame(session,m.gameActive);
       if (this.active !== peer.remote.id || session?.transport !== 'bluetooth' || !session.committed ||
           session.edgeSession !== m.edgeSession ||
           ![m.x, m.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1) ||
@@ -390,12 +392,41 @@ export class Service extends EventEmitter {
       if (this.owner && this.owner.id !== peer.remote.id && this.owner.until > Date.now()) throw new Error('CONTROL_CONFLICT: 设备正在被其他来源控制');
       if (method === 'prepare') return { ready: true };
       this.preparedInbound.delete(peer);
-      this.clearInboundEdge();this.owner = { id: peer.remote.id, until: Date.now() + 4000, pointer:a.pointer===true, screen:a.screen===true, transport:bluetooth?'bluetooth':'network', game:a.game===true&&a.pointer===true&&!bluetooth, edgeSession:session, glowSeq:0 }; this.audioSharing.schedule(); return this.native.capabilities;
+      this.clearInboundEdge();this.owner = { id: peer.remote.id, until: Date.now() + 4000, pointer:a.pointer===true, screen:a.screen===true, transport:bluetooth?'bluetooth':'network', game:a.game===true&&a.pointer===true&&!bluetooth, edgeSession:session, glowSeq:0 };
+      this.audioSharing.schedule(); this.owner.autoGame = a.autoGame === true && this.owner.pointer && !a.screen && !!session;
+      this.syncLocalGame();
+      // Android refreshes its cached capabilities from this reply.
+      return {...this.native.capabilities,pointerClick:1,...(this.owner.autoGame ? {gameActive:this.owner.game} : {})};
     }
     if (method === 'release') { if(a.edgeSession && (this.owner?.id!==peer.remote.id||this.owner.edgeSession!==a.edgeSession))return {}; this.screenViewers.delete(peer.remote.id); if (this.owner?.id === peer.remote.id) { if(!a.edgeExit || !this.inboundEdge(peer,a.edgeExit,true))this.clearInboundEdge();this.owner = null; this.audioSharing.schedule(); await this.native.call('release'); } return {}; }
-    if (method === 'keepControl') { this.requireOwner(peer, true, a.edgeSession); if (this.owner.transport !== 'bluetooth') await this.native.call('heartbeat'); return {}; }
+    if (method === 'keepControl') {
+      this.requireOwner(peer, true, a.edgeSession);
+      const owner=this.owner;
+      if (owner.pointer && owner.edgeSession && a.edgeSession===owner.edgeSession && typeof a.autoGame==='boolean') {
+        owner.autoGame=a.autoGame;
+        if (!owner.autoGame) owner.game=false;
+        this.syncLocalGame();
+      }
+      if (owner.transport !== 'bluetooth') await this.native.call('heartbeat');
+      return owner.autoGame ? {gameActive:owner.game} : {};
+    }
     if (method === 'input') {
-      this.requireOwner(peer); const input = gameInput(this, validateInput(a));
+      this.requireOwner(peer);
+      // One reliable request for a tap. Submit the ordered events together so
+      // that neither the network nor a concurrent gesture splits the click.
+      if (a?.kind === 'click') {
+        const press = validateInput({kind:'button', button:a.button, down:true});
+        const events = [];
+        if (a.x !== undefined || a.y !== undefined) {
+          events.push(validateInput({kind:'move', x:a.x, y:a.y}));
+          this.edge.suppress();
+          this.cancelEdgeFeedback();
+        }
+        events.push(press, {...press, down:false});
+        await Promise.all(events.map(event => this.native.call('input', event)));
+        return {};
+      }
+      const input = gameInput(this, validateInput(a));
       // Network motion (including loss recovery and click snapshots) is not a
       // local edge gesture. Keep an injected boundary position disarmed even
       // if this control lease ends before the next native cursor sample.
@@ -432,7 +463,13 @@ export class Service extends EventEmitter {
   cancelShutdown() { clearTimeout(this.shutdownTimer); this.shutdownAt = null; this.emit('change'); }
   async refreshCapabilities() {
     if (this.capabilityRefresh) return this.capabilityRefresh;
-    this.capabilityRefresh = this.native.call('capabilities').then(caps => { this.native.capabilities = { ...this.native.capabilities, ...caps }; }).finally(() => { this.capabilityRefresh = null; });
+    this.capabilityRefresh = this.native.call('capabilities').then(caps => {
+      this.native.capabilities = { ...this.native.capabilities, ...caps };
+      if (caps.input === true && this.permissionNotice?.source === 'mouse-feel') {
+        this.permissionNotice = null;
+        this.emit('change');
+      }
+    }).finally(() => { this.capabilityRefresh = null; });
     return this.capabilityRefresh;
   }
   validateOffer(o) {
@@ -519,7 +556,81 @@ export class Service extends EventEmitter {
       requireSource();if(!shouldApply()){await rm(folder,{recursive:true,force:true});return;}this.clipboardSync.markApplied({files:paths}); await this.native.call('clipboardSet', { files: paths });
     } catch (e) { await rm(folder, { recursive: true, force: true }); throw e; } finally { this.transfer = null; this.receiving = false; }
   }
+  // The desktop with the foreground application classifies it locally. Only the
+  // boolean result travels with an authorized pointer session.
+  syncLocalGame() {
+    const owner=this.owner;
+    const playing=this.foregroundGame===true && !this.inputDesktopBlocked;
+    if (owner?.autoGame) owner.game=playing;
+    const local=!owner && !this.active && this.isEdgeMaster() && this.config.gameMode!==false;
+    const locked=playing && (local || !!owner?.autoGame);
+    if (locked===!!this.localGameLocked) return;
+    this.localGameLocked=locked;
+    if (local || !owner && !this.active) {
+      this.cancelPendingEdge();this.edge.suppress();this.cancelEdgeFeedback();
+    }
+    if (locked) {
+      this.clearInboundEdge();
+      this.emit('edge-feedback',{phase:'game'});
+    }
+  }
+  setRemoteGame(session, playing, notifyHere=false) {
+    if (!session || session!==this.activeSession || !session.committed || !this.capture) return;
+    const locked=this.config.gameMode!==false && playing===true;
+    if (session.game===locked) return;
+    session.game=locked;
+    const scheduler=this.peers.get(session.id)?.inputScheduler;
+    if (session.transport==='network' && scheduler?.pacing) scheduler.pacing.floor=locked?1:MOTION_INTERVAL.min;
+    this.cancelPendingEdge();this.edge.suppress();this.cancelEdgeFeedback();
+    this.remoteEdge('cancel',this.enteredEdge,0);
+    if (locked && notifyHere) this.emit('edge-feedback',{phase:'game'});
+  }
+  async gameSettingChanged() {
+    this.syncLocalGame();
+    const session=this.activeSession;
+    if (!session?.committed || !this.capture || session.virtual) return;
+    if (this.config.gameMode===false) this.setRemoteGame(session,false);
+    await this.renewPointer(session,2500);
+  }
+  async renewPointer(session, timeout) {
+    const autoGame=this.config.gameMode!==false;
+    const reply=await this.getPeer(session.id).request('keepControl',{edgeSession:session.edgeSession,autoGame},timeout);
+    if (autoGame && typeof reply?.gameActive==='boolean') this.setRemoteGame(session,reply.gameActive,reply.notifyHere);
+  }
+  // UI coordinates are primary-display device pixels on Windows and Quartz
+  // points on macOS, matching the native cursor feed (including other monitors).
+  reserveRemoteDock({id,dragging=false,rect=null}) {
+    if(typeof id!=='string'||!id)throw Error('Invalid window');
+    this.remoteDocks ??= new Map();
+    if(!rect&&!dragging){this.remoteDocks.delete(id);return {};}
+    if(!dragging&&(!['left','right','top','bottom'].every(k=>Number.isFinite(rect[k]))||
+        rect.left>=rect.right||rect.top>=rect.bottom))throw Error('Invalid window bounds');
+    this.remoteDocks.set(id,{dragging,rect,until:performance.now()+6000});
+    if(dragging){this.cancelPendingEdge();this.edge.suppress();this.cancelEdgeFeedback();}
+    return {};
+  }
+  remoteDockAt(x,y){
+    if(!this.remoteDocks?.size)return false;
+    const now=performance.now();
+    for(const [id,{dragging,rect,until}] of this.remoteDocks){
+      if(now>=until){this.remoteDocks.delete(id);continue;}
+      if(dragging||(x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom))return true;
+    }
+    return false;
+  }
   async nativeEvent(e) {
+    if (e.type==='cursor') {
+      if (typeof e.gameActive==='boolean') this.foregroundGame=e.gameActive;
+      this.syncLocalGame();
+      if (this.localGameLocked && !this.owner && !this.active) return;
+    }
+    if(e.type==='cursor'&&!this.owner&&!this.capture&&this.remoteDockAt(e.x,e.y)){
+      this.cancelPendingEdge();
+      this.edge.candidate=null;
+      this.edge.progress=null;
+      this.cancelEdgeFeedback();
+      return;
+    }
     if (e.type === 'input' && e.synthetic) return;
     if(e.type==='input' && this.controlIntent?.transferring)return this.controlIntent.transferInputs.request('input',{...e,queuedAt:performance.now()});
     if (e.type === 'cursor' && e.synthetic) { this.cancelPendingEdge(); this.edge.suppress(); this.cancelEdgeFeedback(); }
@@ -550,6 +661,7 @@ export class Service extends EventEmitter {
           peer && !peer.closed && owner.until > Date.now() && this.config.permissions.input && this.consent.allowed(owner.id,'input') && e.width > 1 && e.height > 1) {
         owner.cursorSentAt = now;
         peer.send({ type:'cursor', x:Math.max(0, Math.min(1, e.x / (e.width - 1))), y:Math.max(0, Math.min(1, e.y / (e.height - 1))),
+          ...(owner.autoGame ? {edgeSession:owner.edgeSession,gameActive:owner.game} : {}),
           ...(bluetooth ? {edgeSession:owner.edgeSession, width:e.width, height:e.height} : {}) });
       }
       return;
@@ -638,8 +750,9 @@ export class Service extends EventEmitter {
     if (!this.active || !this.capture || this.switching || this.returning) return;
     if(masterSelection(this) && !this.isEdgeMaster())return this.returnLocal().catch(e=>this.log(e.message));
     const session = this.activeSession;
-    // A game session stays on its target until the emergency shortcut.
-    if (session?.game) return;
+    // A stale Bluetooth cursor must still trigger the normal lease fail-safe.
+    if (session?.game && (session.transport!=='bluetooth' ||
+        performance.now()-(session.cursorAt??session.cursorStartedAt)<=2000)) return;
     const virtual = session?.virtual === true;
     if (session?.transport === 'bluetooth' && !virtual) {
       const now = performance.now();
@@ -699,7 +812,7 @@ export class Service extends EventEmitter {
     const host = this.inputTransport?.host(id);
     const bluetooth = !relay && !forceNetwork && capture && !screen && this.inputTransport?.ready(id) && (external || p.info?.capabilities?.hidCursorSession === 1);
     const transport = relay ? 'relay' : selectTransport(preference, bluetooth, !external);
-    const game = capture && !screen && this.config.gameMode === true && (transport !== 'network' || p.info?.platform === 'android' || p.info?.capabilities?.gameMode === 1);
+    const autoGame = capture && !screen && this.config.gameMode !== false;
     if (transport === 'none') {
       if (!external && capture && !screen && p.info?.capabilities?.hidCursorSession !== 1) throw Error('请升级目标设备后重试');
       const readiness = this.inputTransport?.describe(id)?.readiness?.bluetooth;
@@ -716,7 +829,7 @@ export class Service extends EventEmitter {
     if(handoff && (!capture || this.activeSession!==handoff || this.active!==transition.fromId))throw Error('CONTROL_ENDED: 跨屏会话已改变');
     // Older peers expect a fresh-session flag after a receiver stops control.
     newSession ||= edgeTrigger;
-    if(!capture || this.edgeFeedback?.edge!==edge)this.cancelEdgeFeedback();const intent = { id, edge, edgeTrigger, transport, host, external, game, virtual:external||relay, hostId:relay?hosted.host:undefined, fromSession:handoff, edgeSession:randomUUID(), cancelled: false }; this.controlIntent = intent; this.switching = true;
+    if(!capture || this.edgeFeedback?.edge!==edge)this.cancelEdgeFeedback();const intent = { id, edge, edgeTrigger, transport, host, external, game:false, virtual:external||relay, hostId:relay?hosted.host:undefined, fromSession:handoff, edgeSession:randomUUID(), cancelled: false }; this.controlIntent = intent; this.switching = true;
     let retryNetwork = false;
     const hidFailure = () => Object.assign(Error('蓝牙键鼠连接已结束'), {code:'HID_LINK_LOST'});
     const check = () => { if (intent.cancelled || this.controlIntent !== intent || capture&&masterSelection(this)&&!this.isEdgeMaster()) throw Error('CONTROL_ENDED: 控制请求已取消'); this.assertCanSendControl(); if (p && this.getPeer(relay ? hosted.host : id) !== p) throw Error('设备连接已结束'); if (transport === 'bluetooth' && (this.inputTransport.preference(id) === 'network_only' || !this.inputTransport.ready(id) || this.inputTransport.host(id)?.id !== host?.id)) throw hidFailure();  };
@@ -728,10 +841,12 @@ export class Service extends EventEmitter {
         if (transport === 'network') await this.adbGuide.check(p, { id, edge, capture, newSession, fallbackAccepted, screen });
         check();
         await this.access.check(p, { id, edge, capture, newSession, fallbackAccepted, screen, transport }); check();
-        const args = { newSession, fallbackAccepted, screen, pointer:capture, edge, edgeSession:intent.edgeSession, ...(game && transport === 'network' ? { game:true } : {}), ...(transport === 'bluetooth' ? { inputTransport:transport } : {}) };
+        const args = { newSession, fallbackAccepted, screen, pointer:capture, edge, edgeSession:intent.edgeSession, ...(autoGame ? { autoGame:true } : {}), ...(transport === 'bluetooth' ? { inputTransport:transport } : {}) };
         if (p.info?.capabilities?.controlPrepare) { await p.request('prepare', args); check(); }
         const leaseStart = Date.now();
         const capabilities = await p.request('acquire', args); intent.acquired = true; check();
+        intent.gameDetected=autoGame && capabilities?.gameActive===true;
+        intent.notifyHere=capabilities?.notifyHere;
         if (transport === 'bluetooth') intent.leaseUntil = leaseStart + 3500;
         if (transport === 'network' && (this.needsFallback(p) || this.needsFallback(p, capabilities)) && !fallbackAccepted) {
           this.showFallback(id, edge, capture);
@@ -767,11 +882,13 @@ export class Service extends EventEmitter {
         if (this.activeSession !== intent || !intent.committed) return;
         await p.request('external-input', { id, session:intent.edgeSession, input:event }, 3000);
       });
-      if (transport === 'network' && p.inputScheduler?.pacing) p.inputScheduler.pacing.floor = game ? 1 : MOTION_INTERVAL.min;
+      if (transport === 'network' && p.inputScheduler?.pacing) p.inputScheduler.pacing.floor = MOTION_INTERVAL.min;
       if (capture && transport === 'network') await p.request('input', { kind: 'move', ...this.position });
       check(); if (capture) await this.native.call('mode', { remote: true, ...(transport === 'bluetooth' ? { inputTransport:transport } : {}) }); check();
       if (transport === 'network') for(const code of intent.carriedKeys||[]){await p.request('input',{kind:'key',code,down:true});this.keys.add(code);check();}
       intent.committed=true;this.edge.reset();
+      this.syncLocalGame();
+      this.setRemoteGame(intent,intent.gameDetected,intent.notifyHere);
       if (transport === 'bluetooth' && !external) intent.cursorStartedAt = performance.now();
       this.log('控制已切换到 ' + (relay ? hosted.name : p?.info?.name || this.inputTransport?.record(id).name || id));
       if (capture && !handoff) {this.edgeFeedback=null;this.edgeTransition = { id: randomUUID(), edge, at: Date.now() };if(this.config.edgeGlow!==false)this.emit('edge-feedback',{phase:'depart',edge,hideAway:!!this.config.edgeGlowHideAway});}
@@ -875,13 +992,13 @@ export class Service extends EventEmitter {
           if (this.inputTransport.preference(id) === 'network_only' || !this.inputTransport.ready(id)) { await this.bluetoothLost(session); return; }
           if (!session.external) {
             const leaseStart = Date.now();
-            await this.getPeer(id).request('keepControl', {edgeSession:session.edgeSession}, 2000);
+            await this.renewPointer(session,2000);
             session.leaseUntil = leaseStart + 3500;
           }
         } else if (session?.transport === 'relay') await this.getPeer(session.hostId).request('external-keep', {id,session:session.edgeSession}, 2500);
         else {
           const route = this.peers.get(id)?.routeVersion;
-          try { await this.getPeer(id).request('keepControl', {}, 2500); if (session) session.leaseMisses = session.leaseMissAt = 0; }
+          try { if (capture && session) await this.renewPointer(session,2500); else await this.getPeer(id).request('keepControl', {}, 2500); if (session) session.leaseMisses = session.leaseMissAt = 0; }
           catch (error) {
             // One late renewal on a connection that is still up is a stall, not
             // a lost lease. Overlapping ticks share one renewal, so count it once.
@@ -903,7 +1020,7 @@ export class Service extends EventEmitter {
   }
   configure(run){const work=(this.configurationWork||Promise.resolve()).catch(()=>{}).then(run);this.configurationWork=work;return work;}
   settings(a) {return this.configure(()=>applySettings(this,a));}
-  state() { return { audioRoutes:this.audioSharing.state(),gameMode:this.config.gameMode===true,externalDevices:this.externals.list(),externalAdd:this.externals.addNotice(),mouseDevices:mouseDevices(this),inputTransport:this.inputTransport.state(), update:this.updater?.state(),updateChannel:this.updater?.channel()??'stable',autoCheckUpdates:this.config.autoCheckUpdates!==false, buildInfo, language:languagePreference(this.config.language), theme:['system','dark','light'].includes(this.config.theme)?this.config.theme:'system', clipboardSettings:this.clipboardSync.state(), masterId:masterSelection(this)?.id||(this.config.master?this.config.id:""), masterDevices:masterChoices(this), edgeGlowHideAway:!!this.config.edgeGlowHideAway, switchMode:this.config.switchMode||"dwell", edgeHotkey:this.config.edgeHotkey||"ctrl-alt", edgeGlowEnabled: this.config.edgeGlow !== false, edgeTransition: this.edgeTransition, id: this.config.id, name: this.config.name, groupId: this.group.data.id, groupEstablished: this.group.established, groupMemberCount: Object.keys(this.group.data.members).length, account: this.group.data.id, controlEnded: this.controlEnded, fallbackNotice: this.fallbackNotice, stageIncoming:this.staging.incoming(), adbGuide: this.adbGuide.notice, adbAuthorization: this.adb.authorizationNotice(), accessNotice: this.access.notice, viewers: [...new Set([...this.videoHost.sessions.values()].map(s => s.peer.remote.id).concat(this.liveScreens(this.screenViewers)))], port: this.port, dwell: this.config.dwell ?? 100, edges: layoutEdges(this), reachableEdges:reachableLayoutEdges(this), layout:layoutSelection(this),layoutDevices:layoutDevices(this),consentRequests: this.consent.list(), deviceGrants: this.config.deviceGrants, permissionNotice: this.permissionNotice, permissions: this.config.permissions, master: !!this.config.master, capabilities: this.native.capabilities, knownDevices: this.config.knownDevices || {}, peers: [...this.peers].map(([id, p]) => ({ id, ...p.info, address: p.socket.remoteAddress, transport: this.links.status(p), access: p.access || {status:"未就绪",permissions:{}} })), active: this.active, pendingControl: this.controlIntent?.id, owner: this.owner?.id, shutdownAt: this.shutdownAt, transfer: this.transfer, clipboard: this.clipboard ? { source: this.clipboard.source, files: this.clipboard.files.length, textLength: this.clipboard.text.length } : null, logs: this.logs }; }
+  state() { return { audioRoutes:this.audioSharing.state(),gameMode:this.config.gameMode!==false,externalDevices:this.externals.list(),externalAdd:this.externals.addNotice(),mouseDevices:mouseDevices(this),inputTransport:this.inputTransport.state(), update:this.updater?.state(),updateChannel:this.updater?.channel()??'stable',autoCheckUpdates:this.config.autoCheckUpdates!==false, buildInfo, language:languagePreference(this.config.language), theme:['system','dark','light'].includes(this.config.theme)?this.config.theme:'system', clipboardSettings:this.clipboardSync.state(), masterId:masterSelection(this)?.id||(this.config.master?this.config.id:""), masterDevices:masterChoices(this), edgeGlowHideAway:!!this.config.edgeGlowHideAway, switchMode:this.config.switchMode||"dwell", edgeHotkey:this.config.edgeHotkey||"ctrl-alt", edgeGlowEnabled: this.config.edgeGlow !== false, edgeTransition: this.edgeTransition, id: this.config.id, name: this.config.name, groupId: this.group.data.id, groupEstablished: this.group.established, groupMemberCount: Object.keys(this.group.data.members).length, account: this.group.data.id, controlEnded: this.controlEnded, fallbackNotice: this.fallbackNotice, stageIncoming:this.staging.incoming(), adbGuide: this.adbGuide.notice, adbAuthorization: this.adb.authorizationNotice(), accessNotice: this.access.notice, viewers: [...new Set([...this.videoHost.sessions.values()].map(s => s.peer.remote.id).concat(this.liveScreens(this.screenViewers)))], port: this.port, dwell: this.config.dwell ?? 100, edges: layoutEdges(this), reachableEdges:reachableLayoutEdges(this), layout:layoutSelection(this),layoutDevices:layoutDevices(this),consentRequests: this.consent.list(), deviceGrants: this.config.deviceGrants, permissionNotice: this.permissionNotice, permissions: this.config.permissions, master: !!this.config.master, capabilities: this.native.capabilities, knownDevices: this.config.knownDevices || {}, peers: [...this.peers].map(([id, p]) => ({ id, ...p.info, address: p.socket.remoteAddress, transport: this.links.status(p), access: p.access || {status:"未就绪",permissions:{}} })), active: this.active, pendingControl: this.controlIntent?.id, owner: this.owner?.id, shutdownAt: this.shutdownAt, transfer: this.transfer, clipboard: this.clipboard ? { source: this.clipboard.source, files: this.clipboard.files.length, textLength: this.clipboard.text.length } : null, logs: this.logs }; }
   async stopInbound() {
     if(this.stoppingInbound)return;
     this.stoppingInbound=true;

@@ -55,13 +55,32 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
     },
     'stage-start':a=>{if(!service.staging.rows.has(a.id))throw Error('暂存文件不存在');service.staging.start(a.id).catch(e=>service.log(e.message));return {message:'接收请求已提交'};},
     'stage-ready':a=>service.staging.ready(a.id),
+    'stage-hide':a=>service.staging.hide(a.id),
+    'stage-finish-move':a=>service.staging.finishMove(a.id),
+    'stage-copy-original':async a=>{
+      if(!nativeVideoSurface)throw Error('仅限本机');
+      const item=service.staging.sent.get(a.id);
+      if(!item?.rootLocation)throw Error('源文件已删除或分享已结束');
+      const {cp,lstat}=await import('node:fs/promises');
+      try{await lstat(a.destination);throw Error('目标文件已存在');}
+      catch(error){if(error.code!=='ENOENT')throw error;}
+      await cp(item.rootLocation,a.destination,{recursive:true,force:false,errorOnExist:true});
+      return {};
+    },
+    'stage-path':a=>{
+      if(!nativeVideoSurface)throw Error('仅限本机');
+      if(!a.sending)return service.staging.ready(a.id);
+      const item=service.staging.sent.get(a.id);
+      if(!item?.rootLocation)throw Error('源文件已删除或分享已结束');
+      return {path:item.rootLocation};
+    },
     'stage-thumbnail':async a=>{
       if (!nativeVideoSurface) throw Error('仅限本机');
       const item = a.sending ? service.staging.sent.get(a.id) : await service.staging.ready(a.id);
       if (!item || item.type !== 'file' || !/\.(png|jpe?g|webp)$/i.test(item.name)) return {};
       return {path:a.sending ? item.rootLocation : item.path};
     },
-    'stage-remove':a=>service.staging.remove(a.id),
+    'stage-remove':a=>service.staging.remove(a.id,a.expected),
     'clipboard-upload':()=>service.clipboardSync.uploadNow(),
     'clipboard-download':()=>service.clipboardSync.downloadNow(),
     'clipboard-copy':a=>service.clipboardSync.copy(a.id),
@@ -157,9 +176,10 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
     'stream-open': a => service.openStream(a.id, a.jpegOnly === true, nativeVideoSurface ? a.surface : undefined, nativeVideoSurface && a.audio === true),
     'stream-next': a => service.videoViewer.next(a.id),
     'stream-close': a => service.closeStream(a.id),
+    'remote-dock': a => service.reserveRemoteDock(a),
     'remote-display': a => {
       const {operation, enabled} = a;
-      if (!['status', 'wake', 'set'].includes(operation) || operation === 'set' && typeof enabled !== 'boolean')
+      if (!['status', 'wake', 'set', 'lock', 'volume-up', 'volume-down', 'panel', 'shake', 'keep-bright'].includes(operation) || ['set','keep-bright'].includes(operation) && typeof enabled !== 'boolean')
         throw new Error('无效的屏幕操作');
       const peer = service.getPeer(a.id);
       if (peer.info?.capabilities?.remoteDisplay !== 1) {
@@ -167,7 +187,16 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
         throw new Error('请升级被控端 LanLink');
       }
       if (operation !== 'status' && service.active !== a.id) throw new Error('请先开始桌面控制');
-      return peer.request('remote-display', operation === 'set' ? {operation, enabled} : {operation}, 2000);
+      if(operation==='shake'){
+        return peer.request('remote-display',{operation},2000).then(result=>
+          result?.emulator===true ? adb.shakeEmulator(a.id,peer) : result);
+      }
+      return peer.request('remote-display', ['set','keep-bright'].includes(operation) ? {operation, enabled} : {operation}, 2000)
+        .then(async state => {
+          if(state?.tools && state.emulator && service.active===a.id)
+            return {...state,shakeSupported:await adb.supportsShake(a.id,peer)};
+          return state;
+        });
     },
     paste: a => service.pasteTo(a.id),
     clipboard: async a => {

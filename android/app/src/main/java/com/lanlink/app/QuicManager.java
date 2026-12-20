@@ -80,7 +80,14 @@ final class QuicManager implements AutoCloseable {
     nativeEngine.callAsync("reply",Wire.obj("conn",e.optLong("conn"),"stream",e.optLong("stream"),"data",encode(response)));
   }
   byte[] file(Wire p,JSONObject a)throws Exception{JSONObject response=nativeEngine.call("request",Wire.obj("conn",p.quicConn,"data",encode(Wire.bytes(Wire.obj("method","quicFile","args",a).toString())),"timeout",15000));byte[] data=decode(response);if(data.length<33||data[0]!=0)throw new IOException("QUIC 文件传输失败");byte[] bytes=Arrays.copyOfRange(data,33,data.length);if(!java.security.MessageDigest.isEqual(Wire.sha(bytes),Arrays.copyOfRange(data,1,33)))throw new IOException("QUIC 文件校验失败");return bytes;}
-  QuicVideo video(Wire p,long channel)throws Exception{if(!valid(p)||p.quicConn==0)throw new IOException("QUIC 串流未就绪");QuicVideo video=new QuicVideo(this,p.quicConn,channel);QuicVideo old=videos.put(p.quicConn+":"+channel,video);if(old!=null)old.close();return video;}
+  QuicVideo video(Wire p,long channel)throws Exception{
+    if(!valid(p)||p.quicConn==0)throw new IOException("QUIC 串流未就绪");
+    QuicVideo video=new QuicVideo(this,p.quicConn,channel);
+    video.variableCadence="darwin".equals(p.info.optString("platform"));
+    QuicVideo old=videos.put(p.quicConn+":"+channel,video);
+    if(old!=null)old.close();
+    return video;
+  }
   synchronized void drop(Wire p){long conn=p.quicConn;if(conn==0)return;p.quicConn=0;p.quicRetry=System.currentTimeMillis()+15000;connections.remove(conn);motionRates.remove(conn);qualityReplies.remove(conn);for(QuicVideo video:new ArrayList<>(videos.values()))if(video.conn==conn)video.close();nativeEngine.callAsync("close",Wire.obj("conn",conn));service.inputJobs.execute(()->{try{service.handle(p,"release",Wire.obj());}catch(Exception ignored){}});service.jobs.execute(()->{try{if(p.connected)p.requestDirect("release",Wire.obj(),1500);}catch(Exception ignored){}});}
   void reset(){offers.clear();for(Wire p:new ArrayList<>(connections.values()))drop(p);if(nativeEngine!=null)nativeEngine.callAsync("resetTickets",Wire.obj());}
   public void close(){enabled=false;clock.shutdownNow();reset();if(nativeEngine!=null)nativeEngine.close();}

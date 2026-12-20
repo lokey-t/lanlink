@@ -270,6 +270,14 @@ function uniqueAssets(releases) {
 const run = promisify(execFile);
 const decompress = promisify(gunzip);
 
+export function macUpdateRequirement(details) {
+ // Only legacy ad-hoc builds lack a persistent signing identity.
+ if (/^Signature=adhoc$/m.test(details)) return null;
+ const requirement = /^designated => (.+)$/m.exec(details)?.[1];
+ if (!requirement) throw Error('Unable to read the installed signing requirement');
+ return requirement;
+}
+
 export async function verifyMacUpdate(installed, staged) {
  const bridge = 'Contents/Resources/native/macos/LanLinkBridge';
  await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R=identifier "com.lanlink.native"', staged]);
@@ -278,9 +286,8 @@ export async function verifyMacUpdate(installed, staged) {
   const next = path.join(staged, relative);
   await run('/usr/bin/codesign', ['--verify', '--strict', '-R=identifier "'+(relative ? 'com.lanlink.native.bridge' : 'com.lanlink.native')+'"', next]);
   const {stderr} = await run('/usr/bin/codesign', ['-dvv', '-r-', previous]);
-  if (/^TeamIdentifier=not set$/m.test(stderr)) continue;
-  const requirement = /^designated => (.+)$/m.exec(stderr)?.[1];
-  if (!requirement) throw Error('Unable to read the installed signing requirement');
+  const requirement = macUpdateRequirement(stderr);
+  if (requirement === null) continue;
   await run('/usr/bin/codesign', ['--verify', '--strict', '-R='+requirement, next]);
  }
 }

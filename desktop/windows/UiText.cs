@@ -18,6 +18,7 @@ namespace LanLink.Desktop {
         case "pending":case "offered":case "accepted":return sending?"等待对方接收":"待传输";
         case "queued":return "等待传输";
         case "cancelled":case "canceled":return "已取消";
+        case "failed":return sending?"发送失败":"传输失败";
         default:return "传输失败";
       }
     }

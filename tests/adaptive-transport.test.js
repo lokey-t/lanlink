@@ -162,3 +162,84 @@ test('JPEG fallback requests smaller compressed captures at the weak-link bitrat
   let source;await new Promise((resolve,reject)=>{source=captureVideo(native,false,()=>resolve(),reject,{bitrate:500000});});source.close();
   assert.deepEqual(requests,[{method:'screen',args:{maxWidth:640,quality:.35}}]);
 });
+
+test('an asynchronous QUIC drop suppresses dependent frames even during restart cooldown',async t=>{
+  const sent=[];
+  const transport={queued:0,send(frame){sent.push(frame);return true;},close(){}};
+  let emit;
+  const host=new VideoHost({native:{},authorize(){},quic:{video:()=>transport},
+    options:{host:'127.0.0.1',videoSource(_native,_h264,output){emit=output;return {close(){}};}}});
+  t.after(()=>host.closeAll());
+  const info=await host.open({remote:{id:randomUUID()},quicConn:1},{quic:1,h264:true});
+  const session=host.sessions.get(info.id);
+  const key={codec:'h264',key:true}, delta={codec:'h264',key:false};
+  emit(key);
+  session.adaptive.changedAt=session.adaptive.now();
+  transport.onSendDrop();
+  emit(delta);
+  assert.equal(session.generation,1);
+  assert.deepEqual(sent,[key]);
+  emit(key);emit(delta);
+  assert.deepEqual(sent,[key,key,delta]);
+});
+
+test('QUIC distinguishes quiet desktops from repeated loss even when IDRs clear needKey',()=>{
+  const video=new QuicVideo({videos:new Map()}, {},1,1);
+  const packet=Buffer.alloc(17);
+  packet[0]=2;packet[1]=1;packet.writeUInt16BE(320,2);packet.writeUInt16BE(240,4);
+  const key=sequence=>video.receive({sequence,data:packet.toString('base64')});
+  for(let i=0;i<8;i++){key(i);assert.equal(video.stalled(1),false);}
+  key(10);assert.equal(video.stalled(1),false);
+  key(13);assert.equal(video.assembler.needKey,false);assert.equal(video.stalled(1),true);
+  key(16);assert.equal(video.stalled(30),false);
+  key(19);assert.equal(video.stalled(1),false);
+  video.close();
+});
+
+test('native capture updates rate and requests IDR in place, with cold recovery if unanswered',async t=>{
+  const commands=[], peer={remote:{id:randomUUID()},quicConn:1};
+  const transport={manager:{},queued:0,send(){return true;},close(){}};
+  let emit;
+  const host=new VideoHost({native:{},authorize(){},quic:{video:()=>transport},
+    options:{host:'127.0.0.1',videoSource(_native,_h264,output){
+      emit=output;return {command(value){commands.push(value);return true;},close(){}};
+    }}});
+  t.after(()=>host.closeAll());
+  const {id}=await host.open(peer,{quic:1,h264:true});
+  const session=host.sessions.get(id);
+  const key={codec:'h264',key:true,width:2,height:2,data:Buffer.alloc(1)};
+  emit(key);
+  session.adaptive.set(5000000);host.keep(peer,id,{});
+  assert.deepEqual(commands,[5000000]);
+  session.keyAt=Date.now()-400;host.keep(peer,id,{needKey:true});
+  assert.deepEqual(commands,[5000000,0]);
+  emit(key);
+  session.adaptive.changedAt=-Infinity; // Outside the rate-change cooldown.
+  session.keyAt=Date.now()-400;host.keep(peer,id,{needKey:true});
+  assert.deepEqual(commands,[5000000,0,3300000,0]);
+  assert.equal(session.generation,1);
+  session.keyAt=0;host.keep(peer,id,{needKey:true});
+  assert.equal(session.generation,2);
+  emit(key);
+  session.adaptive.set(500000);host.keep(peer,id,{});
+  assert.equal(session.generation,3);
+});
+
+test('a burst of video frames is admitted in order without counting the latest IDR as backlog',async()=>{
+  const seen=[], releases=[];
+  const manager={videos:new Map(),native:{call(_,args){
+    const data=Buffer.from(args.data,'base64');
+    seen.push(data[16]);
+    return new Promise(resolve=>releases.push(()=>resolve({queued:data.length})));
+  }}};
+  const video=new QuicVideo(manager,{},1,3);
+  const send=i=>video.send({codec:'h264',key:i===0,width:10,height:10,data:Buffer.alloc(100,i)});
+  for(let i=0;i<7;i++)assert.equal(send(i),true);
+  assert.deepEqual(seen,[0]);
+  assert.equal(video.queued,6*116);
+  for(let i=0;i<7;i++){releases.shift()();await Promise.resolve();}
+  assert.deepEqual(seen,[0,1,2,3,4,5,6]);
+  assert.equal(video.queued,0);
+  send(0);send(1);video.close();releases.shift()();await Promise.resolve();
+  assert.equal(seen.length,8);
+});

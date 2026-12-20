@@ -81,6 +81,7 @@ public class MainActivity extends Activity {
   }
 
   @Override public void onBackPressed() {
+    if(page.equals("center")&&(localFiles||!selectedFiles.isEmpty())){showLocalFiles(false);return;}
     if (popupDialog != null && popupDialog.isShowing()) popupDialog.cancel();
     else if (Build.VERSION.SDK_INT >= 31) super.onBackPressed();
     else moveTaskToBack(true);
@@ -422,9 +423,8 @@ public class MainActivity extends Activity {
     digits.setGravity(Gravity.CENTER);
     digits.setLetterSpacing(0);
     digits.setSingleLine();
-    if (android.os.Build.VERSION.SDK_INT >= 26)
-      digits.setAutoSizeTextTypeUniformWithConfiguration(
-          14, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+    digits.setAutoSizeTextTypeUniformWithConfiguration(
+        14, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
     codeColumn.addView(digits);
     ui.gap(codeColumn, 18);
     ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -756,7 +756,12 @@ public class MainActivity extends Activity {
         pageContent.setLayoutParams(params);
       }
     });
-    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, page.equals("center")?3:1));
+    if(page.equals("center")||page.equals("clipboard")){
+      FrameLayout host=new FrameLayout(this);
+      host.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+      root.addView(host,new LinearLayout.LayoutParams(-1,0,1));
+      installChatJump(host,scroll);
+    }else root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
     if (page.equals("settings")) settingsPage();
     else if(page.equals("center")||page.equals("clipboard")){page="center";controlCenter(scroll);}
     else devicesPage();
@@ -2398,7 +2403,7 @@ public class MainActivity extends Activity {
           String key=(row.has("targetName")?"out:":"in:")+row.optString("id");
           TransferMeter meter=meters.get(key);
           if(meter!=null)meter.update(row);
-          value.append(key).append(row.optString("state")).append(row.optString("error"));
+          value.append(key).append(row.optBoolean("hidden")).append(row.optString("state")).append(row.optString("error"));
         }
       }
     }
@@ -2423,9 +2428,6 @@ public class MainActivity extends Activity {
     centerContent = layout;
     centerScroll = scroll;
     refreshCenter();
-    LinearLayout.LayoutParams contentSize = (LinearLayout.LayoutParams) scroll.getLayoutParams();
-    contentSize.weight = 1;
-    scroll.setLayoutParams(contentSize);
     LinearLayout functions = ui.row();
     centerFunctions = functions;
     functions.setClipChildren(true);
@@ -2437,7 +2439,7 @@ public class MainActivity extends Activity {
       final String key = keys[i];
       View tile = ui.controlTile(key, titles[i], key.equals(centerSelection), phoneLandscape, () -> {
         if (!key.equals(centerSelection)) {
-          centerSelection = key;
+          localFiles=false;selectedFiles.clear();centerSelection = key;
           renderPage();
         }
       });
@@ -2471,18 +2473,123 @@ public class MainActivity extends Activity {
     if(centerSelection.equals("touchpad")){touchpadDevicesPage();return;}
     renderTransfers(LinkService.instance);
   }
-  private void deleteStage(JSONObject row){
-    String id=row.optString("id"),name=row.optString("name");
-    new AlertDialog.Builder(this).setTitle(Language.t("删除暂存文件？"))
-        .setMessage(Language.t("将删除「")+name+Language.t("」在本机暂存区的副本。尚未保存的内容将无法恢复；发送设备上的原文件不受影响。"))
-        .setNegativeButton(Language.t("保留文件"),null).setPositiveButton(Language.t("删除"),(dialog,which)->run(()->{link().staging.remove(id);main.post(this::refreshCenter);})).show();
+  private boolean localFiles;
+  private FileSymbols fileSymbols;
+  private final Map<String,JSONObject> selectedFiles=new LinkedHashMap<>();
+  private String stageKey(JSONObject row){return (row.has("targetName")?"out:":"in:")+row.optString("id");}
+  private void showLocalFiles(boolean value){
+    localFiles=value;readingHistory=false;if(historyJump!=null)historyJump.setVisibility(View.GONE);selectedFiles.clear();if(value&&centerScroll!=null)centerScroll.scrollTo(0,0);refreshCenter();
   }
-  private void clearOutgoingStage(JSONObject row){
-    Runnable remove=()->run(()->{link().staging.removeOutgoing(row.optString("id"));main.post(this::refreshCenter);});
-    if(row.optString("state").equals("completed")){remove.run();return;}
-    new AlertDialog.Builder(this).setTitle(Language.t("结束分享并清除记录？"))
-        .setMessage(Language.t("接收方将无法继续下载「")+row.optString("name")+Language.t("」。需要时可从原应用重新分享；原文件不会被删除。"))
-        .setNegativeButton(Language.t("保留记录"),null).setPositiveButton(Language.t("结束分享"),(dialog,which)->remove.run()).show();
+  private void selectFile(JSONObject row){
+    String key=stageKey(row);
+    if(selectedFiles.remove(key)==null)selectedFiles.put(key,row);
+    refreshCenter();
+    if(!selectedFiles.isEmpty()&&centerScroll!=null)centerScroll.smoothScrollTo(0,0);
+  }
+  private void confirmDeletion(List<JSONObject> items,boolean local){
+    if(items.isEmpty())return;
+    boolean choice=!local&&items.stream().anyMatch(x->!x.has("targetName")&&"ready".equals(x.optString("state")));
+    AlertDialog.Builder dialog=new AlertDialog.Builder(this)
+        .setTitle(Language.t("删除")+" ("+items.size()+")")
+        .setMessage(Language.t(local?"永久删除所选本机暂存文件？此操作无法撤销。":choice?"是否同时删除本机暂存文件？":"删除所选记录？发送方原件不受影响。"))
+        .setNegativeButton(Language.t("取消"),null)
+        .setPositiveButton(Language.t(choice?"同时删除文件":"删除"),(d,i)->deleteRecords(items,local||choice));
+    if(choice)dialog.setNeutralButton(Language.t("仅删除记录"),(d,i)->deleteRecords(items,false));
+    dialog.show();
+  }
+  private void deleteRecords(List<JSONObject> items,boolean erase){
+    run(()->{
+      try{for(JSONObject item:items)link().staging.deleteRecord(item,erase);}
+      finally{main.post(()->{selectedFiles.clear();refreshCenter();});}
+    });
+  }
+  private static void marquee(TextView label){
+    label.setSingleLine(true);
+    label.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+    label.setMarqueeRepeatLimit(-1);label.setSelected(true);
+  }
+  private void fileMenu(View anchor,JSONObject row,boolean local){
+    PopupMenu menu=new PopupMenu(this,anchor);
+    boolean ready="ready".equals(row.optString("state"));
+    for(String key:new String[]{"打开","另存为","删除","在文件夹中显示","属性"}){
+      if(!ready&&!key.equals("删除")&&!key.equals("属性"))continue;
+      menu.getMenu().add(Language.t(key)).setOnMenuItemClickListener(item->{
+        switch(key){
+          case "打开":openStage(row);break;
+          case "另存为":saveStage(row);break;
+          case "删除":confirmDeletion(Collections.singletonList(row),local);break;
+          case "在文件夹中显示":highlightFile=row.optString("id");showLocalFiles(true);break;
+          case "属性":
+            new AlertDialog.Builder(this).setTitle(row.optString("name")).setMessage(fileSize(row.optLong("size"))+"\n"+
+                java.text.DateFormat.getDateTimeInstance().format(new Date(row.optLong("created")))+"\n"+
+                row.optString(row.has("targetName")?"targetName":"sourceName")).setPositiveButton(android.R.string.ok,null).show();
+            break;
+        }
+        return true;
+      });
+    }
+    menu.show();
+  }
+  // External Android drops grant read access only. ACTION_CREATE_DOCUMENT confirms a saved copy.
+  private void bindStageDrag(View view,JSONObject row){
+    JSONArray files=row.optJSONArray("files");
+    if("folder".equals(row.optString("type"))||files==null||files.length()!=1)return;
+    view.setOnTouchListener(new View.OnTouchListener(){
+      float x,y;
+      boolean tracking;
+      public boolean onTouch(View v,MotionEvent event){
+        if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
+          x=event.getX();y=event.getY();tracking=true;
+        }else if(event.getActionMasked()==MotionEvent.ACTION_MOVE&&tracking){
+          float dx=Math.abs(event.getX()-x),dy=Math.abs(event.getY()-y);
+          if(Math.max(dx,dy)<ui.dp(12))return false;
+          tracking=false;
+          if(dx<dy&&!event.isFromSource(android.view.InputDevice.SOURCE_MOUSE))return false;
+          LinkService service=LinkService.instance;
+          if(service==null||service.staging==null)return false;
+          android.net.Uri uri=service.staging.uri(row.optString("id"),files.optJSONObject(0).optString("relative"));
+          android.content.ClipData data=android.content.ClipData.newUri(getContentResolver(),row.optString("name"),uri);
+          v.cancelLongPress();
+          return v.startDragAndDrop(data,new View.DragShadowBuilder(v),null,View.DRAG_FLAG_GLOBAL|View.DRAG_FLAG_GLOBAL_URI_READ);
+        }else if(event.getActionMasked()!=MotionEvent.ACTION_MOVE)tracking=false;
+        return false;
+      }
+    });
+  }
+  private String highlightFile="";
+  private void localGrid(List<JSONObject> rows){
+    List<JSONObject> items=new ArrayList<>();
+    for(JSONObject row:rows)if(!row.has("targetName")&&"ready".equals(row.optString("state")))items.add(row);
+    LinearLayout header=ui.row();
+    header.addView(stageButton("back","返回",()->showLocalFiles(false)));
+    header.addView(ui.title(Language.t("本机暂存文件"),19),new LinearLayout.LayoutParams(0,-2,1));
+    View clear=stageButton("clear","移除全部",()->confirmDeletion(items,true));
+    clear.setEnabled(!items.isEmpty());header.addView(clear);
+    layout.addView(header);ui.gap(layout,12);
+    if(items.isEmpty())layout.addView(ui.emptyState("files",Language.t("其他设备发送的文件会出现在这里"),140));
+    int columns=tabletLayout||phoneLandscape?4:3;
+    for(int i=0;i<items.size();i+=columns){
+      LinearLayout line=ui.row();layout.addView(line);
+      for(int index=i;index<i+columns;index++){
+        LinearLayout tile=ui.column();tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);size.setMargins(ui.dp(3),ui.dp(4),ui.dp(3),ui.dp(4));
+        line.addView(tile,size);if(index>=items.size())continue;
+        JSONObject row=items.get(index);
+        boolean highlight=row.optString("id").equals(highlightFile);
+        tile.setBackground(ui.touch(highlight?Ui.LILAC:Ui.CARD,16));tile.setPadding(ui.dp(6),ui.dp(12),ui.dp(6),ui.dp(12));
+        tile.addView(fileBadge(row),new LinearLayout.LayoutParams(ui.dp(48),ui.dp(48)));
+        ui.gap(tile,6);
+        TextView label=ui.title(row.optString("name"),14);marquee(label);label.setGravity(Gravity.CENTER);
+        tile.addView(label,new LinearLayout.LayoutParams(-1,-2));
+        tile.addView(ui.text(new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.getDefault()).format(new Date(row.optLong("created"))),11,Ui.MUTED));
+        bindStageDrag(tile,row);
+        tile.setOnClickListener(v->openStage(row));
+        tile.setOnLongClickListener(v->{fileMenu(v,row,true);return true;});
+        tile.setOnContextClickListener(v->{fileMenu(v,row,true);return true;});
+        if(highlight)tile.post(()->tile.requestRectangleOnScreen(new android.graphics.Rect(0,0,tile.getWidth(),tile.getHeight())));
+      }
+    }
+    highlightFile="";
   }
   private int stagePercent(JSONObject row) {
     return (int)Math.min(100, 100.0 * row.optLong("received") / Math.max(1, row.optLong("size")));
@@ -2490,9 +2597,6 @@ public class MainActivity extends Activity {
   private static final int PICK_STAGE_FILES = 705;
   private String fileFilter="", clipFilter="";
   private final Map<String,TransferMeter> meters = new HashMap<>();
-  private final android.util.LruCache<String,Bitmap> thumbnails = new android.util.LruCache<>(24);
-  private final ExecutorService thumbnailWorker = Executors.newSingleThreadExecutor();
-
   private Button chatButton(String title, boolean primary, Runnable action) {
     Button b=ui.button(Language.t(title),primary,action);
     b.setTextSize(13);
@@ -2502,6 +2606,23 @@ public class MainActivity extends Activity {
     return b;
   }
 
+  private View stageButton(String key,String title,Runnable action){
+    if(fileSymbols==null)fileSymbols=new FileSymbols(this);
+    FrameLayout button=new FrameLayout(this);
+    button.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+    button.setBackground(ui.touch(Color.TRANSPARENT,10));
+    button.setContentDescription(Language.t(title));button.setFocusable(true);
+    button.addView(fileSymbols.action(this,key),new FrameLayout.LayoutParams(ui.dp(22),ui.dp(22),Gravity.CENTER));
+    Runnable explain=()->{if(button.isShown())toast(Language.t(title));};
+    button.setOnHoverListener((v,event)->{
+      if(event.getActionMasked()==MotionEvent.ACTION_HOVER_ENTER)v.postDelayed(explain,5000);
+      if(event.getActionMasked()==MotionEvent.ACTION_HOVER_EXIT)v.removeCallbacks(explain);
+      return false;
+    });
+    button.setOnLongClickListener(v->{explain.run();return true;});
+    button.setOnClickListener(v->{v.removeCallbacks(explain);action.run();});
+    return button;
+  }
   private void chatHeader(boolean files, Set<String> names) {
     String selected=files?fileFilter:clipFilter;
     if(!names.contains(selected)){if(files)fileFilter="";else clipFilter="";selected="";}
@@ -2511,7 +2632,7 @@ public class MainActivity extends Activity {
       List<String> options=new ArrayList<>(names);options.add(0,Language.t("全部设备"));
       new AlertDialog.Builder(this).setItems(options.toArray(new String[0]),(dialog,index)->{
         String value=index==0?"":options.get(index);
-        if(files)fileFilter=value;else clipFilter=value;
+        readingHistory=false;if(files){selectedFiles.clear();fileFilter=value;}else clipFilter=value;
         if(page.equals("center"))refreshCenter();else renderPage();
       }).show();
     });
@@ -2519,14 +2640,14 @@ public class MainActivity extends Activity {
     filter.setText((selected.isEmpty()?Language.t("全部设备"):selected)+" ▾");
     head.addView(filter);
     if(files){
-      FrameLayout send=new FrameLayout(this);
-      send.setBackground(ui.touch(Ui.LILAC,12));
-      send.setContentDescription(Language.t("发送文件"));
-      send.setFocusable(true);
-      send.addView(ui.icon("plus",Ui.PURPLE),new FrameLayout.LayoutParams(ui.dp(24),ui.dp(24),Gravity.CENTER));
-      send.setOnClickListener(v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-          .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),PICK_STAGE_FILES));
-      head.addView(send,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+      if(selectedFiles.isEmpty()){
+        head.addView(stageButton("folder","本机暂存文件",()->showLocalFiles(true)));
+        head.addView(stageButton("send","发送文件",()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),PICK_STAGE_FILES)));
+      }else{
+        head.addView(stageButton("cancel","取消",()->showLocalFiles(false)));
+        head.addView(stageButton("delete","删除",()->confirmDeletion(new ArrayList<>(selectedFiles.values()),false)));
+      }
     }
     layout.addView(head);
     if(!files)layout.addView(ui.text(Language.t("最近 10 分钟 · 最多 30 条文字记录"),13,Ui.MUTED));
@@ -2566,46 +2687,87 @@ public class MainActivity extends Activity {
     return body;
   }
 
-  private View fileBadge(JSONObject row,boolean sending) {
-    String name=row.optString("name"),id=row.optString("id");
-    String ext=name.contains(".")?name.substring(name.lastIndexOf('.')+1).toUpperCase(Locale.ROOT):"";
-    boolean folder="folder".equals(row.optString("type"));
-    int color=ext.equals("PDF")?Ui.RED:folder||ext.matches("ZIP|7Z|RAR|TAR")?Ui.AMBER:Ui.PURPLE;
-    FrameLayout icon=new FrameLayout(this);icon.setBackground(ui.shape(sending?Ui.CARD:Ui.LILAC,10));icon.setClipToOutline(true);
-    if(folder||!ext.matches("[A-Z0-9]{1,5}"))icon.addView(ui.icon(folder?"files":"layers",color),new FrameLayout.LayoutParams(ui.dp(24),ui.dp(24),Gravity.CENTER));
-    else {
-      TextView label=ui.text(ext,11,color);label.setGravity(Gravity.CENTER);label.setTypeface(Typeface.DEFAULT_BOLD);
-      icon.addView(label,new FrameLayout.LayoutParams(-1,-1));
-    }
-    if(!folder&&ext.matches("JPG|JPEG|PNG|WEBP")&&row.optLong("size")<=32L*1024*1024) {
-      String key=(sending?"out:":"in:")+id;
-      ImageView photo=new ImageView(this);photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-      icon.addView(photo,new FrameLayout.LayoutParams(-1,-1));
-      Bitmap cached=thumbnails.get(key);
-      if(cached!=null)photo.setImageBitmap(cached);
-      else if(row.optString("state").equals(sending?"sending":"ready")){
-        thumbnailWorker.execute(()->{
-          try{
-            StagingFiles store=LinkService.instance.staging;
-            File file=sending?new File(new File(store.exportRoot,id),name):store.file(id,row.getJSONArray("files").getJSONObject(0).getString("relative"));
-            if(sending&&!file.getCanonicalFile().getParentFile().equals(new File(store.exportRoot,id).getCanonicalFile()))return;
-            Bitmap bitmap=ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),(decoder,info,src)->{
-              int edge=Math.max(info.getSize().getWidth(),info.getSize().getHeight());
-              decoder.setTargetSampleSize(Math.max(1,edge/160));
-            });
-            thumbnails.put(key,bitmap);
-            main.post(()->{if(alive)photo.setImageBitmap(bitmap);});
-          }catch(Exception ignored){ /* Keep the file type badge. */ }
-        });
-      }
-    }
-    return icon;
+  private View fileBadge(JSONObject row){
+    if(fileSymbols==null)fileSymbols=new FileSymbols(this);
+    return fileSymbols.icon(this,row);
   }
 
+  // The bubble's own rounded background clips the progress and moving highlight, below all content.
+  private final class ReceiveFill extends android.graphics.drawable.GradientDrawable {
+    final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+    final android.graphics.Path shape=new android.graphics.Path();
+    final Matrix translation=new Matrix();
+    final android.animation.ValueAnimator sweep=android.animation.ValueAnimator.ofFloat(0,1);
+    LinearGradient light;
+    float fraction,from,target,phase;
+    long changed;
+
+    ReceiveFill(LinearLayout body){
+      float[] radii=((android.graphics.drawable.GradientDrawable)body.getBackground()).getCornerRadii();
+      setCornerRadii(radii);setColor(Ui.CARD);setStroke(ui.dp(1),Ui.LINE);
+      sweep.setDuration(1650);sweep.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+      sweep.setInterpolator(new android.view.animation.LinearInterpolator());
+      sweep.addUpdateListener(v->{
+        phase=v.getAnimatedFraction();
+        float elapsed=(android.os.SystemClock.uptimeMillis()-changed)/260f;
+        fraction=from+(target-from)*Math.min(1,elapsed);
+        invalidateSelf();
+      });
+      body.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+        public void onViewAttachedToWindow(View v){
+          if(android.animation.ValueAnimator.areAnimatorsEnabled())sweep.start();
+        }
+        public void onViewDetachedFromWindow(View v){sweep.cancel();}
+      });
+      body.setBackground(this);
+      if(body.isAttachedToWindow()&&android.animation.ValueAnimator.areAnimatorsEnabled())sweep.start();
+    }
+    @Override protected void onBoundsChange(Rect bounds){
+      super.onBoundsChange(bounds);
+      if(bounds.isEmpty())return;
+      shape.reset();
+      RectF inner=new RectF(bounds);inner.inset(ui.dp(1),ui.dp(1));
+      shape.addRoundRect(inner,getCornerRadii(),android.graphics.Path.Direction.CW);
+      light=new LinearGradient(0,0,bounds.width()*.32f,0,
+          new int[]{0x00ffffff,Ui.dark?0x32ffffff:0x90ffffff,0x00ffffff},new float[]{0,.72f,1},Shader.TileMode.CLAMP);
+    }
+    void setFraction(float next){
+      if(next==target)return;
+      boolean initial=changed==0;
+      from=fraction;target=next;changed=android.os.SystemClock.uptimeMillis();
+      if(initial||!sweep.isRunning()||next<from)fraction=from=next;
+      invalidateSelf();
+    }
+    @Override public void draw(Canvas canvas){
+      super.draw(canvas);
+      if(fraction<=0||light==null)return;
+      Rect box=getBounds();
+      float width=box.width()*fraction;
+      int saved=canvas.save();
+      canvas.clipRect(box.left,box.top,box.left+width,box.bottom);
+      paint.setShader(null);paint.setColor(Ui.LILAC);canvas.drawPath(shape,paint);
+      paint.setColor(Ui.ACCENT_LINE);paint.setAlpha(82);canvas.drawPath(shape,paint);
+      if(sweep.isRunning()){
+        float beam=box.width()*.32f;
+        translation.setTranslate(box.left+phase*(width+beam)-beam,0);
+        light.setLocalMatrix(translation);
+        paint.setAlpha(255);paint.setShader(light);canvas.drawPath(shape,paint);
+      }
+      canvas.restoreToCount(saved);
+    }
+  }
   private final class TransferMeter {
     final ProgressBar progress;
     final TextView detail;
-    TransferMeter(LinearLayout body,JSONObject row) {
+    final ReceiveFill fill;
+    TransferMeter(LinearLayout body,JSONObject row,TextView status) {
+      if("receiving".equals(row.optString("state"))){
+        progress=null;fill=new ReceiveFill(body);detail=status;
+        detail.setSingleLine();detail.setEllipsize(android.text.TextUtils.TruncateAt.END);detail.setTextColor(Ui.INK);
+        body.setOnClickListener(v->toast(detail.getContentDescription().toString()));
+        update(row);return;
+      }
+      fill=null;
       progress=new ProgressBar(MainActivity.this,null,android.R.attr.progressBarStyleHorizontal);
       progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.PURPLE));
       progress.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(Ui.LINE));
@@ -2614,6 +2776,17 @@ public class MainActivity extends Activity {
     }
     void update(JSONObject row) {
       long size=row.optLong("size"),done=row.optLong("received"),rate=row.optLong("bytesPerSecond");
+      if(fill!=null){
+        fill.setFraction(size>0?Math.max(0,Math.min(1,done/(float)size)):0);
+        String percent=size>0?stagePercent(row)+"%":Language.t("正在接收文件…");
+        String amount=fileSize(done)+" / "+fileSize(size);
+        String speed=rate>0&&done<size?fileSize(rate)+"/s":"";
+        String eta=speed.isEmpty()?"":Language.t("剩余 {0} 秒").replace("{0}",String.valueOf((long)Math.ceil((size-done)/(double)rate)));
+        String full=percent+" · "+amount+(speed.isEmpty()?"":" · "+speed+" · "+eta);
+        detail.setText(percent+" · "+(speed.isEmpty()?fileSize(size):speed));
+        detail.setContentDescription(full);detail.setTooltipText(full);
+        return;
+      }
       progress.setIndeterminate(size==0);progress.setProgress(stagePercent(row));
       String text=stagePercent(row)+"% · "+fileSize(done)+" / "+fileSize(size);
       if(rate>0&&done<size) text+="\n"+fileSize(rate)+"/s · "+Language.t("剩余 {0} 秒").replace("{0}",String.valueOf((long)Math.ceil((size-done)/(double)rate)));
@@ -2632,11 +2805,73 @@ public class MainActivity extends Activity {
     transferHistory(rows);
   }
 
-  void transferHistory(List<JSONObject> rows) {
+  private boolean readingHistory;
+  private View historyJump;
+  private boolean chatVisible(){
+    return page.equals("center") && (centerSelection.equals("clipboard") || centerSelection.equals("files")&&!localFiles);
+  }
+  private void installChatJump(FrameLayout host,ScrollView scroll){
+    readingHistory=false;
+    View jump=stageButton("down","回到底部",()->{
+      readingHistory=false;
+      scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+      latestChat();
+    });
+    jump.setBackground(ui.outlinedShape(Ui.CARD,22,Ui.ACCENT_LINE));jump.setElevation(ui.dp(4));
+    jump.setVisibility(View.GONE);historyJump=jump;
+    FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(ui.dp(44),ui.dp(44),Gravity.BOTTOM|Gravity.END);
+    params.setMargins(0,0,ui.dp(14),ui.dp(14));host.addView(jump,params);
+    Runnable update=()->{
+      if(scroll!=centerScroll||scroll.getChildCount()==0)return;
+      readingHistory=chatVisible()&&scroll.getChildAt(0).getHeight()-scroll.getHeight()-scroll.getScrollY()>ui.dp(36);
+      jump.setVisibility(readingHistory?View.VISIBLE:View.GONE);
+    };
+    scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->update.run());
+    // A second measure (text, icons or system insets) can move the last row.
+    // Only follow the bottom when the user isn't reading an older message.
+    View.OnLayoutChangeListener followBottom=(v,l,t,r,b,ol,ot,or,ob)->{
+      if(scroll!=centerScroll||!chatVisible()||scroll.getChildCount()==0)return;
+      if(!readingHistory && selectedFiles.isEmpty() && b-t!=ob-ot)
+        scroll.scrollTo(0,scroll.getChildAt(0).getHeight());
+      update.run();
+    };
+    scroll.addOnLayoutChangeListener(followBottom);
+    scroll.getChildAt(0).addOnLayoutChangeListener(followBottom);
+  }
+  private void latestChat(){
+    final ScrollView scroll=centerScroll;
+    if(scroll==null || !chatVisible())return;
+    // During a refresh the previous content height is still visible to post().
+    // Wait for measurement so both the latest item and the arrow have a stable position.
+    final int previousY=readingHistory?scroll.getScrollY():-1;
+    scroll.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
+      public boolean onPreDraw(){
+        scroll.getViewTreeObserver().removeOnPreDrawListener(this);
+        if(scroll==centerScroll && chatVisible() && scroll.getChildCount()>0){
+          int height=scroll.getChildAt(0).getHeight();
+          scroll.scrollTo(0,previousY<0?height:previousY);
+          readingHistory=height-scroll.getHeight()-scroll.getScrollY()>ui.dp(36);
+          historyJump.setVisibility(readingHistory?View.VISIBLE:View.GONE);
+        }
+        return true;
+      }
+    });
+  }
+  void transferHistory(List<JSONObject> records) {
+    if(localFiles){localGrid(records);return;}
+    List<JSONObject> rows=new ArrayList<>();
+    Set<String> valid=new HashSet<>();
+    for(JSONObject entry:records)if(!entry.optBoolean("hidden")){
+      rows.add(entry);
+      if(!Arrays.asList("queued","stopping","preparing","sending","receiving").contains(entry.optString("state")))valid.add(stageKey(entry));
+    }
+    selectedFiles.keySet().retainAll(valid);
     Set<String> names=new TreeSet<>();
     for(JSONObject row:rows)names.add(row.optString(row.has("targetName")?"targetName":"sourceName"));
     chatHeader(true,names);
-    rows.sort((x,y)->Long.compare(y.optLong("created"),x.optLong("created")));
+    ui.gap(layout,8);
+    rows.sort((x,y)->Long.compare(x.optLong("created"),y.optLong("created")));
+    if(selectedFiles.isEmpty())latestChat();
     if(rows.isEmpty())layout.addView(ui.emptyState("files",Language.t("其他设备发送的文件会出现在这里"),140));
     for(JSONObject row:rows){
       boolean sending=row.has("targetName");
@@ -2646,10 +2881,10 @@ public class MainActivity extends Activity {
       LinearLayout body=messageBubble(sending,sending?Language.t("本机")+" → "+peer:peer,row.optString("source"),row.optLong("created"));
       if(sending)body.setTag("outgoing-"+id);
       LinearLayout top=ui.row(), text=ui.column();
-      top.addView(fileBadge(row,sending),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
+      top.addView(fileBadge(row),new LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)));
       LinearLayout.LayoutParams column=new LinearLayout.LayoutParams(0,-2,1);column.leftMargin=ui.dp(10);
       top.addView(text,column);
-      TextView title=ui.title(row.optString("name"),15);title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+      TextView title=ui.title(row.optString("name"),15);marquee(title);
       text.addView(title);ui.gap(text,4);
       boolean active=state.equals("sending")||state.equals("receiving");
       String label;
@@ -2665,37 +2900,44 @@ public class MainActivity extends Activity {
         default:label=sending?"等待对方接收":state.equals("pending")?"待传输":"等待传输";
       }
       boolean complete=state.equals("ready")||state.equals("completed");
-      text.addView(ui.text((active?"":fileSize(row.optLong("size"))+" · ")+Language.t(label),12,complete?Ui.GREEN:state.equals("failed")?Ui.RED:Ui.PURPLE));
-      body.addView(top);
-      if(active)meters.put((sending?"out:":"in:")+id,new TransferMeter(body,row));
-      if(!row.optString("error").isEmpty()){ui.gap(body,6);body.addView(ui.text(displayError(row.optString("error")),12,Ui.RED));}
-      if(state.equals("stopping"))continue;
-      ui.gap(body,6);
-      LinearLayout buttons=ui.row();body.addView(buttons);
-      if(sending){
-        if(active||state.equals("queued")||state.equals("preparing"))
-          addChatAction(buttons,"取消发送",false,()->run(()->{link().staging.cancelOutgoing(id);main.post(this::refreshCenter);}));
-        else {
-          if(!complete)addChatAction(buttons,"重新发送",true,()->run(()->{link().staging.retryOutgoing(id);main.post(this::refreshCenter);}));
-          addChatAction(buttons,"清除记录",false,()->clearOutgoingStage(row));
-        }
-      }else if(active||state.equals("queued")){
-        addChatAction(buttons,"取消传输",false,()->run(()->{link().staging.cancel(id);main.post(this::refreshCenter);}));
-      }else{
-        if(complete){
-          addChatAction(buttons,"查看",false,()->openStage(row));
-          addChatAction(buttons,"保存到…",true,()->saveStage(row));
-        }else addChatAction(buttons,state.equals("pending")?"开始传输":"重新传输",true,()->run(()->{link().staging.start(id);main.post(()->toast(Language.t("接收请求已提交")));}));
-        addChatAction(buttons,"删除",false,()->deleteStage(row)).setContentDescription(Language.t("删除暂存文件 ")+row.optString("name"));
+      TextView status=ui.text((active?"":fileSize(row.optLong("size"))+" · ")+Language.t(label),12,complete?Ui.GREEN:state.equals("failed")?Ui.RED:Ui.PURPLE);
+      status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      if(state.equals("failed")&&!row.optString("error").isEmpty()){
+        String reason=displayError(row.optString("error"));status.append(" · "+reason);
+        status.setOnClickListener(v->{if(selectedFiles.isEmpty())toast(reason);else selectFile(row);});
       }
+      text.addView(status);
+      boolean receiving=state.equals("receiving");
+      if(receiving||!sending&&state.equals("queued")){
+        top.addView(stageButton("cancel","取消传输",()->run(()->{link().staging.cancel(id);main.post(this::refreshCenter);})));
+      }else if(sending&&(active||state.equals("queued")||state.equals("preparing"))){
+        top.addView(stageButton("cancel","取消发送",()->run(()->{link().staging.cancelOutgoing(id);main.post(this::refreshCenter);})));
+      }else if(!complete&&!state.equals("stopping")&&selectedFiles.isEmpty()){
+        if(sending)top.addView(stageButton("retry","重新发送",()->run(()->{link().staging.retryOutgoing(id);main.post(this::refreshCenter);})));
+        else {
+          boolean start=state.equals("pending");
+          top.addView(stageButton(start?"start":"retry",start?"开始传输":"重新传输",()->run(()->{link().staging.start(id);main.post(()->toast(Language.t("接收请求已提交")));})));
+        }
+      }
+      if(valid.contains(stageKey(row))){
+        if(selectedFiles.containsKey(stageKey(row)))((android.graphics.drawable.GradientDrawable)body.getBackground()).setStroke(ui.dp(2),Ui.PURPLE);
+        if(state.equals("ready")&&selectedFiles.isEmpty())bindStageDrag(body,row);
+        body.setOnLongClickListener(v->{selectFile(row);return true;});
+        body.setOnClickListener(v->{
+          if(!selectedFiles.isEmpty())selectFile(row);
+          else if(state.equals("ready"))openStage(row);
+          else fileMenu(v,row,false);
+        });
+        body.setOnContextClickListener(v->{fileMenu(v,row,false);return true;});
+        if(selectedFiles.isEmpty()&&complete)top.addView(stageButton("more","更多操作",()->fileMenu(body,row,false)));
+      }
+      body.addView(top);
+      if(active)meters.put((sending?"out:":"in:")+id,new TransferMeter(body,row,status));
+      if(!state.equals("failed")&&!row.optString("error").isEmpty()){ui.gap(body,6);body.addView(ui.text(displayError(row.optString("error")),12,Ui.RED));}
+      ui.gap(body,7);
     }
   }
 
-  private Button addChatAction(LinearLayout row,String title,boolean primary,Runnable onClick) {
-    Button b=chatButton(title,primary,onClick);
-    row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
-    return b;
-  }
   private void touchpadDevicesPage() {
     heading(Language.t("触控板"), Language.t("将手机变成触控板，控制组内设备"));
     LinkService service = LinkService.instance;
@@ -2844,10 +3086,12 @@ public class MainActivity extends Activity {
   void clipboardHistory(JSONArray records, String localId) {
     Set<String> names=new TreeSet<>();
     for(int i=0;i<records.length();i++)names.add(records.optJSONObject(i).optString("name"));
-    chatHeader(false,names);
+    chatHeader(false,names);latestChat();
     if(records.length()==0)layout.addView(ui.emptyState("clipboard",Language.t("暂无同步记录，复制文字后将在这里出现。"),tabletLayout?260:200));
-    for(int i=0;i<records.length();i++){
-      JSONObject record=records.optJSONObject(i);
+    List<JSONObject> ordered=new ArrayList<>();
+    for(int i=0;i<records.length();i++)ordered.add(records.optJSONObject(i));
+    ordered.sort(Comparator.comparingLong(r->r.optLong("at")));
+    for(JSONObject record:ordered){
       String id=record.optString("id"),source=record.optString("source"),name=record.optString("name");
       if(!clipFilter.isEmpty()&&!clipFilter.equals(name))continue;
       boolean mine=source.equals(localId);
@@ -2855,8 +3099,7 @@ public class MainActivity extends Activity {
       String value=record.optString("text");
       TextView text=ui.text(value.substring(0,Math.min(value.length(),2000)),15,
           value.startsWith("https://")||value.startsWith("http://")?Ui.PURPLE:Ui.INK);
-      text.setMaxLines(6);text.setEllipsize(android.text.TextUtils.TruncateAt.END);
-      text.setTextIsSelectable(true);body.addView(text);
+      marquee(text);body.addView(text,new LinearLayout.LayoutParams(-1,-2));
       if(value.length()>2000)body.addView(ui.text(Language.t("长文本预览 · 复制可获取完整内容"),12,Ui.MUTED));
       Button copy=chatButton("复制",false,()->{});
       copy.setOnClickListener(v->run(()->{
@@ -3792,6 +4035,7 @@ public class MainActivity extends Activity {
     }
     box.addView(footer);
     JSONObject remoteCapabilities = p.info.optJSONObject("capabilities");
+    touchpad.combinedClicks = !phone && remoteCapabilities != null && remoteCapabilities.optInt("pointerClick") == 1;
     fullscreen[0] = new RemoteFullscreen(this, session, outer, box, videoStage, videoBox,
         keyboard, touchpad, remoteCapabilities != null && remoteCapabilities.optBoolean("relativeInput"),
         event -> {
@@ -3857,7 +4101,7 @@ public class MainActivity extends Activity {
                   videoBox.cursor((float) cursor.optDouble("x"), (float) cursor.optDouble("y"));
                 }
               }
-              main.postDelayed(this, 32);
+              videoBox.postOnAnimation(this);
             }
           });
     frames.execute(
@@ -4045,7 +4289,7 @@ public class MainActivity extends Activity {
   }
 
   protected void onDestroy() {
-    thumbnailWorker.shutdownNow();
+
     if (operationError != null) operationError.dismiss();
     alive = false;
     closePermissionDialog();

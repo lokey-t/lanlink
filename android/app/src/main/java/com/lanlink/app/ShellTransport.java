@@ -167,6 +167,7 @@ final class ShellTransport implements AutoCloseable {
     return shizuku ? service.shizuku == null || !service.shizuku.authorized() : service.adbRevoked();
   }
 
+  synchronized int toolVersion(){return ready()?agentVersion:0;}
   synchronized boolean supportsInputBatch(){return agentVersion>=12;}
   static String motionLine(JSONObject message){
     JSONObject a=message.optJSONObject("args");String kind=a==null?"":a.optString("kind");
@@ -183,6 +184,8 @@ final class ShellTransport implements AutoCloseable {
         android.util.DisplayMetrics m = service.displayMetrics();
         message.put("width", m.widthPixels).put("height", m.heightPixels);
       }
+      if(agentVersion<15)message.remove("autoPanel");
+      if(agentVersion<(message.optString("operation").matches("restore-auto|panel|panel-status")?15:13)&&"phone-tool".equals(message.optString("method")))throw new InputRejected("请重新授权 ADB 以更新手机助手");
       String compact=agentVersion>=11?motionLine(message):null;
       output.write(compact!=null?compact:message.toString());
       output.write('\n');
@@ -190,7 +193,7 @@ final class ShellTransport implements AutoCloseable {
       JSONObject reply = new JSONObject(limitedLine(input));
       if (reply.has("error")) {
         String reason = reply.getString("error");
-        if(message.optString("method").startsWith("clipboard-"))throw new InputRejected(reason);
+        if(message.optString("method").startsWith("clipboard-")||message.optString("method").equals("phone-tool"))throw new InputRejected(reason);
         boolean denied = reason.startsWith("PERMISSION_REQUIRED:");
         String maker = android.os.Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT);
         if (denied && (maker.contains("xiaomi") || maker.contains("redmi")))
@@ -233,7 +236,7 @@ final class ShellTransport implements AutoCloseable {
         "protocol",
         2,
         "agentVersion",
-        10,
+        15,
         "persistent",
         true);
   }

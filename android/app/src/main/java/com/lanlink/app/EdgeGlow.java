@@ -11,6 +11,22 @@ import android.view.*;
 
 /** Optional visual feedback only; never captures input or requests permission on its own. */
 final class EdgeGlow extends View {
+  static void showGameNotice(Context context){
+    WindowManager manager=context.getSystemService(WindowManager.class);
+    android.widget.TextView text=new android.widget.TextView(context);
+    int pad=Math.round(14*context.getResources().getDisplayMetrics().density);
+    text.setText(Language.t("游戏模式已生效"));
+    text.setTextColor(Ui.INK);text.setTextSize(14);text.setPadding(pad,pad,pad,pad);
+    android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+    bg.setCornerRadius(pad);bg.setColor(Ui.CARD);bg.setStroke(1,Ui.ACCENT_LINE);text.setBackground(bg);
+    WindowManager.LayoutParams params=new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,PixelFormat.TRANSLUCENT);
+    params.gravity=Gravity.BOTTOM|Gravity.RIGHT;params.x=params.y=pad;
+    try {
+      manager.addView(text,params);
+      text.postDelayed(()->{if(text.isAttachedToWindow())manager.removeView(text);},5000);
+    } catch(RuntimeException ignored){}
+  }
   private final WindowManager windows;
   private final String edge;
   private ValueAnimator animation;
@@ -46,7 +62,19 @@ final class EdgeGlow extends View {
     p.gravity=edge.equals("left")?Gravity.LEFT|Gravity.TOP:edge.equals("right")?Gravity.RIGHT|Gravity.TOP:edge.equals("top")?Gravity.TOP|Gravity.LEFT:Gravity.BOTTOM|Gravity.LEFT;
     try{view.windows.addView(view,p);view.attached=true;return view;}catch(RuntimeException e){view.close();return null;}
   }
-  protected void onDraw(Canvas canvas){boolean vertical=edge.equals("left")||edge.equals("right"),reverse=edge.equals("right")||edge.equals("bottom");float length=vertical?getWidth():getHeight();paint.setShader(new LinearGradient(vertical?(reverse?length:0):0,vertical?0:(reverse?length:0),vertical?(reverse?0:length):0,vertical?0:(reverse?0:length),new int[]{0xffa78bfa,0x806cb7ff,0x006cb7ff},new float[]{0,.3f,1},Shader.TileMode.CLAMP));paint.setAlpha((int)(255*strength));canvas.drawRect(0,0,getWidth(),getHeight(),paint);}
+  @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
+    super.onSizeChanged(w,h,oldW,oldH);
+    if(w==0 || h==0)return;
+    boolean vertical=edge.equals("left")||edge.equals("right");
+    boolean reverse=edge.equals("right")||edge.equals("bottom");
+    float dx=vertical?w:0,dy=vertical?0:h;
+    paint.setShader(new LinearGradient(reverse?dx:0,reverse?dy:0,reverse?0:dx,reverse?0:dy,
+        new int[]{0xffa78bfa,0x806cb7ff,0x006cb7ff},new float[]{0,.3f,1},Shader.TileMode.CLAMP));
+  }
+  @Override protected void onDraw(Canvas canvas){
+    paint.setAlpha((int)(255*strength));
+    canvas.drawRect(0,0,getWidth(),getHeight(),paint);
+  }
   private void stopAnimation(){if(animation!=null){animation.removeAllListeners();animation.removeAllUpdateListeners();animation.cancel();animation=null;}}
   void close(){stopAnimation();if(attached){attached=false;try{windows.removeView(this);}catch(RuntimeException ignored){}}}
 }

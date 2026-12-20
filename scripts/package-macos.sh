@@ -2,13 +2,27 @@
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json')).version")
-SIGN_IDENTITY=${LANLINK_MAC_SIGN_IDENTITY:--}
+SIGN_IDENTITY=${LANLINK_MAC_SIGN_IDENTITY:-self-signed}
 NOTARY_PROFILE=${LANLINK_MAC_NOTARY_PROFILE:-}
-if [ "$SIGN_IDENTITY" != "-" ] && [ -z "$NOTARY_PROFILE" ]; then
+if [ "$SIGN_IDENTITY" = self-signed ] || [ "$SIGN_IDENTITY" = "-" ]; then
+  if [ -n "$NOTARY_PROFILE" ]; then
+    echo 'Set LANLINK_MAC_SIGN_IDENTITY to a Developer ID Application identity'; exit 1
+  fi
+elif [ -z "$NOTARY_PROFILE" ]; then
   echo 'Set LANLINK_MAC_NOTARY_PROFILE for Developer ID builds'; exit 1
 fi
-if [ "$SIGN_IDENTITY" = "-" ] && [ -n "$NOTARY_PROFILE" ]; then
-  echo 'Set LANLINK_MAC_SIGN_IDENTITY to a Developer ID Application identity'; exit 1
+if [ "$SIGN_IDENTITY" = self-signed ]; then
+  pin="$HOME/Library/Application Support/LanLink Signing/identity"
+  if [ ! -f "$pin" ]; then
+    echo 'Run sh scripts/setup-macos-signing.sh once, or restore the original signing identity and fingerprint.' >&2
+    exit 1
+  fi
+  SIGN_IDENTITY=$(cat "$pin")
+  case "$SIGN_IDENTITY" in *[!0-9A-Fa-f]*) echo 'Invalid signing fingerprint'; exit 1;; esac
+  if [ "${#SIGN_IDENTITY}" != 40 ] || ! security find-identity -p codesigning | awk -v pin="$SIGN_IDENTITY" 'toupper($2)==toupper(pin) {found=1} END {exit !found}'; then
+    echo 'Restore the pinned LanLink certificate and private key in Keychain Access.' >&2
+    exit 1
+  fi
 fi
 case "$(uname -m)" in arm64) ARCH=arm64;; x86_64) ARCH=x64;; *) echo 'Unsupported architecture'; exit 1;; esac
 # Extract an official Node.js 22+ distribution for this Mac before building.
@@ -24,6 +38,20 @@ fi
 DEST="${LANLINK_PACKAGE_DIR:-$(pwd)/dist/LanLink-$VERSION-macos-$ARCH}"
 BUNDLE="$DEST/LanLink.app"
 if [ -e "$DEST" ]; then echo 'Build already exists'; exit 1; fi
+# Older custom runtimes can decode JPEG but lack the rawvideo encoder/muxer.
+# Check the actual BGRA output before creating a bundle or signing anything.
+if [ -z "${LANLINK_FFMPEG_DIST:-}" ]; then
+  sh scripts/build-video-macos.sh
+  LANLINK_FFMPEG_DIST="$(pwd)/.tools/video-macos-dist"
+fi
+test -x "$LANLINK_FFMPEG_DIST/bin/ffmpeg"
+test -f "$LANLINK_FFMPEG_DIST/LICENSE.txt"
+if ! "$LANLINK_FFMPEG_DIST/bin/ffmpeg" -hide_banner -loglevel error -f lavfi \
+    -i color=size=16x16 -frames:v 1 -vf scale=16:16:flags=fast_bilinear \
+    -pix_fmt bgra -c:v rawvideo -threads:v 1 -f rawvideo pipe:1 >/dev/null; then
+  echo 'FFmpeg cannot output BGRA rawvideo. Unset LANLINK_FFMPEG_DIST to rebuild the bundled runtime.' >&2
+  exit 1
+fi
 node scripts/icon.js
 node scripts/build-info.js
 sh native/macos/build.sh
@@ -45,22 +73,13 @@ cp "$LANLINK_NODE_DIST/LICENSE" "$BUNDLE/Contents/Resources/runtime/NODE-LICENSE
 if [ -n "${LANLINK_ADB_DIST:-}" ]; then
   cp -R "$LANLINK_ADB_DIST" "$BUNDLE/Contents/Resources/runtime/platform-tools"
 fi
-# Every Mac build includes the decoder required by Android H.264 video.
-if [ -z "${LANLINK_FFMPEG_DIST:-}" ]; then
-  sh scripts/build-video-macos.sh
-  LANLINK_FFMPEG_DIST="$(pwd)/.tools/video-macos-dist"
-fi
-if [ -n "${LANLINK_FFMPEG_DIST:-}" ]; then
-  test -x "$LANLINK_FFMPEG_DIST/bin/ffmpeg"
-  test -f "$LANLINK_FFMPEG_DIST/LICENSE.txt"
-  mkdir -p "$BUNDLE/Contents/Resources/runtime/video/bin"
-  cp "$LANLINK_FFMPEG_DIST/bin/ffmpeg" "$BUNDLE/Contents/Resources/runtime/video/bin/ffmpeg"
-  cp "$LANLINK_FFMPEG_DIST/LICENSE.txt" "$BUNDLE/Contents/Resources/runtime/FFMPEG-LICENSE.txt"
-  for library in "$LANLINK_FFMPEG_DIST"/lib/*.dylib; do
-    if [ -f "$library" ]; then mkdir -p "$BUNDLE/Contents/Resources/runtime/video/lib"; cp "$library" "$BUNDLE/Contents/Resources/runtime/video/lib/"; fi
-  done
-  if [ -d "$LANLINK_FFMPEG_DIST/notices" ]; then cp -R "$LANLINK_FFMPEG_DIST/notices" "$BUNDLE/Contents/Resources/runtime/video/"; fi
-fi
+mkdir -p "$BUNDLE/Contents/Resources/runtime/video/bin"
+cp "$LANLINK_FFMPEG_DIST/bin/ffmpeg" "$BUNDLE/Contents/Resources/runtime/video/bin/ffmpeg"
+cp "$LANLINK_FFMPEG_DIST/LICENSE.txt" "$BUNDLE/Contents/Resources/runtime/FFMPEG-LICENSE.txt"
+for library in "$LANLINK_FFMPEG_DIST"/lib/*.dylib; do
+  if [ -f "$library" ]; then mkdir -p "$BUNDLE/Contents/Resources/runtime/video/lib"; cp "$library" "$BUNDLE/Contents/Resources/runtime/video/lib/"; fi
+done
+if [ -d "$LANLINK_FFMPEG_DIST/notices" ]; then cp -R "$LANLINK_FFMPEG_DIST/notices" "$BUNDLE/Contents/Resources/runtime/video/"; fi
 cat > "$BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -106,6 +125,26 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
     codesign --force --sign - "$BUNDLE/Contents/Resources/runtime/video/bin/ffmpeg"
   fi
   codesign --force --sign - "$BUNDLE"
+elif [ -z "$NOTARY_PROFILE" ]; then
+  find "$BUNDLE/Contents/Resources" -type f ! -path "$bridge" -exec sh -c '
+    set -e
+    identity=$1
+    shift
+    for item do
+      case $(file -b "$item") in
+        *Mach-O*) codesign --force --timestamp=none --sign "$identity" "$item";;
+      esac
+    done
+  ' sign-resources "$SIGN_IDENTITY" {} +
+  sign_component() {
+    requirement="identifier \"$1\" and certificate leaf = H\"$SIGN_IDENTITY\""
+    codesign --force --timestamp=none --sign "$SIGN_IDENTITY" --identifier "$1" \
+      -r="designated => $requirement" "$2"
+    codesign --verify --strict -R="$requirement" "$2"
+  }
+  sign_component com.lanlink.native.bridge "$bridge"
+  sign_component com.lanlink.native "$BUNDLE"
+  codesign --verify --deep --strict "$BUNDLE"
 else
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -141,11 +180,13 @@ cp -R docs "$DEST/"
 ditto -c -k --sequesterRsrc --keepParent "$DEST" "$DEST.zip"
 ln -s /Applications "$DEST/Applications"
 hdiutil create -volname "LanLink $VERSION" -srcfolder "$DEST" -ov -format UDZO "$DEST.dmg"
-if [ "$SIGN_IDENTITY" != "-" ]; then
+if [ -n "$NOTARY_PROFILE" ]; then
   xcrun notarytool submit "$DEST.dmg" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$DEST.dmg"
   xcrun stapler validate "$DEST.dmg"
   echo "Built $BUNDLE (Developer ID signed and notarized)"
+elif [ "$SIGN_IDENTITY" != "-" ]; then
+  echo "Built $BUNDLE (self-signed $SIGN_IDENTITY, not notarized)"
 else
   echo "Built $BUNDLE (ad-hoc signed, not notarized)"
 fi

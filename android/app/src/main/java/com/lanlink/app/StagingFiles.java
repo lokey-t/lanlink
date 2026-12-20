@@ -19,6 +19,10 @@ final class StagingFiles {
   final Set<String> running=ConcurrentHashMap.newKeySet(),cancelled=ConcurrentHashMap.newKeySet(),shareRequests=ConcurrentHashMap.newKeySet();
   final Map<String,Thread> workers=new ConcurrentHashMap<>();final Map<String,BulkTransfer.Reader> readers=new ConcurrentHashMap<>();final ExecutorService transfers=Executors.newFixedThreadPool(4);
   private JSONObject preview;
+  // Receipts contain no file paths. Keep them after the user saves or removes a file.
+  private final LinkedHashMap<String,Long> pendingReceipts=new LinkedHashMap<>();
+  private final Map<String,Long> nextCheck=new HashMap<>();
+  private final SharedPreferences receiptStore;
   synchronized JSONObject applyPreview(Wire peer,JSONObject value)throws Exception{
     if(value==null||!service.group.data.optString("id").equals(value.optString("group"))||!peer.id.equals(value.optString("origin"))||service.group.excluded(peer.id)||!value.optString("id").matches("[a-fA-F0-9-]{36}")||!GroupLayout.integer(value.opt("revision"),1,System.currentTimeMillis()+86400000))throw new IOException("预传输信息无效");
     if(preview!=null&&!value.optString("group").equals(preview.optString("group")))preview=null;
@@ -29,7 +33,11 @@ final class StagingFiles {
   }
   synchronized JSONArray pending(){JSONArray result=new JSONArray();for(JSONObject r:rows.values())if(r.optString("state").equals("pending")&&!running.contains(r.optString("id")))try{result.put(new JSONObject(r.toString()));}catch(JSONException ignored){}return result;}
   synchronized void handlePending(String token,boolean accept)throws Exception{for(JSONObject r:new ArrayList<>(rows.values())){String batch=r.optJSONObject("preview")==null?r.optString("id"):r.optJSONObject("preview").optString("id");if(!batch.equals(token)||!r.optString("state").equals("pending")||running.contains(r.optString("id")))continue;String id=r.optString("id");if(accept)start(id);else{cancel(id);remove(id);}}service.updateStageNotification();}
-  StagingFiles(LinkService service){this.service=service;root=new File(service.getFilesDir(),"staging");exportRoot=new File(service.getFilesDir(),"stage-outgoing");root.mkdirs();exportRoot.mkdirs();load();}
+  StagingFiles(LinkService service){this.service=service;root=new File(service.getFilesDir(),"staging");exportRoot=new File(service.getFilesDir(),"stage-outgoing");root.mkdirs();exportRoot.mkdirs();
+    receiptStore=service.getSharedPreferences("stage-receipts",Context.MODE_PRIVATE);
+    for(Map.Entry<String,?> entry:receiptStore.getAll().entrySet())
+      if(entry.getValue() instanceof Long)pendingReceipts.put(entry.getKey(),(Long)entry.getValue());
+    load();}
   static String relative(String p)throws Exception{if(p==null||p.length()>1024||p.split("/",-1).length>32)throw new IOException("文件路径无效");for(String part:p.split("/",-1)){if(part.equals(".")||part.equals(".."))throw new IOException("文件路径无效");LinkService.safeName(part);}return p;}
   static JSONObject validate(JSONObject o)throws Exception{
     String id=o.getString("id"),name=LinkService.safeName(o.getString("name")),type=o.getString("type");if(!id.matches("[a-fA-F0-9-]{36}")||!type.equals("file")&&!type.equals("folder"))throw new IOException("暂存文件信息无效");
@@ -53,7 +61,7 @@ final class StagingFiles {
     long elapsed=android.os.SystemClock.elapsedRealtime()-row.optLong("receiveStart");
     return elapsed<300?0:Math.round(row.optLong("received")*1000.0/elapsed);
   }
-  synchronized JSONArray list(){JSONArray list=new JSONArray();List<JSONObject> sorted=new ArrayList<>(rows.values());sorted.sort((a,b)->Long.compare(b.optLong("created"),a.optLong("created")));for(JSONObject r:sorted){JSONObject o=r.optJSONObject("offer");Wire p=service.peers.get(r.optString("source"));list.put(obj("id",r.optString("id"),"name",o.optString("name"),"type",o.optString("type"),"size",o.optLong("size"),"count",o.optJSONArray("files").length(),"files",fileList(o.optJSONArray("files")),"state",r.optString("state").equals("cancelled")&&running.contains(r.optString("id"))?"stopping":r.optString("state").equals("pending")&&running.contains(r.optString("id"))?"queued":r.optString("state"),"error",r.optString("error"),"received",r.optLong("received"),"created",r.optLong("created"),"source",r.optString("source"),"bytesPerSecond",receiveRate(r),"sourceName",r.optString("sourceName"),"online",p!=null&&p.connected));}return list;}
+  synchronized JSONArray list(){JSONArray list=new JSONArray();List<JSONObject> sorted=new ArrayList<>(rows.values());sorted.sort((a,b)->Long.compare(b.optLong("created"),a.optLong("created")));for(JSONObject r:sorted){JSONObject o=r.optJSONObject("offer");Wire p=service.peers.get(r.optString("source"));list.put(obj("hidden",r.optBoolean("hidden"),"id",r.optString("id"),"name",o.optString("name"),"type",o.optString("type"),"size",o.optLong("size"),"count",o.optJSONArray("files").length(),"files",fileList(o.optJSONArray("files")),"state",r.optString("state").equals("cancelled")&&running.contains(r.optString("id"))?"stopping":r.optString("state").equals("pending")&&running.contains(r.optString("id"))?"queued":r.optString("state"),"error",r.optString("error"),"received",r.optLong("received"),"created",r.optLong("created"),"source",r.optString("source"),"bytesPerSecond",receiveRate(r),"sourceName",r.optString("sourceName"),"online",p!=null&&p.connected));}return list;}
   static JSONArray fileList(JSONArray original){JSONArray copy=new JSONArray();for(int i=0;i<original.length();i++){JSONObject f=original.optJSONObject(i);copy.put(obj("id",f.optString("id"),"name",f.optString("name"),"relative",f.optString("relative"),"size",f.optLong("size")));}return copy;}
   synchronized JSONArray outgoingList(){
     JSONArray result=new JSONArray();List<JSONObject> sorted=new ArrayList<>(exports.values());sorted.sort((a,b)->Long.compare(b.optLong("created"),a.optLong("created")));
@@ -69,6 +77,8 @@ final class StagingFiles {
     if(args.has("ephemeral")&&!args.getString("ephemeral").matches("[a-fA-F0-9-]{36}"))throw new IOException("拖动会话无效");
     if(args.has("preview")&&!applyPreview(peer,args.getJSONObject("preview")).optBoolean("current"))throw new IOException("预传输已被新的文件替换");
     for(JSONObject existing:rows.values())if(existing.getString("source").equals(peer.id)&&existing.getJSONObject("offer").getString("id").equals(offer.getString("id"))){row=existing;break;}
+    if(row==null&&pendingReceipts.getOrDefault(peer.id+":"+offer.getString("id"),0L)>System.currentTimeMillis())
+      return obj("received",true,"state","ready");
     if(row==null){if(rows.size()>=200)throw new IOException("暂存区已满，请先保存文件");String id=UUID.randomUUID().toString();row=obj("id",id,"offer",offer,"source",peer.id,"sourceName",peer.info.optString("name","设备"),"created",System.currentTimeMillis(),"state","pending","received",0);if(args.has("ephemeral"))row.put("ephemeral",args.getString("ephemeral"));if(args.has("preview"))row.put("preview",args.getJSONObject("preview"));rows.put(id,row);save();}else if(!row.getJSONObject("offer").toString().equals(offer.toString()))throw new IOException("分享项目已改变");
     if(args.has("ephemeral")){String session=args.getString("ephemeral");if(!session.matches("[a-fA-F0-9-]{36}"))throw new IOException("拖动会话无效");row.put("ephemeral",session);if(args.has("preview"))row.put("preview",args.getJSONObject("preview"));save();}
     String id=row.getString("id");if(args.optBoolean("start")&&row.optString("state").equals("ready"))notifyPeer(row,"stage-complete","");else if(args.optBoolean("start")&&(!row.optString("state").equals("cancelled")||args.optBoolean("resume")))start(id,args.optBoolean("resume"));else poll();return obj("id",id);
@@ -102,12 +112,20 @@ final class StagingFiles {
           }
         }finally{readers.remove(id);if(bulk!=null){try{if(offset==size&&!cancelled.contains(id))bulk.complete(size);}finally{bulk.close();}}}total=Math.addExact(total,size);
       }
-      service.requireClipboardPermission(service.peer(r.getString("source")));synchronized(this){checkActive(id);if(!partial.renameTo(destination))throw new IOException("无法完成接收文件");r.put("state","ready").put("received",total);save();}service.status="文件已接收到控制中心暂存区";try{service.peer(r.getString("source")).request("stage-complete",obj("id",offer.getString("id")));}catch(Exception ignored){}
+      service.requireClipboardPermission(service.peer(r.getString("source")));synchronized(this){checkActive(id);if(!partial.renameTo(destination))throw new IOException("无法完成接收文件");r.put("state","ready").put("received",total);save();}service.status="文件已接收到控制中心暂存区";
+      String source=r.getString("source"),offerId=offer.getString("id");
+      queueReceipt(source,offerId);
+      try{
+        service.peer(source).request("stage-complete",obj("id",offerId));
+        acknowledgeReceipt(source+":"+offerId);
+      }catch(Exception unavailable){
+        synchronized(this){nextCheck.remove(source+":"+offerId);}
+      }
     }catch(Exception e){delete(partial);throw e;}
   }
   synchronized void progress(JSONObject row,long bytes)throws Exception{row.put("received",bytes);}
   synchronized void expire()throws Exception{Iterator<Map.Entry<String,JSONObject>> it=exports.entrySet().iterator();while(it.hasNext()){Map.Entry<String,JSONObject> e=it.next();if(e.getValue().optLong("until")<System.currentTimeMillis()){delete(new File(exportRoot,e.getKey()));it.remove();}}save();}
-  synchronized void clearExports()throws Exception{for(String id:exports.keySet())delete(new File(exportRoot,id));exports.clear();save();}
+  synchronized void clearExports()throws Exception{pendingReceipts.clear();nextCheck.clear();receiptStore.edit().clear().apply();for(String id:exports.keySet())delete(new File(exportRoot,id));exports.clear();save();}
   void share(Wire peer,List<Uri> uris)throws Exception{share(peer,uris,UUID.randomUUID().toString());}
   void share(Wire peer,List<Uri> uris,String requestId)throws Exception{
     if(!shareRequests.add(requestId))return;
@@ -127,9 +145,31 @@ final class StagingFiles {
   synchronized void pruneExports()throws Exception{Iterator<Map.Entry<String,JSONObject>> it=exports.entrySet().iterator();while(exports.size()>=200&&it.hasNext()){Map.Entry<String,JSONObject> row=it.next();if(Arrays.asList("completed","failed","cancelled").contains(row.getValue().optString("state"))){delete(new File(exportRoot,row.getKey()));it.remove();}}}
   void retryOutgoing(String id)throws Exception{offerOutgoing(id,true);}
   void offerOutgoing(String id,boolean resume)throws Exception{
-    JSONObject row;Wire peer;synchronized(this){row=exports.get(id);if(row==null){if(!resume)return;throw new IOException("发送记录不存在");}if(row.optString("state").equals("completed")||row.optString("state").equals("cancelled")&&!resume)return;peer=service.peer(row.getString("target"));row.put("state","queued").put("error","").put("received",0);save();}
-    try{service.requireClipboardPermission(peer);peer.request("stage-offer",obj("offer",row.getJSONObject("offer"),"start",true,"resume",resume));}
-    catch(Exception failure){synchronized(this){if(!row.optString("state").equals("completed")&&!row.optString("state").equals("cancelled")){row.put("state","failed").put("error",String.valueOf(failure.getMessage()));save();}}throw failure;}
+    JSONObject row;
+    synchronized(this){
+      row=exports.get(id);
+      if(row==null){if(!resume)return;throw new IOException("发送记录不存在");}
+      if(row.optString("state").equals("completed")||row.optString("state").equals("cancelled")&&!resume)return;
+      row.put("state","queued").put("error","").put("received",0);
+    }
+    try{
+      Wire peer;
+      synchronized(this){
+        if(exports.get(id)!=row||!"queued".equals(row.optString("state")))return;
+        peer=service.peer(row.getString("target"));
+        save();
+      }
+      service.requireClipboardPermission(peer);
+      JSONObject reply=peer.request("stage-offer",obj("offer",row.getJSONObject("offer"),"start",true,"resume",resume));
+      if("ready".equals(reply.optString("state")))complete(peer,id);
+    }catch(Exception failure){
+      synchronized(this){
+        if(exports.get(id)==row&&"queued".equals(row.optString("state"))){
+          row.put("state","failed").put("error",String.valueOf(failure.getMessage()));save();
+        }
+      }
+      throw failure;
+    }
   }
   void cancelOutgoing(String id)throws Exception{JSONObject row;synchronized(this){row=exports.get(id);if(row==null)return;if(row.optString("state").equals("completed"))return;row.put("state","cancelled").put("error","");save();}service.jobs.execute(()->{try{service.peer(row.optString("target")).request("stage-cancel",obj("id",id));}catch(Exception ignored){}});}
   synchronized void removeOutgoing(String id)throws Exception{JSONObject r=exports.get(id);if(r==null)return;if(Arrays.asList("preparing","queued","sending").contains(r.optString("state")))throw new IOException("请先取消正在发送的任务");if(!r.optString("state").equals("completed"))cancelOutgoing(id);exports.remove(id);save();delete(new File(exportRoot,id));}
@@ -144,13 +184,87 @@ final class StagingFiles {
     JSONObject export; synchronized(this){export=exports.get(args.getString("offerId"));}
     if(export==null||Arrays.asList("cancelled","completed").contains(export.optString("state"))||!export.getString("target").equals(requester)||export.getLong("until")<System.currentTimeMillis()||!export.getString("group").equals(service.group.data.optString("id")))throw new IOException("文件分享已过期或未授权此设备");JSONObject offer=export.getJSONObject("offer"),f=offer.getJSONArray("files").getJSONObject(0);long offset=args.getLong("offset");if(!f.getString("id").equals(args.getString("fileId"))||offset<0||offset>f.getLong("size"))throw new IOException("文件范围无效");File file=new File(new File(exportRoot,offer.getString("id")),offer.getString("name"));if(file.length()!=f.getLong("size"))throw new IOException("源文件已变化");try(RandomAccessFile in=new RandomAccessFile(file,"r")){in.seek(offset);byte[] data=new byte[(int)Math.min(LinkService.fileChunkLimit(args),f.getLong("size")-offset)];in.readFully(data);synchronized(this){if(!export.optString("state").equals("completed")&&!export.optString("state").equals("cancelled"))export.put("state","sending").put("received",Math.max(export.optLong("received"),offset+data.length));}return data;}
   }
+  synchronized void deleteRecord(JSONObject entry,boolean erase)throws Exception{
+    String id=entry.getString("id");
+    if(entry.has("targetName")){removeOutgoing(id);return;}
+    JSONObject row=rows.get(id);
+    if(row==null)return;
+    if(!row.optString("state").equals(entry.optString("state")))throw new IOException("文件状态已改变，请刷新后重试");
+    if(erase||!"ready".equals(row.optString("state"))){remove(id);return;}
+    row.put("hidden",true);
+    try{save();}catch(Exception ex){row.remove("hidden");throw ex;}
+  }
   synchronized void remove(String id)throws Exception{if(!rows.containsKey(id))return;if(running.contains(id))throw new IOException("传输正在停止，请稍后删除");rows.remove(id);cancelled.remove(id);save();delete(new File(root,id));delete(new File(root,id+".part"));}
   synchronized JSONObject retract(Wire peer,String session)throws Exception{Iterator<JSONObject> it=rows.values().iterator();while(it.hasNext()){JSONObject r=it.next();if(r.optString("source").equals(peer.id)&&r.optString("ephemeral").equals(session)&&r.optString("state").equals("pending")&&!running.contains(r.optString("id")))it.remove();}save();return obj();}
   synchronized JSONObject available(Wire peer,String id){JSONObject r=exports.get(id);return obj("available",r!=null&&r.optString("target").equals(peer.id)&&!Arrays.asList("cancelled","completed").contains(r.optString("state"))&&r.optLong("until")>System.currentTimeMillis()&&r.optString("group").equals(service.group.data.optString("id"))&&new File(new File(exportRoot,id),r.optJSONObject("offer").optString("name")).isFile());}
-  synchronized JSONObject complete(Wire peer,String id)throws Exception{JSONObject r=exports.get(id);if(r!=null&&r.optString("target").equals(peer.id)){r.put("state","completed").put("received",r.getJSONObject("offer").optLong("size")).put("error","");save();delete(new File(exportRoot,id));service.status="文件已发送到 "+r.optString("targetName","设备");}return obj();}
+  synchronized JSONObject complete(Wire peer,String id)throws Exception{JSONObject r=exports.get(id);if(r!=null&&r.optString("target").equals(peer.id)&&!"completed".equals(r.optString("state"))){r.put("state","completed").put("received",r.getJSONObject("offer").optLong("size")).put("error","");save();delete(new File(exportRoot,id));service.status="文件已发送到 "+r.optString("targetName","设备");}return obj();}
   synchronized JSONObject begin(Wire peer,String id,boolean resume)throws Exception{JSONObject row=exports.get(id);if(row!=null&&row.optString("target").equals(peer.id)&&row.optString("state").equals("cancelled")&&!resume)throw new IOException("发送已取消，请手动重新传输");if(row==null||!row.optString("target").equals(peer.id)||row.optString("state").equals("completed")||row.optLong("until")<System.currentTimeMillis()||!row.optString("group").equals(service.group.data.optString("id"))||!new File(new File(exportRoot,id),row.getJSONObject("offer").getString("name")).isFile())throw new IOException("源文件已删除或分享已结束");row.put("started",true).put("state","sending").put("error","");save();return obj();}
   volatile boolean polling;
-  void poll(){if(polling)return;polling=true;service.jobs.execute(()->{try{List<JSONObject> pending=new ArrayList<>();synchronized(this){for(JSONObject r:rows.values())if(r.has("ephemeral")&&r.optString("state").equals("pending")&&!running.contains(r.optString("id")))pending.add(r);}for(JSONObject r:pending){boolean available=false;try{available=service.peer(r.getString("source")).request("stage-status",obj("id",r.getJSONObject("offer").getString("id"))).optBoolean("available");}catch(Exception ignored){}if(!available)synchronized(this){if(r.optString("state").equals("pending")&&!running.contains(r.optString("id"))){rows.remove(r.optString("id"));save();}}}}catch(Exception ignored){}finally{polling=false;}});}
+  synchronized void queueReceipt(String source,String id){
+    String key=source+":"+id;
+    long until=System.currentTimeMillis()+7L*86400000;
+    pendingReceipts.put(key,until);
+    nextCheck.put(key,android.os.SystemClock.elapsedRealtime()+30000);
+    SharedPreferences.Editor edit=receiptStore.edit().putLong(key,until);
+    while(pendingReceipts.size()>200){
+      String oldest=pendingReceipts.keySet().iterator().next();
+      pendingReceipts.remove(oldest);edit.remove(oldest);
+    }
+    edit.apply();
+  }
+  synchronized void acknowledgeReceipt(String key){
+    nextCheck.remove(key);
+    pendingReceipts.remove(key);
+    receiptStore.edit().remove(key).apply();
+  }
+  synchronized JSONObject receipt(Wire peer,String id){
+    if(pendingReceipts.getOrDefault(peer.id+":"+id,0L)>System.currentTimeMillis())return obj("received",true,"state","ready");
+    for(JSONObject row:rows.values())
+      if(peer.id.equals(row.optString("source"))&&id.equals(row.optJSONObject("offer").optString("id")))
+        return obj("received",true,"state",row.optString("state"));
+    return obj("received",false);
+  }
+  // Bound background traffic and never wait for a network response under the staging lock.
+  private synchronized void reconcileTransfers(){
+    long now=android.os.SystemClock.elapsedRealtime();
+    nextCheck.keySet().removeIf(key->!pendingReceipts.containsKey(key)&&!exports.containsKey(key));
+    int budget=4;
+    for(Iterator<Map.Entry<String,Long>> it=pendingReceipts.entrySet().iterator();it.hasNext();){
+      Map.Entry<String,Long> entry=it.next();
+      String key=entry.getKey();
+      int sep=key.lastIndexOf(':');
+      if(sep<1||entry.getValue()<=System.currentTimeMillis()){
+        it.remove();receiptStore.edit().remove(key).apply();continue;
+      }
+      Wire peer=service.peers.get(key.substring(0,sep));
+      if(peer==null||nextCheck.getOrDefault(key,0L)>now)continue;
+      nextCheck.put(key,now+30000);
+      service.jobs.execute(()->{
+        try{
+          peer.request("stage-complete",obj("id",key.substring(sep+1)));
+          acknowledgeReceipt(key);
+        }catch(Exception ignored){} // Try again on a later poll.
+      });
+      if(--budget==0)break;
+    }
+    for(Map.Entry<String,JSONObject> entry:exports.entrySet()){
+      String id=entry.getKey();JSONObject row=entry.getValue();
+      if(!"sending".equals(row.optString("state"))||row.optLong("received")<row.optJSONObject("offer").optLong("size"))continue;
+      Wire peer=service.peers.get(row.optString("target"));
+      if(peer==null||nextCheck.computeIfAbsent(id,k->now+1500)>now)continue;
+      nextCheck.put(id,now+30000);
+      service.jobs.execute(()->{
+        try{
+          JSONObject reply=peer.request("stage-receipt",obj("id",id));
+          synchronized(this){
+            if("ready".equals(reply.optString("state"))&&exports.get(id)==row&&"sending".equals(row.optString("state")))complete(peer,id);
+          }
+        }catch(Exception ignored){} // Older receivers may not support receipt queries.
+      });
+      break;
+    }
+  }
+  void poll(){if(polling)return;polling=true;service.jobs.execute(()->{try{reconcileTransfers();List<JSONObject> pending=new ArrayList<>();synchronized(this){for(JSONObject r:rows.values())if(r.has("ephemeral")&&r.optString("state").equals("pending")&&!running.contains(r.optString("id")))pending.add(r);}for(JSONObject r:pending){boolean available=false;try{available=service.peer(r.getString("source")).request("stage-status",obj("id",r.getJSONObject("offer").getString("id"))).optBoolean("available");}catch(Exception ignored){}if(!available)synchronized(this){if(r.optString("state").equals("pending")&&!running.contains(r.optString("id"))){rows.remove(r.optString("id"));save();}}}}catch(Exception ignored){}finally{polling=false;}});}
   void close(){transfers.shutdownNow();}
   static void delete(File f)throws IOException{if(!f.exists())return;if(f.isDirectory()&&!Files.isSymbolicLink(f.toPath())){File[] children=f.listFiles();if(children!=null)for(File child:children)delete(child);}if(!f.delete())throw new IOException("无法移除暂存文件");}
   void saveFile(String id,Uri destination)throws Exception{JSONObject r=ready(id);if(!r.getJSONObject("offer").getString("type").equals("file"))throw new IOException("文件夹需要选择保存目录");JSONObject f=r.getJSONObject("offer").getJSONArray("files").getJSONObject(0);copy(file(id,f.getString("relative")),destination);remove(id);}

@@ -9,7 +9,15 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {delta,hash,reconstruct,newer,safePath} from '../src/update-package.js';
 import {buildApkDelta} from '../scripts/build-apk-delta.js';
-import {Updater,assetBytes,release,prepareUpdate,verifyMacUpdate} from '../src/updater.js';
+import {Updater,assetBytes,release,prepareUpdate,verifyMacUpdate,macUpdateRequirement} from '../src/updater.js';
+test('Mac updates retain the certificate requirement even without a Team ID',()=>{
+ const noTeam = 'TeamIdentifier=not set\n';
+ const rule = 'identifier "com.lanlink.native" and certificate leaf = H"'+ 'A'.repeat(40) +'"';
+ assert.equal(macUpdateRequirement(noTeam+'designated => '+rule),rule);
+ assert.equal(macUpdateRequirement('Signature=adhoc\n'+noTeam+'designated => cdhash H"1234"'),null);
+ assert.throws(()=>macUpdateRequirement(noTeam),/signing requirement/);
+ assert.equal(macUpdateRequirement('TeamIdentifier=ABC\ndesignated => anchor apple generic'),'anchor apple generic');
+});
 const fullAsset = {name:'full', size:16, sha256:'a'.repeat(64)};
 const fullLink = {name:'full',browser_download_url:'https://example.com/full'};
 const desktopManifest = version => ({format:1,version,targets:{'win32-x64':{full:fullAsset}}});

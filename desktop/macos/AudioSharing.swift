@@ -94,6 +94,12 @@ struct AudioSharingView: View {
                 else {
                     Text(dest.text("controller").isEmpty ? L(dest.flag("local") ? "本机" : "在线") :
                          L("被控中") + " · " + name(dest.text("controller"))).foregroundStyle(Palette.accent)
+                    if dest.flag("manageRequested") {
+                        Text(L("对方申请管理本机音频")).foregroundStyle(Palette.warning)
+                        grant(dest,"manage","允许管理本机音频").buttonStyle(.bordered)
+                    } else if let editable = dest.raw["canManage"] as? Bool {
+                        Text(L(editable ? "可管理对方音频" : "管理对方音频需对方授权")).foregroundStyle(Palette.muted)
+                    }
                     if dest.flag("microphone") { Text(L(dest.flag("micSharing") ? "麦克风共享中" : "已授权本机麦克风")).foregroundStyle(Palette.success) }
                     if dest.text("mic") != dest.id { Text(L("输入") + " → " + name(dest.text("mic"))) }
                     if dest.text("out") != dest.id { Text(L("输出") + " → " + name(dest.text("out"))) }
@@ -135,6 +141,7 @@ struct AudioSharingView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(L("音频共享")).font(.system(size: 26, weight: .semibold))
                 Text(L("拖动气泡切换设备，拖动中间手柄一起移动。点击 ··· 管理授权。"))
+                Text(L("移动其他设备的气泡时，请在那台设备的音频共享页确认申请，再重新移动。")).font(.caption).foregroundStyle(Palette.muted)
                 ForEach(rows) { row in card(row) }
                 Text(L("被控时独立记忆，退出后恢复日常设置。系统声音为同步播放。接收麦克风需安装 BlackHole 2ch 并在应用中选为输入。"))
                     .font(.caption).foregroundStyle(Palette.muted)

@@ -13,6 +13,7 @@ export class AudioSharing {
     this.sent = new WeakMap(); this.remote = new WeakMap();
     this.closed = false;
     this.onceMic = new WeakSet();
+    this.manageRequests = new WeakMap();
   }
   get me() { return this.s.config.id; }
   get controller() {
@@ -41,7 +42,9 @@ export class AudioSharing {
     const rows = [{id:this.me,name:this.s.config.name,...me,local:true,ready:true}];
     for (const [id,p] of this.s.peers) {
       const r = this.remote.get(p);
-      rows.push({id,name:p.info?.name || id,ready:!!r,...r,micSharing:this.canSend(p,"mic"), ...Object.fromEntries(grants.map(g=>[g,this.grant(id,g)]))});
+      rows.push({id,name:p.info?.name || id,ready:!!r,...r,micSharing:this.canSend(p,"mic"),
+        manageRequested:this.manageRequests.get(p)>Date.now() && !this.grant(id,'manage'),
+        ...Object.fromEntries(grants.map(g=>[g,this.grant(id,g)]))});
     }
     for (const row of rows) {
       if (!row.ready) continue;
@@ -82,10 +85,11 @@ export class AudioSharing {
       return p.request('audio-route',a);
     }
     return this.s.configure(async()=>{
-      if (peer && (!this.s.currentPeer(peer) || !this.grant(peer.remote.id,'manage'))) throw Error('请在气泡所属设备允许管理音频');
+      if (peer && !this.s.currentPeer(peer)) throw Error('设备连接已结束');
       const before=this.config, c=structuredClone(before), controller=this.controller;
       let temporaryPeer;
       if (a.owner !== this.me) throw Error('音频设备不匹配');
+      if (peer && a.grant !== undefined) throw Error('请在本机设置音频授权');
       if (!peer && grants.includes(a.grant)) {
         this.s.getPeer(a.target);
         if (!valid(a.target) || typeof a.enabled!=='boolean') throw Error('授权无效');
@@ -94,6 +98,12 @@ export class AudioSharing {
       } else {
         if (a.rev!==c.rev || a.controller!==controller) throw Error('配置已变化，请重新操作');
         if (![...kinds,'both'].includes(a.kind) || !valid(a.target)) throw Error('音频目标无效');
+        if (peer && !this.grant(peer.remote.id,'manage')) {
+          // Only the owner can approve. Never queue the attempted route for replay.
+          this.manageRequests.set(peer,Date.now()+120000);
+          this.s.emit('change');
+          throw Error(`请在「${this.s.config.name}」打开音频共享，点击「${peer.info?.name || '请求设备'}」旁的“允许管理本机音频”，再重试。`);
+        }
         const key=controller?'remote':'daily';
         const dest=a.target==='follow'?controller:a.target;
         if (!dest) throw Error('远程桌面未开启');
@@ -111,6 +121,7 @@ export class AudioSharing {
             (peer && !this.s.currentPeer(peer)))throw Error('配置已变化，请重新操作');
         return {audioSharing:c};
       });
+      if (a.grant==='manage') this.manageRequests.delete(this.s.peers.get(a.target));
       if(temporaryPeer){
         if(a.enabled && a.once===true)this.onceMic.add(temporaryPeer);
         else this.onceMic.delete(temporaryPeer);
@@ -124,6 +135,7 @@ export class AudioSharing {
     if (!this.s.currentPeer(p) || !valid(d?.mic) || !valid(d.out) ||
         !(d.controller==='' || valid(d.controller)) || !Number.isSafeInteger(d.rev)) return;
     const r={mic:d.mic,out:d.out,rev:d.rev,controller:d.controller};
+    if(typeof d.canManage==='boolean') r.canManage=d.canManage;
     for(const key of ['capture','virtual','allowMic','accept','playing','recording']) r[key]=d[key]===true;
     for(const k of kinds){
       const h=d[k+'Host'];
@@ -167,7 +179,7 @@ export class AudioSharing {
     for(const [key,h] of this.hosts)if(!this.canSend(h.p,key.split(':')[0])){this.hosts.delete(key);h.host?.close();}
     for(const [id,p] of this.s.peers){
       if(!this.s.currentPeer(p))continue;
-      const r=this.remote.get(p), route={...local,allowMic:this.grant(id,'microphone'),accept:this.accept(id)};
+      const r=this.remote.get(p), route={...local,canManage:this.grant(id,'manage'),allowMic:this.grant(id,'microphone'),accept:this.accept(id)};
       for(const k of kinds){
         const key=k+':'+id;
         if(this.canSend(p,k)&&!this.hosts.has(key))this.start(p,k,key);
@@ -193,7 +205,7 @@ export class AudioSharing {
   reset(){
     for(const h of this.hosts.values())h.host?.close();
     for(const v of this.players.values())v.abort.abort();
-    this.onceMic=new WeakSet();this.players.clear();this.hosts.clear();this.sent=new WeakMap();this.remote=new WeakMap();
+    this.manageRequests=new WeakMap();this.onceMic=new WeakSet();this.players.clear();this.hosts.clear();this.sent=new WeakMap();this.remote=new WeakMap();
   }
   close(){this.closed=true;this.reset();}
 }

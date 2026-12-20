@@ -60,6 +60,8 @@ tasks.named('preBuild').configure { dependsOn(generateBuildIdentity) }
 def generateLanguageAssets = tasks.register('generateLanguageAssets', Copy) {
     from(rootProject.file('../src/locales.json'))
     from(rootProject.file('../src/assets/adb-connect.svg'))
+    from(rootProject.file('../src/assets/file-icons.svg'))
+    from(rootProject.file('../src/assets/stage-actions.svg'))
     into(layout.buildDirectory.dir('generated/languageAssets'))
 }
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/languageAssets'))

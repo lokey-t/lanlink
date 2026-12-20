@@ -185,7 +185,7 @@ npm start
 
 脚本编译 Swift 界面、系统桥接与 Rust QUIC 库，默认从固定版本源码构建并捆绑 FFmpeg。也可通过 `LANLINK_FFMPEG_DIST` 指定已有视频运行时目录，须含 `bin/ffmpeg` 和 `LICENSE.txt`。
 
-Apple Silicon 输出：`dist/LanLink-0.93.0-macos-arm64/LanLink.app` 与 `dist/LanLink-0.93.0-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。当前脚本使用 ad-hoc 签名，未进行 Apple 开发者签名或公证。
+Apple Silicon 输出：`dist/LanLink-0.93.0-macos-arm64/LanLink.app` 与 `dist/LanLink-0.93.0-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。默认使用固定自签名，未公证。首次打包前在 Mac 上执行一次 `sh scripts/setup-macos-signing.sh`，并[备份证书和私钥](docs/updates.md#mac-signing)。
 
 </details>
 

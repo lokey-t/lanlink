@@ -10,10 +10,11 @@ import { VideoHost, VideoViewer } from '../src/video.js';
 const exe = ffmpegPath(); if (!exe) throw Error('Set LANLINK_FFMPEG to an absolute executable path');
 const encoder = await chooseEncoder(exe); if (!encoder) throw Error('No H.264 encoder');
 const peer = { remote: { id: 'video-fixture' } };
-let dimensions = [320,240];
+let dimensions = process.argv.includes('--android') && process.argv.includes('--hd') ? [1280,720] : [320,240];
+const cadence = process.argv.includes('--android') && process.argv.includes('--wide') ? 60 : 30;
 const source = (_native, _h264, emit, failure, options = {}) => {
   const [width,height]=dimensions;
-  const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=30`, '-an', '-c:v', encoder, ...encoderArgs(encoder), '-bf', '0', '-g', '30', '-b:v', String(options.bitrate || 4000000), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${cadence}`, '-vf', 'realtime', '-an', '-c:v', encoder, ...encoderArgs(encoder, options.bitrate), '-bf', '0', '-g', String(cadence), '-b:v', String(options.bitrate || 4000000), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const parser = new AnnexBParser((data, key) => emit({ data, key, codec: 'h264', width, height })); p.stdout.on('data', d => parser.push(d)); p.stderr.on('data', d => process.stderr.write(d)); p.on('error', failure);
   return { close() { p.kill(); } };
 };
@@ -21,19 +22,33 @@ const hostService=Object.assign(new EventEmitter(),{native:{},options:{host:'127
 const host = new VideoHost(hostService);
 const control = Object.assign(new EventEmitter(),{socket:{remoteAddress:'127.0.0.1'},send(){},request:async(method,args)=>method==='quicOpen'?hostService.quic.offer(peer):method==='videoOpen'?host.open(peer,args):method==='videoKeep'?host.keep(peer,args.id,args.feedback):method==='videoKey'?host.keep(peer,args.id,{needKey:true}):method==='linkPing'||method==='release'?{}:host.stop(peer,args.id)});
 let quicDir,quicClient;const viewerService={getPeer:()=>control};
+const androidQuic = process.argv.includes('--android') && process.argv.includes('--quic');
 if(process.argv.includes('--quic')){
   quicDir=await mkdtemp(path.join(os.tmpdir(),'lanlink-quic-video-'));peer.remote.id='a';control.remote={id:'b'};control.info={capabilities:{quic:1}};peer.info={capabilities:{quic:1}};Object.setPrototypeOf(peer,EventEmitter.prototype);EventEmitter.call(peer);peer.send=()=>{};
   peer.request=async()=>({});peer.socket={remoteAddress:'127.0.0.1'};
   const base=(id,p)=>({dir:path.join(quicDir,id),config:{id},group:{excluded:()=>false},peers:new Map([[p.remote.id,p]]),log(){},async returnLocal(){}});
   Object.assign(hostService,base('b',peer));hostService.handle=async(p,method,args)=>control.tcpFixture(method,args);control.tcpFixture=control.request;
+  if (androidQuic) {
+    hostService.quic = new QuicManager(hostService);
+    await hostService.quic.start();
+    await writeFile('.tools/video-test-session.json', JSON.stringify(await hostService.quic.offer(peer)));
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Android connection timeout')),8000);
+      hostService.once('change',()=>{clearTimeout(timer);resolve();});
+    });
+  } else {
   quicClient=Object.assign(new EventEmitter(),base('a',control),{options:{host:'127.0.0.1'},async handle(){return {};}});
   hostService.quic=new QuicManager(hostService);quicClient.quic=new QuicManager(quicClient);await hostService.quic.start();await quicClient.quic.start();await quicClient.quic.connect(control);if(!control.quicConn)throw Error('Native QUIC negotiation failed');control.request=control.lanRequest;viewerService.quic=quicClient.quic;
+  }
 }
 if(process.argv.includes('--rtc'))control.info={capabilities:{rtcVideo:1}};
 if (process.argv.includes('--android')) {
-  const info = await host.open(peer, { h264: true }); await writeFile('.tools/video-test-session.json', JSON.stringify(info)); console.log('Android synthetic stream ready; encoder=' + encoder);
+  const info = await host.open(peer, { h264: true, quic: androidQuic ? 1 : undefined,
+    maxBitrate: process.argv.includes('--wide') ? 20000000 : undefined });
+  if (!androidQuic) await writeFile('.tools/video-test-session.json', JSON.stringify(info));
+  console.log('Android synthetic stream ready; encoder=' + encoder);
   const keep = setInterval(() => { try { host.keep(peer, info.id); } catch {} }, 2500);
-  setTimeout(() => { clearInterval(keep); host.closeAll(); }, 90000);
+  setTimeout(async () => { clearInterval(keep); host.closeAll(); hostService.quic?.close(); if(quicDir)await rm(quicDir,{recursive:true,force:true}); }, androidQuic ? 20000 : 90000);
 } else {
   const viewer = new VideoViewer(viewerService); const times = [], start = performance.now(); let firstFrame, reduced;
   try {

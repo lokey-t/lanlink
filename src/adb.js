@@ -285,6 +285,46 @@ export class AdbManager {
       throw Error('未收到目标手机的助手确认。请核对所选调试设备，并检查手机系统是否限制 ADB 输入');
     } finally { this.busy = false; }
   }
+  supportsShake(id,peer){
+    if(this.shakeProbe?.peer!==peer||Date.now()>=this.shakeProbe.until){
+      const result=this.shakeEmulator(id,peer,true).catch(()=>false);
+      this.shakeProbe={peer,until:Date.now()+30000,result};
+    }
+    return this.shakeProbe.result;
+  }
+  async shakeEmulator(id,peer,probe=false){
+    if(this.shaking)throw Error('正在模拟摇一摇');
+    if(!probe)this.shaking=true;
+    try{
+      const exe=await this.locate();
+      if(!exe)throw Error('未找到 ADB');
+      const devices=parseDevices(await this.command(exe,['devices','-l'],3000));
+      for(const {serial,status} of devices){
+        if(status!=='device'||!/^emulator-\d+$/.test(serial)||!await this.service.links?.verifyUsb(id,serial))continue;
+        const check=()=>{
+          if(this.service.active!==id||this.service.getPeer(id)!==peer)throw Error('设备连接已改变');
+        };
+        const sensor=async (op,value)=>{
+          const response=await this.command(exe,['-s',serial,'emu','sensor',op,'acceleration',...(value?[value]:[])],1200);
+          if(!/^OK\s*$/m.test(response))throw Error('模拟器未开启加速度传感器');
+          return response;
+        };
+        check();
+        const previous=/acceleration\s*=\s*([^\r\n]+)/.exec(await sensor('get'))?.[1].trim().split(':').map(Number);
+        if(previous?.length!==3||!previous.every(Number.isFinite))throw Error('无法读取加速度传感器');
+        if(probe)return true;
+        try{
+          for(const x of [18,-18,18,-18,18,-18]){
+            check();
+            await sensor('set',x+':0:9.81');
+            await this.wait(50);
+          }
+        }finally{await sensor('set',previous.join(':'));}
+        return {};
+      }
+      throw Error('未找到与当前手机匹配的本机模拟器');
+    }finally{if(!probe)this.shaking=false;}
+  }
   async match(id) {
     const peer=this.service.getPeer(id);
     if(peer.info?.platform!=='android')throw Error('请选择组内安卓设备');

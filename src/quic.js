@@ -107,13 +107,61 @@ const inputs=p.quicRx.accept(m);if(this.service.motionInputs)await this.service.
   close(){clearInterval(this.timer);this.enabled=false;this.reset().catch(()=>{});this.native?.close();}
 }
 export class QuicVideo {
-  constructor(manager,peer,conn,channel){this.manager=manager;this.peer=peer;this.conn=conn;this.channel=channel;this.assembler={needKey:true};this.queue=new RtcFrameQueue(this.assembler);this.last=-1;this.queued=0;this.inflight=0;this.closed=false;}
-  receive(e){if(this.closed)return;const b=Buffer.from(e.data,'base64');if(b.length<16)return;const seq=e.sequence;if(seq<=this.last)return;if(this.last>=0&&seq!==this.last+1)this.assembler.needKey=true;this.last=seq;const codec=['','jpeg','h264','ping'][b[0]],key=!!b[1],width=b.readUInt16BE(2),height=b.readUInt16BE(4);
+  constructor(manager,peer,conn,channel){this.manager=manager;this.peer=peer;this.conn=conn;this.channel=channel;this.assembler={needKey:true};this.queue=new RtcFrameQueue(this.assembler);this.last=-1;this.nativeBytes=0;this.outgoing=[];this.pendingBytes=0;this.sending=false;this.closed=false;}
+  receive(e){if(this.closed)return;const b=Buffer.from(e.data,'base64');if(b.length<16)return;const seq=e.sequence;if(seq<=this.last)return;
+    if(this.last>=0&&seq!==this.last+1){
+      this.assembler.needKey=true;
+      this.lostReference=true;
+    }
+    this.last=seq;const codec=['','jpeg','h264','ping'][b[0]],key=!!b[1],width=b.readUInt16BE(2),height=b.readUInt16BE(4);
     if(!codec||width<1||height<1||width>4096||height>4096||width*height>8388608)return;if(codec==='h264'&&this.assembler.needKey&&!key){this.key();return;}if(codec!=='ping')this.assembler.needKey=false;
     this.queue.push({codec,key,width,height,time:Number(b.readBigUInt64BE(8)),data:b.subarray(16)});if(this.assembler.needKey)this.key();if(this.waiter&&this.queue.frames.length){const resolve=this.waiter;this.waiter=null;resolve(this.queue.shift());}}
-  key(){if(Date.now()-(this.keyAt||0)>500){this.keyAt=Date.now();this.onNeedKey?.();}}
-  send(frame){if(this.closed||this.inflight>=4)return false;const b=Buffer.alloc(16);b[0]=frame.codec==='h264'?2:frame.codec==='jpeg'?1:3;b[1]=frame.key?1:0;b.writeUInt16BE(frame.width,2);b.writeUInt16BE(frame.height,4);b.writeBigUInt64BE(BigInt(Math.floor(frame.time??Date.now())),8);const data=Buffer.concat([b,frame.data]);this.inflight++;this.queued+=data.length;
-    this.manager.native.call('video',{conn:this.conn,channel:this.channel,data:data.toString('base64')},3000).then(r=>{this.queued=Math.max(0,r.queued);},()=>this.onSendDrop?.()).finally(()=>{this.inflight--;});return true;}
+  key(){if(this.last>=0)this.lostReference=true;if(Date.now()-(this.keyAt||0)>500){this.keyAt=Date.now();this.onNeedKey?.();}}
+  // Sample once per keepalive. A keyframe may have cleared needKey before
+  // the poll, even though all intervening pictures were unusable.
+  stalled(received){
+    const broken=this.lostReference || (this.last>=0 && this.assembler.needKey);
+    this.lostReference=false;
+    this.lossWindows=broken && received<6 ? (this.lossWindows||0)+1 : 0;
+    return this.lossWindows>=2;
+  }
+  get queued(){return this.nativeBytes + this.pendingBytes;}
+  set queued(bytes){this.nativeBytes=bytes;}
+  send(frame){
+    if(this.closed)return false;
+    // Serialize native admission only, never wait for a network ACK. A pipe
+    // read can deliver a burst of pictures before the first callback runs.
+    if(frame.key)this.clearPending();
+    if(this.outgoing.length>=16 || this.pendingBytes && this.pendingBytes+frame.data.length>512*1024)return false;
+    const b=Buffer.alloc(16);
+    b[0]=frame.codec==='h264'?2:frame.codec==='jpeg'?1:3;
+    b[1]=frame.key?1:0;
+    b.writeUInt16BE(frame.width,2);b.writeUInt16BE(frame.height,4);
+    b.writeBigUInt64BE(BigInt(Math.floor(frame.time??Date.now())),8);
+    const data=Buffer.concat([b,frame.data]);
+    this.pendingBytes+=data.length;
+    this.outgoing.push({data,at:performance.now()});
+    if(!this.sending)void this.flushVideo();
+    return true;
+  }
+  clearPending(){this.outgoing.length=0;this.pendingBytes=0;}
+  async flushVideo(){
+    this.sending=true;
+    try{
+      while(!this.closed && this.outgoing.length){
+        const {data,at}=this.outgoing.shift();
+        this.pendingBytes-=data.length;
+        if(performance.now()-at>80)throw Error('Expired video frame');
+        const result=await this.manager.native.call('video',{conn:this.conn,channel:this.channel,data:data.toString('base64')},3000);
+        // The native reply includes the newly admitted frame. The next
+        // periodic stats update accounts for any part that actually lingers.
+        this.nativeBytes=Math.max(0,result.queued-data.length);
+      }
+    }catch{
+      this.clearPending();
+      if(!this.closed)this.onSendDrop?.();
+    }finally{this.sending=false;}
+  }
   async next(){if(this.closed)throw Error('QUIC 串流已关闭');const f=this.queue.shift();if(f)return f;if(this.assembler.needKey)this.key();return new Promise((resolve,reject)=>{const t=setTimeout(()=>{this.waiter=null;reject(Error('QUIC 等待画面超时'));},5000);this.waiter=f=>{clearTimeout(t);f?resolve(f):reject(Error('QUIC 串流已关闭'));};});}
-  close(){if(this.closed)return;this.closed=true;this.waiter?.(null);this.waiter=null;this.queue.clear();const key=this.conn+':'+this.channel;if(this.manager.videos.get(key)===this)this.manager.videos.delete(key);}
+  close(){if(this.closed)return;this.closed=true;this.clearPending();this.waiter?.(null);this.waiter=null;this.queue.clear();const key=this.conn+':'+this.channel;if(this.manager.videos.get(key)===this)this.manager.videos.delete(key);}
 }

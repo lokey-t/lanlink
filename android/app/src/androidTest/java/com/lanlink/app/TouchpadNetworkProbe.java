@@ -43,7 +43,7 @@ final class TouchpadNetworkProbe {
                         FrameLayout[] parent = {null};
                         CountDownLatch moved = new CountDownLatch(1);
                         try {
-                          service.control(p.id, true);
+                          service.controlTouchpad(p.id, true);
                           test.runOnMainSync(
                               () -> {
                                 pad[0] =

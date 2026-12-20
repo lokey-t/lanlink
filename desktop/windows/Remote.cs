@@ -5,8 +5,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
@@ -39,18 +41,154 @@ namespace LanLink.Desktop {
     void UpdateFPS(){double now=frameClock.Elapsed.TotalMilliseconds;while(displayedFrames.Count>0&&displayedFrames.Peek()<=now-1000)displayedFrames.Dequeue();fpsStat.Text=displayedFrames.Count+" fps";}
     bool restoredGeometry, loadingGeometry=true;
     Grid sidebar;Button navigationExpand;Border sidebarClip;FrameworkElement remoteCaption;
-    double sidebarExtent, sidebarBaseWidth, sidebarFrom;readonly System.Diagnostics.Stopwatch sidebarClock=new System.Diagnostics.Stopwatch();
+    double sidebarExtent, sidebarFrom;readonly System.Diagnostics.Stopwatch sidebarClock=new System.Diagnostics.Stopwatch();
     Action sidebarAnimationProbe;
     readonly System.Windows.Threading.DispatcherTimer sidebarTimer=new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render){Interval=TimeSpan.FromMilliseconds(16)};
     public bool SidebarCollapsed {get;private set;}
-    public double SavedWindowWidth {get{return Width-sidebarExtent+(SidebarCollapsed?0:64);}}
-    void ApplySidebarExtent(double extent){sidebarExtent=extent;sidebarClip.Width=extent;remoteCaption.Margin=new Thickness(18,0,10+extent,0);MinWidth=(device.Platform=="android"?270:320)+extent;Width=sidebarBaseWidth+extent;}
+    void ApplySidebarExtent(double extent){sidebarExtent=extent;sidebarClip.Width=extent;}
+    bool previewPicture, moving, keepBright;
+    readonly Dictionary<string,Button> phoneTools=new Dictionary<string,Button>();
+    readonly TextBlock toastText=VideoText("",13,"#FFFFFF");
+    readonly System.Windows.Threading.DispatcherTimer toastTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};
+    Border toast;
+    void ShowToast(string message){
+      toastText.Text=message;
+      toast.Visibility=Visibility.Visible;
+      toastTimer.Stop();toastTimer.Start();
+    }
+    internal const double BarHeight=86;
+    internal double SideWidth {get;private set;}
+    Grid viewer;
+    void SetSideWidth(double width){
+      if(width==SideWidth)return;
+      double delta=width-SideWidth;
+      SideWidth=width;
+      viewer.Margin=new Thickness(0,0,width,0);
+      MinWidth+=delta;
+      Width+=delta;
+      if(beforeZoom.HasValue){
+        var original=beforeZoom.Value;original.Width+=delta;beforeZoom=original;
+      }
+      ClampWindow();
+      PositionDock();
+    }
+    Grid sideDock;
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out SizingRect rect);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+
+    // Keep a single HWND. The bars slide behind the rounded picture frame
+    // into reserved transparent space, without resizing the video surface.
+    sealed class EdgeBar {
+      public bool Visible {get{return Crop.Visibility==Visibility.Visible;}}
+      public readonly Grid Crop;
+      readonly TranslateTransform slide=new TranslateTransform();
+      readonly FrameworkElement content;
+      readonly bool above;
+      readonly double height;
+      readonly System.Windows.Threading.DispatcherTimer hide=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(5)};
+      int revision;
+      public bool Showing {get;private set;}
+      public EdgeBar(RemoteWindow owner,FrameworkElement view,bool top){
+        above=top;height=top?38:48;content=view;
+        content.Height=height;content.IsHitTestVisible=false;
+        slide.Y=top?height:-height;
+        var panel=new Border{Background=Brushes.Black,CornerRadius=top?new CornerRadius(20,20,0,0):new CornerRadius(0,0,20,20),
+          RenderTransform=slide,Child=view,Padding=top?new Thickness(6,0,6,20):new Thickness(6,20,6,0)};
+        Crop=new Grid{Height=height+20,ClipToBounds=true,Visibility=Visibility.Collapsed,
+          VerticalAlignment=top?VerticalAlignment.Top:VerticalAlignment.Bottom};
+        panel.SizeChanged+=delegate{
+          panel.Clip=new RectangleGeometry(new Rect(0,top?0:-20,panel.ActualWidth,height+40),20,20);
+        };
+        Crop.Children.Add(panel);
+        owner.viewer.Children.Insert(0,Crop);
+        Crop.MouseEnter+=delegate{if(!owner.previewPicture)Touch();};
+        Crop.MouseMove+=delegate{if(!owner.previewPicture)Touch();};
+        Crop.PreviewMouseDown+=delegate{owner.Used();Touch();};
+        hide.Tick+=delegate{
+          if(owner.moving||owner.dragging||(Crop.IsMouseOver&&!owner.previewPicture)){Touch();return;}
+          Set(false);
+        };
+      }
+      public void Touch(){hide.Stop();if(Showing)hide.Start();}
+      public void Set(bool open,bool immediate=false){
+        if(open==Showing&&!immediate)return;
+        int token=++revision;Showing=open;content.IsHitTestVisible=open;
+        if(open){Crop.Visibility=Visibility.Visible;Touch();}else hide.Stop();
+        double to=open?0:above?height:-height;
+        var ease=new CubicEase{EasingMode=EasingMode.EaseInOut};
+        double from=slide.Y;
+        slide.BeginAnimation(TranslateTransform.YProperty,null);slide.Y=to;
+        if(immediate||!SystemParameters.ClientAreaAnimation||Math.Abs(from-to)<.1){Crop.Visibility=open?Visibility.Visible:Visibility.Collapsed;return;}
+        var motion=new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(185)){EasingFunction=ease,FillBehavior=FillBehavior.Stop};
+        motion.Completed+=delegate{if(token==revision&&!Showing)Crop.Visibility=Visibility.Collapsed;};
+        slide.BeginAnimation(TranslateTransform.YProperty,motion);
+      }
+    }
+    EdgeBar titleBar,keyBar;
+    void AnimateEdges(bool title,bool keys){
+      if(title==titleBar.Showing&&keys==keyBar.Showing)return;
+      titleBar.Set(title);keyBar.Set(keys);
+    }
+    void ResetEdges(){
+      if(titleBar!=null)titleBar.Set(false,true);
+      if(keyBar!=null)keyBar.Set(false,true);
+    }
+    void Edges(Point point){
+      if(moving||dragging||point.X<0||point.X>ActualWidth-SideWidth)return;
+      bool top=point.Y>=0&&point.Y<=(titleBar.Showing?32:22);
+      bool bottom=point.Y<=ActualHeight-BarHeight&&point.Y>=ActualHeight-BarHeight-(keyBar.Showing?32:22);
+      if(!top&&!bottom)return;
+      AnimateEdges(top||titleBar.Showing,bottom||keyBar.Showing);
+      if(top)titleBar.Touch();
+      if(bottom)keyBar.Touch();
+    }
+    void PhoneTool(StackPanel panel,string operation,string title){
+      var svg=new System.Xml.XmlDocument{XmlResolver=null};
+      svg.Load(System.IO.Path.Combine(MainWindow.Root,"src/assets/remote-"+operation+".svg"));
+      var icon=new System.Windows.Shapes.Path{Width=24,Height=24,Data=Geometry.Parse(((System.Xml.XmlElement)svg.GetElementsByTagName("path")[0]).GetAttribute("d")),
+        Stroke=Brushes.White,StrokeThickness=1.8,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round};
+      var button=MainWindow.Button("",()=>Run(async()=>{
+        if(displayActionPending)return;
+        displayActionPending=true;displayRevision++;
+        try{
+          if(!controlling)throw new Exception(Locale.T("请先开始控制"));
+          var state=operation=="keep-bright"
+            ?await main.Client.Call("remote-display",new{id=device.Id,operation=operation,enabled=!keepBright})
+            :await main.Client.Call("remote-display",new{id=device.Id,operation=operation});
+          if(!closed&&operation!="shake")ApplyPhoneDisplay(state);
+        }catch(Exception error){
+          if(!closed)ShowToast(MainWindow.DisplayError(error.Message));
+        }finally{
+          displayActionPending=false;
+          if(!closed)image.Focus();
+        }
+      }));
+      phoneTools.Add(operation,button);
+      button.Visibility=Visibility.Collapsed;
+      var indicator=new Border{Width=7,Height=7,CornerRadius=new CornerRadius(4),Background=MainWindow.Brush("#5B6BD5"),
+        HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Visibility=Visibility.Hidden};
+      var face=new Grid{Width=36,Height=32};face.Children.Add(icon);face.Children.Add(indicator);
+      button.Tag=indicator;button.Content=face;button.Width=44;button.Height=40;button.Padding=new Thickness(0);button.BorderThickness=new Thickness(0);
+      button.Background=Brushes.Transparent;
+      button.MouseEnter+=delegate{indicator.Background=MainWindow.Brush("#5B6BD5");icon.Stroke=((SolidColorBrush)MainWindow.Brush("#ECEEFC")).Color.R>128?Brushes.Black:Brushes.White;};
+      button.MouseLeave+=delegate{indicator.Background=Brushes.White;icon.Stroke=Brushes.White;};
+      ToolTipService.SetInitialShowDelay(button,550);
+      UiLocale.Bind(button,FrameworkElement.ToolTipProperty,title);
+      UiLocale.Bind(button,System.Windows.Automation.AutomationProperties.NameProperty,title);
+      panel.Children.Add(button);
+    }
     void FinishSidebarAnimation(){if(!sidebarTimer.IsEnabled)return;sidebarTimer.Stop();ApplySidebarExtent(SidebarCollapsed?0:64);}
     void ToggleSidebar() {
       if(sidebar==null)return;
+      if(SidebarCollapsed&&phoneTools.Count>0&&!phoneTools.Values.Any(b=>b.Visibility==Visibility.Visible)){
+        ShowToast(Locale.T(controlling?"手机工具暂不可用，请检查手机端版本和输入助手":"请先开始控制"));
+        Run(RefreshPhoneDisplay);
+        return;
+      }
       SidebarCollapsed=!SidebarCollapsed;
+      if(!SidebarCollapsed)SetSideWidth(64);
       sidebar.IsHitTestVisible=!SidebarCollapsed;sidebar.IsEnabled=!SidebarCollapsed;
-      sidebarTimer.Stop();sidebarBaseWidth=Width-sidebarExtent;sidebarFrom=sidebarExtent;
+      sidebarTimer.Stop();sidebarFrom=sidebarExtent;
       if(loadingGeometry)ApplySidebarExtent(SidebarCollapsed?0:64);else{sidebarClock.Restart();sidebarTimer.Start();}
       navigationExpand.ToolTip=SidebarCollapsed?Locale.T("展开侧栏"):Locale.T("收起侧栏");
       System.Windows.Automation.AutomationProperties.SetName(navigationExpand,(string)navigationExpand.ToolTip);
@@ -66,6 +204,20 @@ namespace LanLink.Desktop {
     public bool HasRightToolbar { get; private set; }
     public string DeviceId { get { return device.Id; } }
     bool resumeOnActivate;
+    readonly HashSet<int> heldButtons=new HashSet<int>();
+    Task pressReady=Task.FromResult(0);
+    async Task Press(object position,int button,Task previous){
+      await previous;
+      await ActivateForClick();
+      if(!controlling||!IsActive||closed){image.ReleaseMouseCapture();return;}
+      heldButtons.Add(button);await SendButton(position,button,true);
+    }
+    async Task ActivateForClick(){
+      if(controlling||closed||conflict||!prepared||(!resumeOnActivate&&!wantsControl))return;
+      await ResumeAfterFocus();
+      if(!controlling&&!preparing)await BeginControl();
+      if(preparing&&prepareCompletion!=null)await Task.WhenAny(prepareCompletion.Task,Task.Delay(900));
+    }
     readonly HashSet<string> forwardedKeys = new HashSet<string>();
     string inputFailure;
     Border navigationHotspot, screenFrame; StackPanel navigationKeys;
@@ -74,11 +226,51 @@ namespace LanLink.Desktop {
     int streamRevision;
     [StructLayout(LayoutKind.Sequential)] struct SizingRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
-    internal void ShowNavigationPreview() { navigationHotspot.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0) {RoutedEvent=Mouse.MouseEnterEvent}); }
-    internal void ShowMetricsPreview(){modeStat.Text=Locale.T("正在控制");codecStat.Text="H.264";fpsStat.Text="60 fps";bitrateStat.Text="8.0 Mbps";}
-    internal void VerifyFooter(){UpdateLayout();if(Math.Abs(navigationKeys.TranslatePoint(new Point(navigationKeys.ActualWidth/2,0),screenFrame).X-screenFrame.ActualWidth/2)>1)throw new Exception("Navigation must remain centered on the phone screen");if(navigationExpand.TranslatePoint(new Point(),navigationHotspot).Y<0 || Math.Abs(navigationExpand.TranslatePoint(new Point(navigationExpand.ActualWidth,0),navigationHotspot).X-navigationHotspot.ActualWidth)>1)throw new Exception("Sidebar toggle must stay at the bottom right");}
-    double[] LayoutSnapshot(){UpdateLayout();var picture=screenFrame.PointToScreen(new Point());var keys=navigationKeys.PointToScreen(new Point());var toggle=navigationExpand.PointToScreen(new Point());var caption=remoteCaption.PointToScreen(new Point(remoteCaption.ActualWidth,0));return new[]{Left,Top,Width-sidebarExtent,Height,picture.X,picture.Y,screenFrame.ActualWidth,screenFrame.ActualHeight,keys.X,keys.Y,toggle.X,toggle.Y,caption.X,caption.Y};}
-    void VerifyStableLayout(double[] before){var after=LayoutSnapshot();for(int i=0;i<before.Length;i++)if(Math.Abs(before[i]-after[i])>1)throw new Exception("Sidebar moved the window, picture or navigation: "+i+" before="+before[i]+" after="+after[i]);VerifyFooter();if(sidebarClip.PointToScreen(new Point()).X<screenFrame.PointToScreen(new Point(screenFrame.ActualWidth,0)).X-1)throw new Exception("Sidebar must never overlap the picture");}
+    internal void HidePreviewOverlays(){ResetEdges();}
+    internal void PreviewEdge(int edge){AnimateEdges(edge<0,edge>0);}
+    internal void ShowNavigationPreview() { AnimateEdges(true,true); }
+    internal void VerifyExternalBars(){
+      UpdateLayout();
+      if(!titleBar.Visible||!keyBar.Visible)throw new Exception("External bars missing");
+      var top=titleBar.Crop.PointToScreen(new Point(0,38));
+      var bottom=keyBar.Crop.PointToScreen(new Point(0,20));
+      if(top.Y>screenFrame.PointToScreen(new Point()).Y+1||bottom.Y<screenFrame.PointToScreen(new Point(0,screenFrame.ActualHeight)).Y-1)
+        throw new Exception("Remote bars cover picture");
+      if(Math.Abs(navigationKeys.TranslatePoint(new Point(navigationKeys.ActualWidth/2,0),navigationHotspot).X-navigationHotspot.ActualWidth/2)>1)
+        throw new Exception("Navigation not centered");
+    }
+    internal async Task VerifyDockAndTimeout(){
+      var area=CurrentWorkArea();
+      double x=Left,y=Top;
+      Left=area.Left;Top=area.Top;
+      await Task.Delay(120);
+      var source=PresentationSource.FromVisual(this);
+      foreach(var tool in new[]{titleBar.Crop,keyBar.Crop,sideDock})
+        if(PresentationSource.FromVisual(tool)!=source)throw new Exception("Detached remote toolbar");
+      VerifyExternalBars();
+      Left=x;Top=y;
+      titleBar.Touch();keyBar.Touch();
+      await Task.Delay(2000);
+      Edges(new Point(90,ActualHeight-BarHeight-2));
+      await Task.Delay(3800);
+      if(titleBar.Visible||!keyBar.Showing)throw new Exception("Independent five second timers failed: title="+titleBar.Showing+" open="+titleBar.Visible+" keys="+keyBar.Showing);
+      await Task.Delay(1900);
+      if(keyBar.Visible||SideWidth==0)throw new Exception("Navigation timeout changed the sidebar");
+    }
+    internal void ShowMetricsPreview(){
+      string path=Environment.GetEnvironmentVariable("LANLINK_PREVIEW_PHONE");
+      if(!string.IsNullOrEmpty(path)){
+        previewPicture=true;var sample=new BitmapImage(new Uri(path));image.Source=sample;FitScreen(sample.PixelWidth,sample.PixelHeight);
+        statusBanner.Visibility=Visibility.Collapsed;
+      }
+      modeStat.Text=Locale.T("正在控制");codecStat.Text="H.264";fpsStat.Text="60 fps";bitrateStat.Text="8.0 Mbps";}
+    internal void VerifyFooter(){
+      UpdateLayout();
+      if(navigationKeys.Children.Count!=3||titleBar.Crop.VerticalAlignment!=VerticalAlignment.Top||keyBar.Crop.VerticalAlignment!=VerticalAlignment.Bottom)
+        throw new Exception("Remote bar layout invalid");
+    }
+    double[] LayoutSnapshot(){UpdateLayout();var picture=screenFrame.PointToScreen(new Point());return new[]{Left,Top,Width-SideWidth,Height,picture.X,picture.Y,screenFrame.ActualWidth,screenFrame.ActualHeight};}
+    void VerifyStableLayout(double[] before){var after=LayoutSnapshot();for(int i=0;i<before.Length;i++)if(Math.Abs(before[i]-after[i])>1)throw new Exception("Sidebar moved the window, picture or navigation: "+i+" before="+before[i]+" after="+after[i]);VerifyFooter();if(sidebarClip.ActualWidth>64)throw new Exception("Tools must fit the edge overlay");}
     internal void CollapseForTest(){var before=LayoutSnapshot();if(!SidebarCollapsed)ToggleSidebar();if(sidebar.IsHitTestVisible || navigationExpand.Visibility!=Visibility.Visible)throw new Exception("Hidden sidebar must not receive input");VerifyStableLayout(before);}
     internal void ExpandForTest(){var before=LayoutSnapshot();navigationExpand.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));if(SidebarCollapsed || !sidebar.IsHitTestVisible)throw new Exception("Expanded sidebar must receive input");VerifyStableLayout(before);}
     internal async Task WaitSidebarForTest(){for(int i=0;i<150 && sidebarTimer.IsEnabled;i++)await Task.Delay(20);if(sidebarTimer.IsEnabled)throw new Exception("Sidebar animation timed out");UpdateLayout();}
@@ -89,8 +281,8 @@ namespace LanLink.Desktop {
       var sample = BitmapSource.Create(720,1600,96,144,PixelFormats.Bgr32,null,new byte[720*1600*4],720*4);sample.Freeze();
       image.Source=sample; FitScreen(720,1600); UpdateLayout();
       if(Math.Abs(screenFrame.ActualWidth/screenFrame.ActualHeight-720.0/1600)>.001 || Math.Abs(image.ActualHeight-screenFrame.ActualHeight)>1 || Math.Abs(image.ActualWidth-screenFrame.ActualWidth)>1) throw new Exception("Phone frame must fill the picture without letterboxing: frame="+screenFrame.ActualWidth+"x"+screenFrame.ActualHeight+" image="+image.ActualWidth+"x"+image.ActualHeight);
-      if(navigationHotspot==null || navigationKeys.Opacity!=1 || navigationHotspot.TranslatePoint(new Point(),screenFrame).Y < screenFrame.ActualHeight-1) throw new Exception("Phone navigation must remain visible below the screen");
-      if(navigationHotspot.ActualHeight != 48 || navigationKeys.Children.Count != 3 || ((Button)navigationKeys.Children[0]).ActualWidth < 64 || modeStat.ActualWidth>64) throw new Exception("Navigation and four-line metrics must fit their own areas");
+      if(titleBar.Showing||keyBar.Showing)throw new Exception("Bars must start retracted");
+      if(navigationKeys.Children.Count!=3||((Button)navigationKeys.Children[0]).Width<64)throw new Exception("Navigation keys missing");
       var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
       double extraW=(ActualWidth-screenFrame.ActualWidth)*scale.M11, extraH=(ActualHeight-screenFrame.ActualHeight)*scale.M22;
       IntPtr memory=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SizingRect)));
@@ -100,12 +292,288 @@ namespace LanLink.Desktop {
         var r=(SizingRect)Marshal.PtrToStructure(memory,typeof(SizingRect));
         if(Math.Abs((r.Right-r.Left-extraW)/(r.Bottom-r.Top-extraH)-screenRatio)>.003) throw new Exception("Phone resize edge="+edge+" ratio="+((r.Right-r.Left-extraW)/(r.Bottom-r.Top-extraH))+" expected="+screenRatio+" extra="+extraW+","+extraH);
       } } finally {Marshal.FreeHGlobal(memory);}
-      navigationHotspot.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0) {RoutedEvent=Mouse.MouseEnterEvent});
-      if(navigationKeys.Opacity!=1) throw new Exception("Phone navigation must stay visible on hover");
-      navigationHotspot.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,0) {RoutedEvent=Mouse.MouseLeaveEvent});
-      if(navigationKeys.Opacity!=1)throw new Exception("Phone navigation must stay visible without hover");
+      Edges(new Point(90,1));if(!remoteCaption.IsHitTestVisible||navigationHotspot.IsHitTestVisible)throw new Exception("Title hover failed");
+      Edges(new Point(90,ActualHeight-BarHeight-2));if(!remoteCaption.IsHitTestVisible||!navigationHotspot.IsHitTestVisible)throw new Exception("Navigation hover failed");
+      Edges(new Point(90,ActualHeight/2));if(!remoteCaption.IsHitTestVisible||!navigationHotspot.IsHitTestVisible)throw new Exception("Bars must linger");
+      var area=CurrentWorkArea();
+      FitScreen(1080,2400);UpdateLayout();
+      double portraitWidth=Width-SideWidth,portraitHeight=Height-BarHeight;
+      Left=area.Right-Width;Top=area.Bottom-Height;FitScreen(2400,1080);UpdateLayout();
+      if(portraitHeight<area.Width-90&&(Math.Abs(Width-SideWidth-portraitHeight)>2||Math.Abs(Height-BarHeight-portraitWidth)>2))
+        throw new Exception("Rotation must swap dimensions "+portraitWidth+"x"+portraitHeight+" => "+Width+"x"+Height);
+      if(Left<area.Left-1||Top<area.Top-1||Left+Width>area.Right+1||Top+Height>area.Bottom+1)throw new Exception("Landscape phone escaped its monitor");
+      FitScreen(720,1600);UpdateLayout();
+      ToggleRemoteZoom();UpdateLayout();
+      double y=Top,h=Height;
+      AnimateEdges(true,false);AnimateEdges(false,true);ResetEdges();
+      if(Math.Abs(Top-y)>1||Math.Abs(Height-h)>1)throw new Exception("Zoomed picture moved on hover");
+      ToggleRemoteZoom();UpdateLayout();
+    }
+    // Only an explicit drag arms docking. Timers never move the video HWND.
+    readonly System.Windows.Threading.DispatcherTimer dockTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(90)};
+    readonly string dockId=Guid.NewGuid().ToString("N");
+    string dockEdge;
+    bool dragging,folded,wasNear;
+    string blockedEdge;
+    SizingRect dragStart;
+    System.Drawing.Rectangle dragArea;
+    System.Drawing.Point dragPointer, dragPosition;
+    double armAt,lastUse,renewAt;
+    Rect revealZone,markZone;
+
+    Border dockLight;
+    Popup dockMark;
+    double Now {get{return frameClock.Elapsed.TotalSeconds;}}
+    async void ReserveEdge(bool drag=false){
+      renewAt=Now+2;
+      try{
+        object rect=null;
+        if(!drag&&dockEdge!=null)rect=new{left=revealZone.Left,right=revealZone.Right,top=revealZone.Top,bottom=revealZone.Bottom};
+        await main.Client.Call("remote-dock",new{id=dockId,dragging=drag,rect=rect});
+      }catch{} // Short leases expire even if the UI or service restarts.
+    }
+    void ClearDock(){
+      dockTimer.Stop();dockEdge=blockedEdge=null;
+      if(dockMark!=null)dockMark.IsOpen=false;
+      if(dockLight!=null)dockLight.Visibility=Visibility.Collapsed;
+      ReserveEdge();
+    }
+    void BeginDrag(){
+      var hwnd=new WindowInteropHelper(this).Handle;
+      if(sidebarTimer.IsEnabled){
+        FinishSidebarAnimation();
+        if(SidebarCollapsed)SetSideWidth(0);
+      }
+      if(!GetWindowRect(hwnd,out dragStart)||!remoteCaption.CaptureMouse())return;
+      dragArea=System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+      dragPointer=System.Windows.Forms.Cursor.Position;
+      dragPosition=new System.Drawing.Point(dragStart.Left,dragStart.Top);
+      dragging=true;
+    }
+    // Calculate against the original grab point, even when the pointer has
+    // crossed onto another monitor. Exact contact has zero pressure.
+    static string ClampDrag(System.Drawing.Rectangle work,int width,int height,ref int x,ref int y){
+      int left=Math.Max(work.Left,Math.Min(x,work.Right-width));
+      int top=Math.Max(work.Top,Math.Min(y,work.Bottom-height));
+      int dx=x-left,dy=y-top;
+      x=left;y=top;
+      if(dx==0&&dy==0)return null;
+      return Math.Abs(dx)>=Math.Abs(dy)?(dx<0?"left":"right"):(dy<0?"top":"bottom");
+    }
+    void TrackPressure(string edge){
+      if(edge!=blockedEdge){
+        blockedEdge=edge;armAt=Now+2;
+        dockEdge=null;dockLight.Visibility=Visibility.Collapsed;
+      }
+      if(dragging&&edge!=null&&dockEdge==null&&Now>=armAt){
+        dockEdge=edge;SweepDock();
+      }
+    }
+    void MoveDrag(){
+      if(Mouse.LeftButton!=MouseButtonState.Pressed){EndDrag(true);return;}
+      DragTo(System.Windows.Forms.Cursor.Position);
+    }
+    void DragTo(System.Drawing.Point pointer){
+      if(!moving){
+        if(pointer==dragPointer)return;
+        moving=true;dockEdge=blockedEdge=null;dockLight.Visibility=Visibility.Collapsed;
+        ReserveEdge(true);dockTimer.Start();
+      }
+      int x=dragStart.Left+pointer.X-dragPointer.X,y=dragStart.Top+pointer.Y-dragPointer.Y;
+      string edge=ClampDrag(dragArea,dragStart.Right-dragStart.Left,dragStart.Bottom-dragStart.Top,ref x,ref y);
+      if(x!=dragPosition.X||y!=dragPosition.Y){
+        dragPosition=new System.Drawing.Point(x,y);
+        SetWindowPos(new WindowInteropHelper(this).Handle,IntPtr.Zero,x,y,0,0,0x15);
+      }
+      TrackPressure(edge);
+    }
+    void EndDrag(bool released){
+      if(!dragging)return;
+      dragging=false;
+      if(remoteCaption.IsMouseCaptured)remoteCaption.ReleaseMouseCapture();
+      if(!moving)return;
+      moving=false;blockedEdge=null;titleBar.Touch();
+      if(released&&dockEdge!=null){PositionDock();Used();}
+      else ClearDock();
+    }
+    void PositionDock(){
+      if(dockEdge==null||moving)return;
+      var area=CurrentWorkArea();
+      if(dockEdge=="left")Left=area.Left;
+      if(dockEdge=="right")Left=area.Right-Width;
+      if(dockEdge=="top")Top=area.Top;
+      if(dockEdge=="bottom")Top=area.Bottom-Height;
+      var scale=PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
+      double x=Left*scale.M11,y=Top*scale.M22,w=(Width-SideWidth)*scale.M11,h=Height*scale.M22;
+      var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
+      var work=monitor.WorkingArea;
+      var bounds=monitor.Bounds;
+      double dx=14*scale.M11,dy=14*scale.M22;
+      if(dockEdge=="left"||dockEdge=="right"){
+        y+=38*scale.M22;h-=BarHeight*scale.M22;
+        markZone=new Rect(dockEdge=="left"?work.Left:work.Right-dx,y,dx,h);
+        revealZone=dockEdge=="left"?new Rect(bounds.Left,y,work.Left+dx-bounds.Left,h):
+          new Rect(work.Right-dx,y,bounds.Right-work.Right+dx,h);
+      }else{
+        markZone=new Rect(x,dockEdge=="top"?work.Top:work.Bottom-dy,w,dy);
+        revealZone=dockEdge=="top"?new Rect(x,bounds.Top,w,work.Top+dy-bounds.Top):
+          new Rect(x,work.Bottom-dy,w,bounds.Bottom-work.Bottom+dy);
+      }
+      ReserveEdge();
+      if(folded)ShowDockMark();
+    }
+    void ShowDockMark(){
+      if(dockMark!=null)dockMark.IsOpen=false;
+      bool vertical=dockEdge=="left"||dockEdge=="right";
+      var mark=new Border{Width=vertical?4:64,Height=vertical?64:4,CornerRadius=new CornerRadius(2),
+        Background=MainWindow.Brush("#5B6BD5"),IsHitTestVisible=false};
+      dockMark=new Popup{Child=mark,Placement=PlacementMode.AbsolutePoint,AllowsTransparency=true,StaysOpen=true,IsHitTestVisible=false};
+      dockMark.Opened+=delegate{
+        var source=PresentationSource.FromVisual(mark) as HwndSource;
+        SizingRect bar;
+        if(source==null||!GetWindowRect(source.Handle,out bar))return;
+        double w=bar.Right-bar.Left,h=bar.Bottom-bar.Top;
+        double x=vertical?(dockEdge=="left"?markZone.Left:markZone.Right-w):markZone.Left+(markZone.Width-w)/2;
+        double y=!vertical?(dockEdge=="top"?markZone.Top:markZone.Bottom-h):markZone.Top+(markZone.Height-h)/2;
+        SetWindowPos(source.Handle,IntPtr.Zero,(int)x,(int)y,0,0,0x215);
+      };
+      dockMark.IsOpen=true;
+    }
+    void SweepDock(){
+      bool vertical=dockEdge=="left"||dockEdge=="right";
+      dockLight.HorizontalAlignment=vertical?(dockEdge=="left"?HorizontalAlignment.Left:HorizontalAlignment.Right):HorizontalAlignment.Stretch;
+      dockLight.VerticalAlignment=vertical?VerticalAlignment.Stretch:(dockEdge=="top"?VerticalAlignment.Top:VerticalAlignment.Bottom);
+      dockLight.Width=vertical?5:double.NaN;dockLight.Height=vertical?double.NaN:5;
+      var brush=new LinearGradientBrush{StartPoint=new Point(),EndPoint=vertical?new Point(0,1):new Point(1,0)};
+      var slide=new TranslateTransform();brush.RelativeTransform=slide;
+      brush.GradientStops.Add(new GradientStop(Colors.Transparent,0));
+      brush.GradientStops.Add(new GradientStop(Color.FromRgb(91,107,213),.36));
+      brush.GradientStops.Add(new GradientStop(Colors.White,.5));
+      brush.GradientStops.Add(new GradientStop(Color.FromRgb(91,107,213),.64));
+      brush.GradientStops.Add(new GradientStop(Colors.Transparent,1));
+      dockLight.Background=brush;dockLight.Visibility=Visibility.Visible;
+      var sweep=new DoubleAnimation(-1,1,TimeSpan.FromMilliseconds(850)){RepeatBehavior=new RepeatBehavior(2)};
+      sweep.Completed+=delegate{dockLight.Visibility=Visibility.Collapsed;};
+      slide.BeginAnimation(vertical?TranslateTransform.YProperty:TranslateTransform.XProperty,sweep);
+    }
+    void Used(){lastUse=Now;}
+    internal async Task VerifyEdgeFold(){
+      var area=CurrentWorkArea();double x=Left,y=Top;
+      var work=new System.Drawing.Rectangle(-1000,20,1000,800);
+      int px=-1000,py=20;
+      if(ClampDrag(work,400,500,ref px,ref py)!=null)throw new Exception("Contact must not dock");
+      px=-1050;py=12;
+      if(ClampDrag(work,400,500,ref px,ref py)!="left"||px!=-1000||py!=20)throw new Exception("Drag escaped monitor");
+      px=10;py=340;
+      if(ClampDrag(work,400,500,ref px,ref py)!="right"||px!=-400||py!=320)throw new Exception("Right clamp failed");
+      Left=area.Left;
+      var hwnd=new WindowInteropHelper(this).Handle;
+      dragArea=System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+      if(!GetWindowRect(hwnd,out dragStart))throw new Exception("Missing drag bounds");
+      dragPosition=new System.Drawing.Point(dragStart.Left,dragStart.Top);
+      dragPointer=dragPosition;dragging=true;
+      DragTo(new System.Drawing.Point(dragPointer.X+dragArea.Width,dragPointer.Y+dragArea.Height));
+      SizingRect actual;
+      if(!GetWindowRect(hwnd,out actual)||actual.Right!=dragArea.Right||actual.Bottom!=dragArea.Bottom)
+        throw new Exception("Remote drag escaped work area");
+      DragTo(new System.Drawing.Point(dragPointer.X-100,dragPointer.Y));
+      if(blockedEdge!="left"||dockEdge!=null)throw new Exception("Premature docking");
+      EndDrag(true);
+      armAt=Now-1;DockTick();
+      if(dockEdge!=null)throw new Exception("Dock armed after release");
+      dragging=moving=true;
+      TrackPressure("top");armAt=Now-1;TrackPressure("bottom");
+      if(dockEdge!=null)throw new Exception("Dwell carried between edges");
+      TrackPressure("left");armAt=Now-1;TrackPressure("left");
+      if(dockEdge!="left"||dockLight.Visibility!=Visibility.Visible)throw new Exception("Missing dock sweep");
+      EndDrag(true);dockTimer.Start();
+      lastUse=Now-9;CheckIdleFold(true,false);
+      if(folded||Now-lastUse>1)throw new Exception("Stationary pointer must prevent folding");
+      lastUse=Now-9;CheckIdleFold(false,false);await Task.Delay(350);
+      if(!folded||IsVisible||!dockMark.IsOpen)throw new Exception("Idle dock failed");
+      await Task.Delay(150);
+      wasNear=false;
+      CheckReveal(new Point(revealZone.Left+1,revealZone.Top+20));
+      if(folded||!IsVisible||dockMark.IsOpen||Math.Abs(Left-area.Left)>1)throw new Exception("Edge reveal failed");
+      foreach(string edge in new[]{"right","top","bottom"}){
+        dragging=moving=true;TrackPressure(edge);armAt=Now-1;TrackPressure(edge);EndDrag(true);
+        if(dockEdge!=edge)throw new Exception("Dock failed: "+edge);
+      }
+      ClearDock();Left=x;Top=y;
+      await Task.Delay(210);
+    }
+    void CheckReveal(Point point){
+      bool near=revealZone.Contains(point);
+      if(near&&!wasNear)RevealDock();
+      wasNear=near;
+    }
+    void DockTick(){
+      if(Now>=renewAt)ReserveEdge(moving);
+      if(dragging&&moving){MoveDrag();return;}
+      if(moving||dockEdge==null||WindowState!=WindowState.Normal)return;
+      var pos=System.Windows.Forms.Cursor.Position;
+      var point=new Point(pos.X,pos.Y);
+      bool near=revealZone.Contains(point);
+      if(folded){CheckReveal(point);return;}
+      CheckIdleFold(IsMouseOver,near);
+    }
+    void CheckIdleFold(bool hovering,bool near){
+      if(hovering||Mouse.Captured!=null||heldButtons.Count!=0||forwardedKeys.Count!=0||showingModeDialog||!IsEnabled){
+        Used();return;
+      }
+      if(Now-lastUse<8)return;
+      folded=true;wasNear=near;ResetEdges();
+      AnimateFold(true);
+    }
+    void AnimateFold(bool hide){
+      var root=(FrameworkElement)Content;
+      var scale=new ScaleTransform();
+      root.RenderTransformOrigin=new Point(dockEdge=="left"?0:dockEdge=="right"?1:.5,dockEdge=="top"?0:dockEdge=="bottom"?1:.5);
+      root.RenderTransform=scale;
+      var motion=new DoubleAnimation(hide?1:.02,hide?.02:1,TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation?180:0)){
+        EasingFunction=new CubicEase{EasingMode=hide?EasingMode.EaseIn:EasingMode.EaseOut}};
+      motion.Completed+=delegate{
+        if(root.RenderTransform!=scale||closed)return;
+        if(hide&&folded){Hide();ShowDockMark();}
+        root.RenderTransform=Transform.Identity;
+      };
+      scale.BeginAnimation(dockEdge=="left"||dockEdge=="right"?ScaleTransform.ScaleXProperty:ScaleTransform.ScaleYProperty,motion);
+    }
+    internal void RevealDock(){
+      if(!folded)return;
+      folded=false;if(dockMark!=null)dockMark.IsOpen=false;Used();
+      ShowActivated=false;Show();ShowActivated=true;
+
+      AnimateFold(false);
     }
     IntPtr ConstrainSize(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+      if(msg==0x0084&&WindowState==WindowState.Normal&&!dragging){ // WM_NCHITTEST
+        var p=PointFromScreen(new Point((short)lParam.ToInt64(),(short)(lParam.ToInt64()>>16)));
+        double top=titleBar.Showing?0:38,bottom=ActualHeight-(keyBar.Showing?0:48);
+        int horizontal=p.X<6?-1:p.X>=ActualWidth-SideWidth-6&&p.X<ActualWidth-SideWidth?1:0;
+        int vertical=p.Y<top+6?-1:p.Y>=bottom-6?1:0;
+        if(p.X<ActualWidth-SideWidth&&(horizontal!=0||vertical!=0)){
+          handled=true;return new IntPtr(vertical<0?(horizontal==0?12:horizontal<0?13:14):vertical>0?(horizontal==0?15:horizontal<0?16:17):horizontal<0?10:11);
+        }
+      }
+      if(msg==0x0231){
+        dragArea=System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+        moving=true;ReserveEdge(true);dockTimer.Start();
+      }
+      // The system menu also offers Move. Keep that path inside the same work area.
+      if(msg==0x0216&&moving&&!dragging){
+        var rect=(SizingRect)Marshal.PtrToStructure(lParam,typeof(SizingRect));
+        int width=rect.Right-rect.Left,height=rect.Bottom-rect.Top;
+        ClampDrag(dragArea,width,height,ref rect.Left,ref rect.Top);
+        rect.Right=rect.Left+width;rect.Bottom=rect.Top+height;
+        dockEdge=null;
+        Marshal.StructureToPtr(rect,lParam,false);handled=true;return new IntPtr(1);
+      }
+      if(msg==0x0232){
+        moving=false;ClampWindow();titleBar.Touch();
+        if(dockEdge!=null){PositionDock();Used();}else ClearDock();
+      }
+      if(msg==0x0021&&device.Platform=="android"){handled=true;return new IntPtr(1);} // WM_MOUSEACTIVATE: deliver the activating click.
       if (msg != 0x0214 || device.Platform != "android" || screenFrame == null || screenFrame.ActualWidth < 1) return IntPtr.Zero;
       var r = (SizingRect)Marshal.PtrToStructure(lParam, typeof(SizingRect));
       var scale = PresentationSource.FromVisual(this).CompositionTarget.TransformToDevice;
@@ -115,14 +583,19 @@ namespace LanLink.Desktop {
       if (edge == 3 || edge == 6) w = (h-extraH)*screenRatio+extraW; else h = (w-extraW)/screenRatio+extraH;
       if (w < MinWidth*scale.M11) { w=MinWidth*scale.M11; h=(w-extraW)/screenRatio+extraH; }
       if (h < MinHeight*scale.M22) { h=MinHeight*scale.M22; w=(h-extraH)*screenRatio+extraW; }
+      var area=System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+      double limit=Math.Min((area.Width-extraW)/screenRatio,area.Height-extraH);
+      if(h-extraH>limit){h=limit+extraH;w=limit*screenRatio+extraW;}
       if (edge == 1 || edge == 4 || edge == 7) r.Left=r.Right-(int)Math.Round(w); else r.Right=r.Left+(int)Math.Round(w);
       if (edge == 3 || edge == 4 || edge == 5) r.Top=r.Bottom-(int)Math.Round(h); else r.Bottom=r.Top+(int)Math.Round(h);
+      int dx=Math.Max(area.Left-r.Left,Math.Min(0,area.Right-r.Right)),dy=Math.Max(area.Top-r.Top,Math.Min(0,area.Bottom-r.Bottom));
+      r.Left+=dx;r.Right+=dx;r.Top+=dy;r.Bottom+=dy;
       Marshal.StructureToPtr(r,lParam,false); handled=true; return new IntPtr(1);
     }
     static bool Terminal(string error) { return error.StartsWith("CONSENT_DENIED:") || error.StartsWith("CONTROL_ENDED:") || (error.StartsWith("CONTROL_CONFLICT:") && !error.Contains("正在切换控制") && !error.Contains("正在连接该设备的画面")); }
     public RemoteWindow(MainWindow owner, Device d) {
       CompositionTarget.Rendering+=PicturePresented;fpsTimer.Tick+=delegate{UpdateFPS();};fpsTimer.Start();Closed+=delegate{fpsTimer.Stop();CompositionTarget.Rendering-=PicturePresented;};
-      SidebarCollapsed=true;main = owner; device = d; ShowInTaskbar = true; Title = Locale.T("桌面控制 · ") + d.Name; MinWidth = d.Platform=="android"?270:320; MinHeight = 360; Resources = owner.Resources; FontFamily = owner.FontFamily; Background = VideoBrush("#F5F8FE"); WindowStartupLocation = WindowStartupLocation.CenterScreen; FitScreen(d.Width, d.Height);
+      SidebarCollapsed=true;main = owner; device = d; ShowInTaskbar = true; Title = Locale.T("桌面控制 · ") + d.Name; MinWidth = d.Platform=="android"?270:320; MinHeight = 360+BarHeight; Resources = owner.Resources; FontFamily = owner.FontFamily; Background = VideoBrush("#F5F8FE"); WindowStartupLocation = WindowStartupLocation.CenterScreen; FitScreen(d.Width, d.Height);
       Action languageChanged=delegate { Title=Locale.T("桌面控制 · ")+device.Name;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");if(navigationExpand!=null){navigationExpand.ToolTip=SidebarCollapsed?Locale.T("展开侧栏"):Locale.T("收起侧栏");System.Windows.Automation.AutomationProperties.SetName(navigationExpand,(string)navigationExpand.ToolTip);} };
       Locale.Changed+=languageChanged;Closed+=delegate{Locale.Changed-=languageChanged;};
       bool phone = device.Platform == "android";
@@ -130,21 +603,89 @@ namespace LanLink.Desktop {
       // Ignore JPEG DPI/SAR metadata, which otherwise adds false letterboxing.
       if(phone) image.Stretch=Stretch.Fill;
       InputMethod.SetIsInputMethodEnabled(image,false); // Physical keys are composed by the phone's IME.
-      var shellRoot=new Grid{Margin=new Thickness(4)};shellRoot.ColumnDefinitions.Add(new ColumnDefinition());shellRoot.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});var root=new DockPanel();shellRoot.Children.Add(root);
-      var dock = new Grid{ClipToBounds=true}; WindowShell.Wrap(this, shellRoot, true, true,true,null,caption=>remoteCaption=caption);
+      var shellRoot=new Grid();var dock=new Grid{ClipToBounds=true};shellRoot.Children.Add(dock);
+      toastText.TextWrapping=TextWrapping.Wrap;toastText.TextAlignment=TextAlignment.Center;
+      toast=new Border{Child=toastText,Background=VideoBrush("#E6202C43"),CornerRadius=new CornerRadius(10),
+        HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom,MaxWidth=420,
+        Padding=new Thickness(16,10,16,10),Margin=new Thickness(14,14,14,36),Visibility=Visibility.Collapsed,IsHitTestVisible=false};
+      Panel.SetZIndex(toast,5);shellRoot.Children.Add(toast);
+      toastTimer.Tick+=delegate{toastTimer.Stop();toast.Visibility=Visibility.Collapsed;};
+      Closed+=delegate{toastTimer.Stop();};
+      dockLight=new Border{IsHitTestVisible=false,Visibility=Visibility.Collapsed};
+      shellRoot.Children.Add(dockLight);
+      dockTimer.Tick+=delegate{DockTick();};
+      PreviewKeyDown+=delegate{Used();};
+      PreviewMouseDown+=delegate{Used();};
+      PreviewMouseWheel+=delegate{Used();};
+      Closing+=delegate{ClearDock();};
+      var actions=new StackPanel{Orientation=Orientation.Horizontal};
+      navigationExpand=WindowShell.CaptionButton("expand-right","展开侧栏",ToggleSidebar,true);
+      navigationExpand.Width=28;navigationExpand.Margin=new Thickness(0);navigationExpand.Padding=new Thickness(0);
+      if(phone){
+        Button more=null;var menu=new ContextMenu();
+        Action<string,Action> add=(title,run)=>{var entry=new MenuItem{Header=Locale.T(title)};entry.Click+=delegate{run();};menu.Items.Add(entry);};
+        add("重新控制",()=>Run(RestartControl));add("停止键鼠控制，保留画面",()=>Run(Release));
+        add("粘贴共享剪贴板",()=>Run(async()=>{await main.Client.Call("paste",new{id=device.Id});}));
+        add("输入文本",TextDialog);
+        add("ADB 授权",()=>Run(async()=>{await main.Client.Call("adb-guide-open",new{id=device.Id});main.Show();main.Activate();}));
+        more=MainWindow.Button("⋯",()=>{menu.PlacementTarget=more;menu.IsOpen=true;});more.ToolTip=Locale.T("更多操作");more.Width=28;more.Foreground=Brushes.White;more.Background=Brushes.Transparent;more.BorderThickness=new Thickness(0);more.Padding=new Thickness(0);
+        actions.Children.Add(more);
+      }
+      var pictureFrame=WindowShell.Wrap(this,shellRoot,true,true,true,actions,caption=>remoteCaption=caption,true,ToggleRemoteZoom,BeginDrag);
+      System.Windows.Shell.WindowChrome.SetWindowChrome(this,null);
+      AllowsTransparency=true;Background=Brushes.Transparent;
+      Content=null;
+      viewer=new Grid();
+      pictureFrame.Margin=new Thickness(0,38,0,48);
+      viewer.Children.Add(pictureFrame);
+      var outer=new Grid();outer.Children.Add(viewer);Content=outer;
+      remoteCaption.MouseMove+=delegate{if(dragging)MoveDrag();};
+      remoteCaption.MouseLeftButtonUp+=delegate{EndDrag(true);};
+      remoteCaption.LostMouseCapture+=delegate{EndDrag(false);};
+      ((Grid)remoteCaption.Parent).Children.Remove(remoteCaption);
       var footer=new Grid();
-      var hotspot=new Border{Height=phone?48:40,Background=Brushes.Black,Child=footer};navigationHotspot=hotspot;DockPanel.SetDock(hotspot,Dock.Bottom);root.Children.Add(hotspot);root.Children.Add(dock);
-      navigationExpand=WindowShell.CaptionButton("collapse-left","收起侧栏",ToggleSidebar,true);navigationExpand.Width=28;navigationExpand.Height=40;navigationExpand.Margin=new Thickness(0);navigationExpand.Padding=new Thickness(0);navigationExpand.Background=Brushes.Transparent;navigationExpand.HorizontalAlignment=HorizontalAlignment.Right;navigationExpand.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumnSpan(navigationExpand,2);Panel.SetZIndex(navigationExpand,1);footer.Children.Add(navigationExpand);
+      navigationExpand.HorizontalAlignment=HorizontalAlignment.Right;
+      Panel.SetZIndex(navigationExpand,1);
+      footer.Children.Add(navigationExpand);
+      navigationHotspot=new Border{Height=0,ClipToBounds=true,VerticalAlignment=VerticalAlignment.Bottom,Background=Brushes.Black,Child=footer};
+      titleBar=new EdgeBar(this,remoteCaption,true);keyBar=new EdgeBar(this,navigationHotspot,false);
+
+      StateChanged+=delegate{
+        if(WindowState!=WindowState.Normal){ResetEdges();if(dockEdge!=null)ClearDock();}
+      };
+      PreviewMouseMove+=(s,e)=>{if(!previewPicture&&!moving&&e.LeftButton==MouseButtonState.Released)Edges(e.GetPosition(pictureFrame));};
+      PreviewMouseDown+=(s,e)=>{if(!previewPicture)Edges(e.GetPosition(pictureFrame));};
       var stats=new StackPanel{Width=58,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(3,8,3,6),ClipToBounds=true};
       foreach(var line in new[]{modeStat,codecStat,fpsStat,bitrateStat}){line.FontSize=10;line.TextAlignment=TextAlignment.Right;line.TextWrapping=TextWrapping.NoWrap;line.TextTrimming=TextTrimming.CharacterEllipsis;line.Margin=new Thickness(0,2,0,2);stats.Children.Add(line);}
       var statusProperty=System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock));EventHandler statusChanged=delegate{statusVersion++;modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");stats.ToolTip=status.Text; UpdateStatusBanner();};statusProperty.AddValueChanged(status,statusChanged);Closed+=delegate{statusProperty.RemoveValueChanged(status,statusChanged);};
       var bar = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment=HorizontalAlignment.Center, Margin = new Thickness(4,0,0,0) };HasRightToolbar = true;
-      sidebar=new Grid{Width=64,HorizontalAlignment=HorizontalAlignment.Right,Background=Brushes.Black};Panel.SetZIndex(sidebar,1);sidebar.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});sidebar.RowDefinitions.Add(new RowDefinition());sidebar.Children.Add(bar);Grid.SetRow(stats,1);sidebar.Children.Add(stats);sidebar.IsHitTestVisible=false;sidebar.IsEnabled=false;sidebarClip=new Border{Width=0,ClipToBounds=true,Child=sidebar,Margin=new Thickness(0,0,0,phone?48:40)};sidebar.HorizontalAlignment=HorizontalAlignment.Left;Grid.SetColumn(sidebarClip,1);shellRoot.Children.Add(sidebarClip);
+      sidebar=new Grid{Width=64,HorizontalAlignment=HorizontalAlignment.Left,Background=VideoBrush("#D9000000")};
+      sidebar.RowDefinitions.Add(new RowDefinition());sidebar.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+      bar.VerticalAlignment=VerticalAlignment.Center;bar.Margin=new Thickness(0);
+      sidebar.Children.Add(new ScrollViewer{Content=bar,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+      if(!phone){Grid.SetRow(stats,1);sidebar.Children.Add(stats);}
+      sidebar.IsHitTestVisible=false;sidebar.IsEnabled=false;
+      sidebarClip=new Border{Width=0,ClipToBounds=true,Child=sidebar,HorizontalAlignment=HorizontalAlignment.Left,
+        CornerRadius=new CornerRadius(14),Background=VideoBrush("#EE000000")};
+      sideDock=new Grid{Width=64,MaxHeight=phone?276:300,Resources=Resources};
+      sideDock.Children.Add(sidebarClip);
+      sideDock.PreviewMouseDown+=delegate{Used();};
+      sideDock.HorizontalAlignment=HorizontalAlignment.Right;
+      sideDock.Margin=new Thickness(0,38,0,48);
+      sideDock.VerticalAlignment=VerticalAlignment.Bottom;
+      SizeChanged+=delegate{sideDock.Height=Math.Max(0,ActualHeight-BarHeight);};
+      sideDock.SizeChanged+=delegate{sideDock.Clip=new RectangleGeometry(new Rect(0,0,64,sideDock.ActualHeight),16,16);};
+      outer.Children.Add(sideDock);
+      if(phone){
+        PhoneTool(bar,"lock","锁屏");PhoneTool(bar,"volume-up","音量+");PhoneTool(bar,"volume-down","音量-");
+        PhoneTool(bar,"panel","关闭屏幕亮度（触屏恢复）");PhoneTool(bar,"shake","摇一摇");
+        PhoneTool(bar,"keep-bright","点击不降低屏幕亮度");
+      }else{
       AddTool(bar, phone, "开始", "重新控制", () => Run(RestartControl));
       AddTool(bar, phone, "暂停", "停止键鼠控制，保留画面", () => Run(Release));
       AddTool(bar, phone, "粘贴", "粘贴共享剪贴板", () => Run(async () => { if (!controlling) throw new Exception(Locale.T("请先开始控制")); await main.Client.Call("paste", new { id = device.Id }); }));
       AddTool(bar, phone, "文字", "输入文本", TextDialog);
-      if (phone) AddTool(bar, true, "ADB", "从电脑为手机启用 ADB 增强控制", () => Run(async()=>{int version=sessionVersion;await main.Client.Call("adb-guide-open",new{id=device.Id});if(closed || version!=sessionVersion)return;main.Show();main.Activate();}));
+      }
       var screen = new Grid();
       if (phone) {
         var keys = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center }; navigationKeys=keys;
@@ -156,9 +697,9 @@ namespace LanLink.Desktop {
           button.Content=icon;button.Width=64;button.Height=46;button.Padding=new Thickness(0);button.Margin=new Thickness(2,0,2,0);button.Background=Brushes.Transparent;button.BorderThickness=new Thickness(0);button.ToolTip=key[2];
           System.Windows.Automation.AutomationProperties.SetName(button,key[2]);keys.Children.Add(button);NavigationKeyCount++;
         }
-        SourceInitialized += delegate { HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(ConstrainSize); };
-        StateChanged += delegate { if (WindowState == WindowState.Maximized) { WindowState = WindowState.Normal; FitScreen(screenRatio*1000,1000); } };
       }
+      SourceInitialized += delegate { HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(ConstrainSize); };
+      StateChanged += delegate { if (WindowState == WindowState.Maximized) { WindowState = WindowState.Normal; ToggleRemoteZoom(); } };
       var frame = new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(phone ? 6 : 12), Child = image, ClipToBounds = true }; screenFrame=frame; screen.Children.Add(frame); dock.Children.Add(screen);
       if (phone) {
         screen.Children.Add(CreateDisplayOverlay());
@@ -169,15 +710,40 @@ namespace LanLink.Desktop {
       var connection = new StackPanel(); status.TextWrapping=TextWrapping.Wrap;status.TextTrimming=TextTrimming.None;status.Margin=new Thickness(0,0,0,10);System.Windows.Automation.AutomationProperties.SetLiveSetting(status,System.Windows.Automation.AutomationLiveSetting.Assertive);connection.Children.Add(status);
       var recover=new StackPanel{Orientation=Orientation.Horizontal};retryControlButton=MainWindow.LButton("重试",()=>Run(RestartControl));retryControlButton.Margin=new Thickness(0,0,8,0);recover.Children.Add(retryControlButton);recover.Children.Add(MainWindow.LButton("结束",Close));connection.Children.Add(recover);
       statusBanner=new Border{Child=connection,Background=VideoBrush("#E6232934"),Padding=new Thickness(16),CornerRadius=new CornerRadius(12),Margin=new Thickness(12),VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Stretch};Panel.SetZIndex(statusBanner,3);dock.Children.Add(statusBanner);UpdateStatusBanner();
-      sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
-      Closing+=delegate{FinishSidebarAnimation();};
-      Loaded += async delegate { UpdateLayout();FitScreen(d.Width,d.Height);string file=WindowSize.RemoteFile(MainWindow.DataDir,device.Id);if(!WindowSize.RemoteCollapsed(file))ToggleSidebar();restoredGeometry=WindowSize.RestoreRemote(this,file);if(!restoredGeometry){int others=Application.Current.Windows.OfType<RemoteWindow>().Count(w=>w!=this&&w.IsLoaded);Left+=28*others;Top+=28*others;}loadingGeometry=false;WindowSize.AttachRemote(this,file); frameTask=Frames(); await frameTask; };
+      sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();if(SidebarCollapsed)SetSideWidth(0);WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
+      Closing+=delegate{ResetEdges();FinishSidebarAnimation();};
+      Loaded += async delegate { if(!loadingGeometry)return;UpdateLayout();FitScreen(d.Width,d.Height);string file=WindowSize.RemoteFile(MainWindow.DataDir,device.Id);restoredGeometry=WindowSize.RestoreRemote(this,file);if(!restoredGeometry){int others=Application.Current.Windows.OfType<RemoteWindow>().Count(w=>w!=this&&w.IsLoaded);Left+=28*others;Top+=28*others;}ClampWindow();loadingGeometry=false;WindowSize.AttachRemote(this,file); frameTask=Frames(); await frameTask; };
       Closed += async delegate { main.RemoteClosing(Completion);closed = true; wantsControl=false;sessionVersion++;pendingMove=null;try { try { await main.Client.Call("adb-guide-cancel",new {id=device.Id}); await main.Client.Call("access-cancel",new {id=device.Id}); } catch {} try { await main.Client.Call("stream-close", new { id = device.Id }); } catch { } if(prepareCompletion!=null)await prepareCompletion.Task;try{await frameTask;}catch{}await inputs;await Release(); } finally { closeCompletion.TrySetResult(null); } };
-      Deactivated += async delegate { if (controlling && !showingModeDialog) { bool resume=wantsControl;await Release();resumeOnActivate=resume;if(IsActive)await ResumeAfterFocus(); } };
-      Activated += async delegate { await ResumeAfterFocus(); };
-      image.MouseMove += delegate(object sender, MouseEventArgs e) { if (controlling) { pendingMove = Coordinates(e.GetPosition(image)); FlushMove(); } };
-      image.MouseDown += async delegate(object sender, MouseButtonEventArgs e) { if (!controlling) return; var position = Coordinates(e.GetPosition(image)); if (position == null) return; e.Handled = true; image.Focus(); image.CaptureMouse(); await SendButton(position, MouseButton(e.ChangedButton), true); };
-      image.MouseUp += async delegate(object sender, MouseButtonEventArgs e) { if (!controlling) return; e.Handled = true; await SendButton(Coordinates(e.GetPosition(image)), MouseButton(e.ChangedButton), false); image.ReleaseMouseCapture(); };
+      Deactivated += async delegate {
+        EndDrag(false);if(!previewPicture)ResetEdges();
+        if(phone){
+          pendingMove=null;image.ReleaseMouseCapture();
+          var keys=forwardedKeys.ToArray();forwardedKeys.Clear();
+          foreach(var code in keys)await Send(new{kind="key",code=code,down=false});
+          foreach(var b in heldButtons.ToArray()){heldButtons.Remove(b);await Send(new{kind="button",button=b,down=false});}
+          return;
+        }
+        if (controlling && !showingModeDialog) { bool resume=wantsControl;await Release();resumeOnActivate=resume;if(IsActive)await ResumeAfterFocus(); } };
+      Activated += async delegate {
+        foreach(var other in Application.Current.Windows.OfType<RemoteWindow>().Where(w=>w!=this&&w.controlling&&!w.showingModeDialog).ToArray()){
+          bool resume=other.wantsControl;var release=other.Release();other.resumeOnActivate=resume;await release;
+        }
+        if(IsActive)await ResumeAfterFocus();
+      };
+      image.MouseMove += delegate(object sender, MouseEventArgs e) { if (controlling&&IsActive) { pendingMove = Coordinates(e.GetPosition(image)); FlushMove(); } };
+      image.MouseDown += async delegate(object sender, MouseButtonEventArgs e) {
+        var position=Coordinates(e.GetPosition(image));if(position==null)return;
+        e.Handled=true;image.Focus();image.CaptureMouse();
+        int button=MouseButton(e.ChangedButton);
+        pressReady=Press(position,button,pressReady);
+        await pressReady;
+      };
+      image.MouseUp += async delegate(object sender, MouseButtonEventArgs e) {
+        var position=Coordinates(e.GetPosition(image));int button=MouseButton(e.ChangedButton);
+        e.Handled=true;await pressReady;
+        if(heldButtons.Remove(button))await SendButton(position,button,false);
+        image.ReleaseMouseCapture();
+      };
       image.MouseWheel += async delegate(object sender, MouseWheelEventArgs e) { if (!controlling) return; e.Handled = true; await Send(new { kind = "wheel", delta = Math.Max(-2400, Math.Min(2400, e.Delta)) }); };
       image.PreviewKeyDown += async delegate(object sender, KeyEventArgs e) {
         if (!controlling) return; e.Handled = true; var key = PhysicalKey(e);
@@ -222,6 +788,8 @@ namespace LanLink.Desktop {
     int MouseButton(System.Windows.Input.MouseButton button) { return button == System.Windows.Input.MouseButton.Right ? 2 : button == System.Windows.Input.MouseButton.Middle ? 1 : 0; }
     object Coordinates(Point p) {
       var bitmap = image.Source as BitmapSource; if (bitmap == null) return null;
+      if(device.Platform=="android"&&image.ActualWidth>0&&image.ActualHeight>0)
+        return new{kind="move",x=Math.Max(0,Math.Min(1,p.X/image.ActualWidth)),y=Math.Max(0,Math.Min(1,p.Y/image.ActualHeight))};
       double scale = Math.Min(image.ActualWidth / bitmap.PixelWidth, image.ActualHeight / bitmap.PixelHeight);
       double width = bitmap.PixelWidth * scale, height = bitmap.PixelHeight * scale, left = (image.ActualWidth - width) / 2, top = (image.ActualHeight - height) / 2;
       if (width <= 0 || height <= 0 || (!image.IsMouseCaptured && (p.X < left || p.Y < top || p.X > left + width || p.Y > top + height))) return null;
@@ -231,7 +799,7 @@ namespace LanLink.Desktop {
     void UpdateStatusBanner() {
       if(statusBanner==null)return;
       bool healthy=image.Source!=null && (status.Text.StartsWith(Locale.T("正在控制")) || status.Text.StartsWith(Locale.T("仅查看")));
-      statusBanner.Visibility=closed || string.IsNullOrWhiteSpace(status.Text) || healthy?Visibility.Collapsed:Visibility.Visible;
+      statusBanner.Visibility=previewPicture || closed || string.IsNullOrWhiteSpace(status.Text) || healthy?Visibility.Collapsed:Visibility.Visible;
       retryControlButton.IsEnabled=!preparing && !restarting;
     }
     void ShowTransientStatus(string message) {
@@ -273,6 +841,26 @@ namespace LanLink.Desktop {
     }
 
     void ApplyPhoneDisplay(object state) {
+      if(state!=null){
+        keepBright=Json.Flag(state,"keepBright");
+        bool tools=Json.Flag(state,"tools"),panel=Json.Flag(state,"panelSupported");
+        int count=0;
+        foreach(var item in phoneTools){
+          string op=item.Key;var button=item.Value;
+          bool visible=tools&&(op=="shake"?Json.Flag(state,"shakeSupported"):op=="panel"||op=="keep-bright"?panel:true);
+          button.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+          if(visible)count++;
+          bool active=op=="panel"?Json.Flag(state,"panelDark"):op=="keep-bright"&&keepBright;
+          var indicator=(Border)button.Tag;
+          if(active!=(indicator.Visibility==Visibility.Visible)){
+            indicator.Visibility=active?Visibility.Visible:Visibility.Hidden;
+            button.Background=active?VideoBrush("#5B6BD5"):Brushes.Transparent;
+            indicator.Background=button.IsMouseOver?MainWindow.Brush("#5B6BD5"):Brushes.White;
+          }
+        }
+        if(count==0&&!SidebarCollapsed)ToggleSidebar();
+        sideDock.MaxHeight=count*40+24;
+      }
       bool interactive = Json.Flag(state, "interactive"), locked = Json.Flag(state, "locked");
       bool supported = Json.Flag(state, "supported");
       if (interactive) { phoneWakeGraceUntil = 0; wakeError.Text = ""; }
@@ -297,6 +885,16 @@ namespace LanLink.Desktop {
       ApplyPhoneDisplay(asleep);
       if(lockOverlay.Visibility!=Visibility.Visible)
         throw new Exception("The next screen-off event must reopen the wake prompt");
+      if(navigationExpand.Visibility!=Visibility.Visible||phoneTools.Values.Any(b=>b.Visibility==Visibility.Visible))
+        throw new Exception("Missing capabilities must hide individual tools only");
+      navigationExpand.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      if(!SidebarCollapsed||toast.Visibility!=Visibility.Visible)throw new Exception("Unavailable tools need an inline explanation");
+      toastTimer.Stop();toast.Visibility=Visibility.Collapsed;
+      ApplyPhoneDisplay(new Dictionary<string, object>{{"tools",true},{"panelSupported",true},{"keepBright",true},{"panelDark",true}});
+      if(phoneTools["shake"].Visibility!=Visibility.Collapsed||((Border)phoneTools["panel"].Tag).Visibility!=Visibility.Visible||
+         ((Border)phoneTools["keep-bright"].Tag).Visibility!=Visibility.Visible)throw new Exception("Phone tool state missing");
+      ApplyPhoneDisplay(new Dictionary<string, object>{{"tools",true},{"panelSupported",true}});
+      if(((Border)phoneTools["keep-bright"].Tag).Visibility==Visibility.Visible)throw new Exception("Stale tool state");
       ApplyPhoneDisplay(null);
     }
 
@@ -340,20 +938,66 @@ namespace LanLink.Desktop {
         if (!closed) wakeError.Text = MainWindow.DisplayError(ex.Message);
       } finally { displayActionPending = false; }
     }
+    Rect CurrentWorkArea(){
+      var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
+      var source=PresentationSource.FromVisual(this);
+      var matrix=source==null?Matrix.Identity:source.CompositionTarget.TransformFromDevice;
+      var work=monitor.WorkingArea;
+      return new Rect(work.Left*matrix.M11,work.Top*matrix.M22,work.Width*matrix.M11,work.Height*matrix.M22);
+    }
+    Rect? beforeZoom;
+    void ToggleRemoteZoom(){
+      ResetEdges();
+      if(beforeZoom.HasValue){
+        Rect original=beforeZoom.Value;beforeZoom=null;
+        Width=original.Width;Height=original.Height;Top=original.Top;Left=original.Left;
+      }else{
+        beforeZoom=new Rect(Left,Top,Width,Height);
+        var area=CurrentWorkArea();
+        double h=area.Height-BarHeight;
+        Width=device.Platform=="android"?Math.Min(area.Width,(h-2)*screenRatio+2+SideWidth):area.Width;
+        Height=device.Platform=="android"?Math.Min(h,(Width-SideWidth-2)/screenRatio+2)+BarHeight:area.Height;
+        Left=area.Left+(area.Width-Width)/2;Top=area.Top+(area.Height-Height)/2;
+      }
+      ClampWindow();
+      PositionDock();
+    }
+    void ClampWindow(){if(IsLoaded)ClampWindow(CurrentWorkArea());}
+    void ClampWindow(Rect area){
+      if(!IsLoaded||WindowState!=WindowState.Normal)return;
+      if(device.Platform=="android"){
+        if(Width>area.Width)Height=(area.Width-SideWidth-2)/screenRatio+2+BarHeight;
+        if(Height>area.Height)Width=(area.Height-BarHeight-2)*screenRatio+2+SideWidth;
+      }
+      Width=Math.Min(Width,area.Width);Height=Math.Min(Height,area.Height);
+      if(!double.IsNaN(Left))Left=Math.Max(area.Left,Math.Min(Left,area.Right-Width));
+      if(!double.IsNaN(Top))Top=Math.Max(area.Top,Math.Min(Top,area.Bottom-Height));
+    }
     void FitScreen(double width, double height) {
       if (width < 1 || height < 1 || double.IsNaN(width) || double.IsNaN(height)) { width = 1280; height = 720; }
+      beforeZoom=null;ResetEdges();if(IsLoaded)UpdateLayout();
+      bool rotating=device.Platform=="android"&&IsLoaded&&(screenRatio>1)!=(width>height);
+      double oldWidth=Width,oldHeight=Height;
       screenRatio = width/height;
       var monitor=System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(IsLoaded?(Window)this:main).Handle);
       var source=PresentationSource.FromVisual(IsLoaded?(System.Windows.Media.Visual)this:main);var dpi=source==null?Matrix.Identity:source.CompositionTarget.TransformFromDevice;
       var work=monitor.WorkingArea;var area=new Rect(work.Left*dpi.M11,work.Top*dpi.M22,work.Width*dpi.M11,work.Height*dpi.M22);
       double defaultExtent=.8*Math.Min(monitor.Bounds.Width*dpi.M11,monitor.Bounds.Height*dpi.M22);
-      bool phone = device.Platform == "android"; double chrome = phone ? 96 : 88, horizontal = 10;
-      if(screenFrame!=null && screenFrame.ActualWidth>0) {horizontal=ActualWidth-screenFrame.ActualWidth;chrome=ActualHeight-screenFrame.ActualHeight;}
+      bool phone = device.Platform == "android"; double chrome=BarHeight+2,horizontal=SideWidth+2;
       double desiredHeight=(restoredGeometry||fitted)?Height-chrome:Math.Min(defaultExtent,area.Height-24)-chrome;
       double widthLimit=(restoredGeometry||fitted)?area.Width-24:Math.Min(area.Width-24,defaultExtent);
+      if(rotating){desiredHeight=oldWidth-horizontal;widthLimit=Math.Min(oldHeight-chrome+horizontal,area.Width);}
       double scale = Math.Min((widthLimit-horizontal) / width, Math.Min(area.Height-chrome-24,desiredHeight) / height);
-      if(phone) scale=Math.Max(scale,Math.Max((MinWidth-horizontal)/width,(MinHeight-chrome)/height));
-      Width = Math.Max(MinWidth, width * scale + horizontal); Height = Math.Max(320, height * scale + chrome);
+      if(phone){
+        MinWidth=Math.Min(270+SideWidth,area.Width-24);MinHeight=Math.Min((screenRatio>1?180:360)+BarHeight,area.Height-24);
+        double maxScale=Math.Min((area.Width-(rotating?0:24)-horizontal)/width,(area.Height-24-chrome)/height);
+        scale=Math.Min(maxScale,Math.Max(scale,Math.Max((MinWidth-horizontal)/width,(MinHeight-chrome)/height)));
+        MinHeight=Math.Min(MinHeight,height*scale+chrome);MinWidth=Math.Min(MinWidth,width*scale+horizontal);
+      }
+      Width=Math.Max(MinWidth,width*scale+horizontal);Height=Math.Max(MinHeight,height*scale+chrome);
+      if(rotating){Left+=(oldWidth-Width)/2;Top+=(oldHeight-Height)/2;}
+      ClampWindow(area);
+      PositionDock();
     }
     async Task BeginControl() {
       // The target accepts one input source and this computer drives one target
@@ -420,6 +1064,13 @@ namespace LanLink.Desktop {
           if (!legacy && !streaming) { var opened=await main.Client.Call("stream-open", new { id = device.Id, jpegOnly = jpegOnly, surface = useSurface ? surface.Name : null, audio = true }); h264Only=Json.Flag(opened,"h264Only"); streaming = true; }
           if (closed) { await main.Client.Call("stream-close", new { id = device.Id }); break; }
           if(version!=sessionVersion)continue;
+          // Leave the dispatcher available for native move/resize messages
+          // before requesting the next shared frame. Audio runs independently.
+          if(moving){
+            if(!dragging)await Task.Delay(32);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+            if(closed||version!=sessionVersion)continue;
+          }
           var frame = await main.Client.Call(streaming ? "stream-next" : "screen", new { id = device.Id });
           if(closed)break;if(version!=sessionVersion)continue;
           BitmapSource bitmap;
@@ -430,7 +1081,7 @@ namespace LanLink.Desktop {
             bitmap = Json.Flag(frame,"unchanged") ? image.Source as BitmapSource :
               await Task.Run(() => MainWindow.DecodeImage(Json.Text(frame, "data")));
           }
-          if (!closed && version==sessionVersion) { if(!Json.Flag(frame,"unchanged")){image.Source = bitmap;picturePending=bitmap!=null;} if (bitmap != null && (!fitted || Math.Abs(screenRatio - (double)bitmap.PixelWidth/bitmap.PixelHeight) > .0001)) { bool ratioChanged=Math.Abs(screenRatio-(double)bitmap.PixelWidth/bitmap.PixelHeight)>.0001;fitted=true; UpdateLayout();if(!restoredGeometry || ratioChanged)FitScreen(bitmap.PixelWidth,bitmap.PixelHeight); }
+          if (!closed && version==sessionVersion) { if(!Json.Flag(frame,"unchanged")){image.Source = bitmap;picturePending=bitmap!=null;} if (!dragging && bitmap != null && (!fitted || Math.Abs(screenRatio - (double)bitmap.PixelWidth/bitmap.PixelHeight) > .0001)) { bool ratioChanged=Math.Abs(screenRatio-(double)bitmap.PixelWidth/bitmap.PixelHeight)>.0001;fitted=true; UpdateLayout();if(!restoredGeometry || ratioChanged)FitScreen(bitmap.PixelWidth,bitmap.PixelHeight); }
             modeStat.Text=controlling?Locale.T("正在控制"):Locale.T("仅查看");codecStat.Text=streaming?(Json.Text(frame,"codec")=="h264"?"H.264":"JPEG"):Locale.T("截图");bitrateStat.Text=Json.Get(frame,"bitrate")==null?"-- Mbps":(Json.Number(frame,"bitrate",0)/1000000).ToString("0.0")+" Mbps";
             status.Text = modeStat.Text+" · "+codecStat.Text+" · "+fpsStat.Text+" · "+bitrateStat.Text;
             if(Json.Text(frame,"audioStatus")=="permission-required")status.Text+=" · "+Locale.T("请在被控设备授权共享系统声音");
@@ -482,7 +1133,7 @@ namespace LanLink.Desktop {
       await ReleaseInput();
     }
     async Task ReleaseInput() {
-      controlling=false;pendingMove=null;forwardedKeys.Clear();image.ReleaseMouseCapture();
+      controlling=false;pendingMove=null;forwardedKeys.Clear();heldButtons.Clear();image.ReleaseMouseCapture();
       try { await inputs; await main.Client.Call("release", new {id=device.Id}); } catch { }
     }
     async Task Send(object input) {

@@ -15,6 +15,18 @@ import org.json.*;
 
 /** Runs only via the disposable-emulator instrumentation runner. */
 final class StagingProbe {
+  static boolean hasStatus(View view, String status) {
+    if (view instanceof TextView && view.isShown()) {
+      String text = ((TextView) view).getText().toString();
+      return text.equals(status) || text.endsWith(" · " + status);
+    }
+    if (view instanceof ViewGroup) {
+      ViewGroup group = (ViewGroup) view;
+      for (int i = 0; i < group.getChildCount(); i++)
+        if (hasStatus(group.getChildAt(i), status)) return true;
+    }
+    return false;
+  }
   static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
   static View find(View v,String label){if(label.contentEquals(v.getContentDescription()==null?"":v.getContentDescription())||v instanceof TextView&&label.contentEquals(((TextView)v).getText()))return v;if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){View found=find(((ViewGroup)v).getChildAt(i),label);if(found!=null)return found;}return null;}
   static void page(Instrumentation test,Activity activity,String name)throws Exception{Field page=MainActivity.class.getDeclaredField("page"),selected=MainActivity.class.getDeclaredField("centerSelection");page.setAccessible(true);selected.setAccessible(true);Method render=MainActivity.class.getDeclaredMethod("renderPage");render.setAccessible(true);test.runOnMainSync(()->{try{page.set(activity,name);selected.set(activity,"");render.invoke(activity);}catch(Exception e){throw new RuntimeException(e);}});test.waitForIdleSync();}
@@ -47,11 +59,25 @@ final class StagingProbe {
           if(step.equals("retry-outgoing"))service.staging.retryOutgoing(id);
           if(step.equals("outgoing-clear")){for(JSONObject row:new ArrayList<>(service.staging.exports.values()))service.staging.removeOutgoing(row.getJSONObject("offer").getString("id"));}
           if(step.equals("partial-clean")){check(!service.staging.running.contains(id),"cancelled worker exited");check(!new File(service.staging.root,id+".part").exists(),"cancelled transfer removes partial files");JSONObject row=service.staging.rows.get(id);service.staging.accept(p,Wire.obj("offer",row.getJSONObject("offer"),"start",true));check(row.optString("state").equals("cancelled")&&!service.staging.running.contains(id),"late initial offer cannot reactivate cancelled download");}
-          if(step.equals("delete-protection")){JSONObject selected=null;JSONArray list=service.staging.list();for(int n=0;n<list.length();n++)if(list.getJSONObject(n).optString("id").equals(id))selected=list.getJSONObject(n);check(selected!=null,"ready file exists");JSONObject row=selected;Method delete=MainActivity.class.getDeclaredMethod("deleteStage",JSONObject.class);delete.setAccessible(true);test.runOnMainSync(()->{try{delete.invoke(activity,row);}catch(Exception e){throw new RuntimeException(e);}});screenshot(test,activity,"staging-delete-confirmation");check(clickSystem(test,"保留文件",5000),"unsaved deletion requires explicit confirmation with keep action");check(service.staging.ready(id)!=null,"keeping unsaved file retains its content");}
+          if(step.equals("delete-protection")){
+            JSONObject row=service.staging.ready(id);
+            check(row!=null,"ready file exists");
+            Method delete=MainActivity.class.getDeclaredMethod("confirmDeletion",List.class,boolean.class);
+            delete.setAccessible(true);
+            test.runOnMainSync(()->{
+              try{delete.invoke(activity,Collections.singletonList(row),false);}
+              catch(Exception e){throw new RuntimeException(e);}
+            });
+            screenshot(test,activity,"staging-delete-confirmation");
+            android.view.accessibility.AccessibilityNodeInfo dialog=test.getUiAutomation().getRootInActiveWindow();
+            check(button(dialog,"同时删除文件")!=null && button(dialog,"仅删除记录")!=null,"explicit file and record deletion choices");
+            check(clickSystem(test,"取消",5000),"unsaved deletion can be cancelled");
+            check(service.staging.ready(id)!=null,"cancellation retains file and record");
+          }
           if(step.equals("remove"))service.staging.remove(id);
           if(step.equals("poll"))service.staging.poll();
           if(step.equals("reload")){StagingFiles restored=new StagingFiles(service);result.put("files",restored.list());}
-          if(step.equals("sending-ui")){page(test,activity,"center");check(find(activity.getWindow().getDecorView(),"等待对方接收")!=null,"slow receiver is visibly waiting, not completed");screenshot(test,activity,"staging-sending");}
+          if(step.equals("sending-ui")){page(test,activity,"center");check(hasStatus(activity.getWindow().getDecorView(),"等待对方接收"),"slow receiver is visibly waiting, not completed");screenshot(test,activity,"staging-sending");}
           if(step.equals("ui")){page(test,activity,"center");View root=activity.getWindow().getDecorView();check(find(root,"控制中心页面")!=null,"new dock entry");check(root.findViewWithTag("control-tile-files")!=null&&root.findViewWithTag("control-tile-clipboard")!=null,"feature chooser");String title=service.staging.list().length()==0?"剪贴板":"文件暂存区";check(find(root,title)!=null,"default section based on inbox");screenshot(test,activity,"staging-"+(service.staging.list().length()==0?"empty":"files"));}
           if(step.equals("save")){JSONObject row=service.staging.ready(id);Uri output=Uri.fromFile(new File(activity.getFilesDir(),"saved-stage-probe.bin"));service.staging.saveFile(id,output);try(InputStream in=activity.getContentResolver().openInputStream(output)){result.put("sha256",Wire.hex(Wire.sha(in.readAllBytes())));}check(!service.staging.rows.containsKey(id),"successful save removes row");}
           if(step.equals("save-failure")){boolean failed=false;try{service.staging.saveFile(id,Uri.parse("content://missing-provider-test/output"));}catch(Exception expected){failed=true;}check(failed&&service.staging.ready(id)!=null,"failed save retains received file");}

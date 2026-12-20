@@ -35,6 +35,7 @@ public final class ShellChannel implements AutoCloseable {
   boolean shizukuReady() { return shizuku.ready(); }
   synchronized boolean adbAudioReady() { return select().adbAudioReady(); }
   public synchronized boolean recovering() { return select().recovering(); }
+  synchronized int toolVersion(){return select().toolVersion();}
   synchronized boolean supportsInputBatch() { return select().supportsInputBatch(); }
   static String motionLine(JSONObject message) { return ShellTransport.motionLine(message); }
   public synchronized String backend() {

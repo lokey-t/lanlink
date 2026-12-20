@@ -6,7 +6,7 @@ import {performance} from 'node:perf_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { packFrame, serverHandshake, connectVideo } from './video-wire.js';
-import { ffmpegPath, chooseEncoder, encoderArgs, AnnexBParser, createDecoder, stopVideoProcess } from './video-codec.js';
+import { ffmpegPath, chooseEncoder, encoderArgs, AvcTagParser, AnnexBParser, createDecoder, stopVideoProcess } from './video-codec.js';
 import { AdaptiveFrameRate, AdaptiveVideo, VideoFeedback, VIDEO_RATE, rateCeiling, startRate } from './adaptive-video.js';
 import {RtcVideo} from './rtc-video.js';
 import {FrameRate} from './frame-rate.js';
@@ -14,10 +14,20 @@ import {openVideoSurface} from './video-surface.js';
 import {audioAvailable, playAudio, serveAudio} from './stream-audio.js';
 const macBridge = fileURLToPath(new URL('../native/macos/LanLinkBridge', import.meta.url));
 
-async function runMacCapture(width, height, fps, bitrate, signal, emit) {
+async function runMacCapture(width, height, fps, bitrate, signal, emit, control) {
   if (signal.aborted) return;
   const child = spawn(macBridge, ['--video-capture', ...[width,height,fps,bitrate].map(String)],
-    {stdio:['ignore','pipe','ignore']});
+    {stdio:['pipe','pipe','ignore']});
+  // Keep the capture session and its last image alive across key requests.
+  // Zero means IDR. A nonzero command changes only the average bitrate.
+  child.stdin.on('error', () => { delete control.command; });
+  control.command = value => {
+    if (signal.aborted || !child.stdin.writable || child.stdin.writableNeedDrain) return false;
+    const data = Buffer.alloc(4);
+    data.writeUInt32BE(value);
+    child.stdin.write(data);
+    return true;
+  };
   const cancel = () => { void stopVideoProcess(child); };
   signal.addEventListener('abort', cancel, {once:true});
   let timer;
@@ -47,6 +57,7 @@ async function runMacCapture(width, height, fps, bitrate, signal, emit) {
       });
     });
   } finally {
+    delete control.command;
     clearTimeout(timer);
     signal.removeEventListener('abort', cancel);
     await stopVideoProcess(child);
@@ -83,7 +94,7 @@ async function runWindowsCapture(exe, args, signal, onFrame, startupMs = 0) {
         if (signal.aborted || !error) resolve(); else reject(error);
       };
       if (startupMs) timer = setTimeout(() => finish(Error(started ? 'DXGI 停止输出画面' : 'DXGI 等待首个关键帧超时')), startupMs);
-      const parser = new AnnexBParser((data, key) => {
+      const parser = new AvcTagParser((data, key) => {
         if (ended || signal.aborted || !started && !key) return;
         started = true;
         timer?.refresh();
@@ -104,12 +115,22 @@ async function runWindowsCapture(exe, args, signal, onFrame, startupMs = 0) {
   }
 }
 
+function sameCaptureRange(a,b) {
+  return [1000000,2000000,3000000,16000000].every(limit=>(a<limit)===(b<limit)) &&
+    (a>VIDEO_RATE.legacy)===(b>VIDEO_RATE.legacy);
+}
+
 export function captureVideo(native, h264, emit, failure, options = {}) {
+  const control = {};
   let stopped = false, process, timer, wake, closing;
   const abort = new AbortController();
   const pause = ms => stopped ? Promise.resolve() : new Promise(resolve => { wake=resolve;timer=setTimeout(()=>{wake=null;timer=null;resolve();},ms); });
   const task = (async () => {
-    const exe = ffmpegPath(), encoder = h264 && !native.disabled ? await chooseEncoder(exe, abort.signal) : null;
+    // Native ScreenCaptureKit doesn't depend on FFmpeg. Probe the fallback
+    // only if the native bridge actually fails.
+    const macCapture = h264 && !native.disabled && globalThis.process.platform === 'darwin' && existsSync(macBridge);
+    const exe = ffmpegPath();
+    let encoder = !macCapture && h264 && !native.disabled ? await chooseEncoder(exe, abort.signal) : null;
     if (stopped) return;
     const windows = globalThis.process.platform === 'win32';
     const dxgiCaps = windows && encoder && encoder !== 'libopenh264' && native.call
@@ -124,16 +145,18 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
     const maxSide = rate < 1000000 ? 960 : rate < 2000000 ? 1280 : rate >= 16000000 && options.maxSide >= 2560 ? 2560 : 1920;
     const scale = Math.min(1, maxSide / Math.max(originalWidth, originalHeight));
     const width = Math.max(2, Math.floor(originalWidth * scale / 2) * 2), height = Math.max(2, Math.floor(originalHeight * scale / 2) * 2);
-    if (h264 && !native.disabled && globalThis.process.platform === 'darwin' && existsSync(macBridge)) {
-      try { await runMacCapture(width, height, fps, rate, abort.signal, emit); }
+    if (macCapture) {
+      try { await runMacCapture(width, height, fps, rate, abort.signal, emit, control); }
       catch (error) { options.log?.('原生画面采集不可用，切换兼容采集：' + error.message); }
+      if (!stopped) encoder = await chooseEncoder(exe, abort.signal);
       if (stopped) return;
     }
     if (encoder && ['win32', 'darwin'].includes(globalThis.process.platform)) {
       // The rate buffer holds about four frames, so one large picture cannot
       // queue behind the link for longer than that. Above the legacy range the
       // key frame interval doubles: periodic key frames are the largest bursts.
-      const settings = targetFps => ['-c:v', encoder, ...encoderArgs(encoder, rate), '-bf', '0', '-g', String(rate > VIDEO_RATE.legacy ? targetFps * 2 : targetFps), '-b:v', String(rate), '-maxrate', String(rate), '-bufsize', String(Math.max(100000, Math.round(rate * 4 / Math.max(24, targetFps)))), '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', '-flush_packets', '1', 'pipe:1'];
+      const settings = targetFps => ['-c:v', encoder, ...encoderArgs(encoder, rate), '-bf', '0', '-g', String(rate > VIDEO_RATE.legacy ? targetFps * 2 : targetFps), '-b:v', String(rate), '-maxrate', String(rate), '-bufsize', String(Math.max(100000, Math.round(rate * 4 / Math.max(24, targetFps)))), '-bsf:v', 'h264_metadata=aud=insert',
+        ...(windows ? ['-f', 'flv', '-flvflags', 'no_duration_filesize'] : ['-f', 'h264']), '-flush_packets', '1', 'pipe:1'];
       const output = (data, key) => emit({ codec: 'h264', width, height, key, data, encoder });
       if (windows) {
         // FFmpeg's DXGI output index cannot be matched to our primary monitor
@@ -170,7 +193,7 @@ export function captureVideo(native, h264, emit, failure, options = {}) {
       while (!stopped) { const start = Date.now(); const frame = await native.call('screen',jpeg), data = Buffer.from(frame.data, 'base64'); if (!stopped) emit({ codec: 'jpeg', width: frame.width, height: frame.height, data, key: true }); await pause(Math.max(1, Math.max(50, data.length * 8000 / rate) - (Date.now() - start))); }
     }
   })(); task.catch(e => { if (!stopped) failure(e); });
-  return { close() { if (closing) return closing; stopped = true; abort.abort(); clearTimeout(timer); wake?.();wake=null;return closing=Promise.allSettled([task,stopVideoProcess(process)]); } };
+  return Object.assign(control, { close() { if (closing) return closing; stopped = true; abort.abort(); clearTimeout(timer); wake?.();wake=null;return closing=Promise.allSettled([task,stopVideoProcess(process)]); } });
 }
 
 export class VideoHost {
@@ -188,18 +211,58 @@ export class VideoHost {
     const fail = () => this.close(id);
     const startSource=(send,queued)=>{
       let waitingKey=true,blockedAt=0,h264=options.h264===true;
+      if(quicVideo)session.rtc.onSendDrop=()=>{
+        if(!this.sessions.has(id))return;
+        // A frame expired before native admission, so the receiver may see
+        // consecutive sequence numbers even though an AVC reference is missing.
+        waitingKey=true;
+        const reduced=session.adaptive.congested(queued());
+        if(reduced||Date.now()-session.keyAt>1000)session.updateSource();
+      };
       const emit=frame=>{if(!this.sessions.has(id))return;try{
-        if(frame.codec!=='ping')session.sourceReady=true;
+        if(frame.codec!=='ping' && !session.sourceReady){
+          session.sourceReady=true;
+          // Finish startup before applying the latest capture change. A stale
+          // callback must never restart a replacement or a closed session.
+          const generation=session.generation;
+          if(restartPending || settingsChanged())queueMicrotask(()=>{
+            if(generation!==session.generation || !this.sessions.has(id))return;
+            if(restartPending)session.restart();
+            else if(settingsChanged())session.updateSource(false);
+          });
+        }
+        if(frame.key)session.requestedKey=false;
         s.authorize(peer,'screen');const backlog=queued(),budget=Math.max(32768,Math.min(wide?512*1024:128*1024,session.adaptive.rate/8*.2));
-        if(backlog>budget){waitingKey=true;blockedAt||=Date.now();if(session.adaptive.congested(backlog))queueMicrotask(()=>{if(this.sessions.has(id))session.restart?.();});if(Date.now()-blockedAt>5000)fail();return;}
+        if(backlog>budget){waitingKey=true;blockedAt||=Date.now();if(session.adaptive.congested(backlog))queueMicrotask(()=>session.updateSource());if(Date.now()-blockedAt>5000)fail();return;}
         blockedAt=0;if(waitingKey&&frame.codec==='h264'&&!frame.key)return;
-        session.lastSent=Date.now();if(send(frame)===false){waitingKey=true;if(session.adaptive.congested(Math.max(backlog,128*1024)))queueMicrotask(()=>{if(this.sessions.has(id))session.restart?.();});}else if(frame.codec!=='ping')waitingKey=false;
+        session.lastSent=Date.now();if(send(frame)===false){waitingKey=true;if(session.adaptive.congested(Math.max(backlog,128*1024)))queueMicrotask(()=>session.updateSource());}else if(frame.codec!=='ping')waitingKey=false;
       }catch{fail();}};
       session.ping=()=>emit({codec:'ping',width:1,height:1,key:false,data:Buffer.alloc(0)});
+      let restartPending=false;
+      const settingsChanged=()=>session.sourceRate!==session.adaptive.rate || session.sourceFps!==session.cadence.fps;
+      session.updateSource=(needKey=true)=>{
+        // Startup already owes a keyframe. Coalesce rate/cadence changes, but
+        // never treat repeated keyframe feedback as a new capture request.
+        if(!this.sessions.has(id)||!session.sourceReady)return;
+        // Preserve the encoder only within the same resolution, cadence and
+        // H.264 profile. A second unanswered key request uses the cold path.
+        const rate=session.adaptive.rate;
+        if(session.source?.command && !session.requestedKey &&
+           session.sourceFps===session.cadence.fps && sameCaptureRange(session.sourceRate,rate)){
+          const updated=rate===session.sourceRate || session.source.command(rate);
+          if(updated && (!needKey || session.source.command(0))){
+            session.sourceRate=rate;
+            if(needKey){waitingKey=true;session.requestedKey=true;session.keyAt=Date.now();}
+            return;
+          }
+        }
+        session.restart();
+      };
       session.restart=(force=false)=>{
-        // A newly started encoder already owes the receiver a keyframe. Repeated
-        // needKey feedback must not keep cancelling it before its first image.
-        if(!this.sessions.has(id)||!force&&session.source&&!session.sourceReady)return;
+        if(!this.sessions.has(id))return;
+        if(!force && session.source && !session.sourceReady){restartPending=true;return;}
+        restartPending=false;
+        session.requestedKey=false;
         const generation=++session.generation;closeCodec(session.source,this.stopping);
         waitingKey=true;session.sourceReady=false;session.sourceRate=session.adaptive.rate;session.sourceFps=session.cadence.fps;session.keyAt=Date.now();
         session.source=(s.options.videoSource||captureVideo)(s.native,h264,frame=>{if(generation===session.generation)emit(frame);},error=>{
@@ -226,7 +289,10 @@ export class VideoHost {
     session.server.on('error', fail);
     try { await new Promise((resolve, reject) => { session.server.once('error', reject); session.server.listen(0, s.options.host || '0.0.0.0', resolve); }); s.authorize(peer, 'screen'); if (!this.sessions.has(id)) throw Error('串流请求已结束');
       const info={protocol:1,id,port:session.server.address().port,key:secret.toString('hex')};
-      if(quicVideo){session.rtc=s.quic.video(peer,options.quic);session.active=session.rtc;info.quic=options.quic;session.server.close();session.rtc.onSendDrop=()=>{if(Date.now()-(session.keyAt||0)>1000){session.keyAt=Date.now();session.restart?.();}};startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}
+      if(quicVideo){
+        session.rtc=s.quic.video(peer,options.quic);session.active=session.rtc;info.quic=options.quic;
+        session.server.close();startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);
+      }
       else if(typeof options.rtc==='string' && options.rtc.length<200000){session.rtc=new RtcVideo();info.rtc=await session.rtc.answer(options.rtc);session.rtc.ready().then(()=>{s.authorize(peer,'screen');if(!this.sessions.has(id))return;session.active=session.rtc;session.server.close();startSource(frame=>session.rtc.send(frame),()=>session.rtc.queued);}).catch(fail);}
       if (options.audio === 1 && options.audioRouting !== 1 && !s.native.disabled && audioAvailable()) {
         try {
@@ -243,9 +309,19 @@ export class VideoHost {
   }
   keep(peer, id, feedback) { this.service.authorize(peer, 'screen'); const session = this.sessions.get(id); if (!session || session.peer !== peer) throw Error('串流已结束'); session.expires = Date.now() + 10000;
     const queued = session.rtc?.queued || session.active?.writableLength || 0;
-    const changed = feedback && session.adaptive.feedback(feedback, queued);
+    const now=Date.now();
+    const keyInterval=session.source?.command && !session.requestedKey ? 250 : 1000;
+    const needKey=!!feedback?.needKey && now-(session.keyAt||0)>keyInterval;
+    // A missing datagram can invalidate an entire GOP without increasing
+    // measured transit time. Count repeated recovery requests as congestion.
+    const repeatedLoss=needKey && session.rtc?.manager && now-session.lossAt<2500;
+    if(needKey && session.sourceReady)session.lossAt=now;
+    const changed = repeatedLoss ? session.adaptive.congested(queued)
+      : feedback && session.adaptive.feedback(feedback, queued);
     const cadenceChanged = feedback && session.cadence.feedback(feedback, session.adaptive.rate, queued);
-    if(changed || cadenceChanged || session.sourceRate!==undefined&&(session.sourceRate!==session.adaptive.rate || session.sourceFps!==session.cadence.fps) || feedback?.needKey && Date.now()-(session.keyAt||0)>1000){session.restart?.();} return { bitrate: session.adaptive.rate }; }
+    if(changed || cadenceChanged || session.sourceRate!==undefined&&(session.sourceRate!==session.adaptive.rate || session.sourceFps!==session.cadence.fps) || needKey)
+      session.updateSource?.(needKey);
+    return { bitrate: session.adaptive.rate }; }
   stop(peer, id) { if (this.sessions.get(id)?.peer === peer) this.close(id); return {}; }
   close(id) { const session = this.sessions.get(id); if (!session) return; this.sessions.delete(id); clearInterval(session.timer); closeCodec(session.source,this.stopping); session.audio?.close(); session.audioTunnel?.close(); session.rtc?.close(); session.tunnel?.close(); for (const socket of session.sockets) socket.destroy(); session.server?.close(); }
   closePeer(id) { for (const session of this.sessions.values()) if (session.peer.remote.id === id) this.close(session.id); }
@@ -254,7 +330,7 @@ export class VideoHost {
 
 // A single latest decoded frame per viewer. No frame history or unbounded UI queue.
 export class VideoViewer {
-  constructor(service) { this.service = service; this.sessions = new Map(); this.opening = new Map();this.rtcCooldown=new Map();this.stopping=new Set(); }
+  constructor(service) { this.service = service; this.sessions = new Map(); this.opening = new Map();this.rtcCooldown=new Map();this.stopping=new Set();this.tcpRetry=new WeakMap(); }
   async open(id, jpegOnly = false, surfaceName, audio = false) {
     if (this.opening.has(id)) throw Error('CONTROL_CONFLICT: 正在连接该设备的画面');
     // Reserve the outgoing direction before awaiting close or negotiation. Otherwise
@@ -269,13 +345,31 @@ export class VideoViewer {
     // them to JPEG for a compatibility window costs more than the detail gains.
     const cores = availableParallelism();
     const media = { audioRouting: 1, h264: !!exe && !jpegOnly, maxFps: cores >= 4 ? 60 : 30, maxBitrate: cores >= 8 ? VIDEO_RATE.max : cores >= 4 ? 20000000 : VIDEO_RATE.legacy, maxSide: cores >= 8 && typeof surfaceName === 'string' ? 2560 : 1920, ...(audio && audioAvailable() ? { audio: 1 } : {}) };
-    if(!peer.fastLink&&peer.quicConn&&(this.rtcCooldown.get(id)||0)<Date.now()){try{const channel=randomBytes(4).readUInt32BE()||1;rtc=this.service.quic.video(peer,channel);info=await peer.request('videoOpen',{...media,quic:channel});check();if(info.quic!==channel)throw Error('QUIC 串流未协商');}catch{rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}
-    const preferRtc=!rtc&&!this.service.options?.noRtc && !peer.fastLink && peer.info?.capabilities?.rtcVideo===1 && (this.rtcCooldown.get(id)||0)<Date.now();
+    // A large VideoToolbox IDR can span hundreds of unreliable datagrams.
+    // Keep QUIC input, but use the encrypted reliable stream for Mac video.
+    const reliableMac=media.h264 && peer.info?.platform==='darwin' && !peer.fastLink &&
+      peer.quicConn && (this.tcpRetry.get(peer)||0)<Date.now() && (this.rtcCooldown.get(id)||0)<Date.now();
+    if(!reliableMac&&!peer.fastLink&&peer.quicConn&&(this.rtcCooldown.get(id)||0)<Date.now()){try{const channel=randomBytes(4).readUInt32BE()||1;rtc=this.service.quic.video(peer,channel);info=await peer.request('videoOpen',{...media,quic:channel});check();if(info.quic!==channel)throw Error('QUIC 串流未协商');}catch{rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}
+    const preferRtc=!reliableMac&&!rtc&&!this.service.options?.noRtc && !peer.fastLink && peer.info?.capabilities?.rtcVideo===1 && (this.rtcCooldown.get(id)||0)<Date.now();
     if(preferRtc){try{rtc=new RtcVideo();info=await peer.request('videoOpen',{...media,rtc:await rtc.offer()});check();if(!info.rtc)throw Error('对方未提供 RTC');await rtc.accept(info.rtc);await rtc.ready();check();}catch(error){rtc?.close();rtc=null;this.rtcCooldown.set(id,Date.now()+30000);if(info)await peer.request('videoStop',{id:info.id},1500).catch(()=>{});check();}}
     if(!rtc)info = await peer.request('videoOpen', media); check();
     session = { targetId:id,peer, info, abort: new AbortController(), until: Date.now() + 10000, frame: null, waiter: null, closed: false, delivered: new FrameRate(), feedback: new VideoFeedback(Date.now, () => performance.now()), surface: jpegOnly ? null : openVideoSurface(surfaceName) };
     this.sessions.set(id, session);
-    if(rtc){session.rtc=rtc;session.connection=rtc;rtc.onNeedKey=()=>peer.request('videoKey',{id:info.id},1500).catch(()=>{});}else{session.route = await this.service.links?.videoEndpoint(peer, info);session.connection = await connectVideo(session.route?.host || peer.socket.remoteAddress, session.route?.info || info, session.abort.signal);} check();
+    if(rtc){
+      session.rtc=rtc;session.connection=rtc;
+      rtc.onNeedKey=()=>peer.request('videoKey',{id:info.id},1500).catch(()=>{});
+    }else{
+      session.route = await this.service.links?.videoEndpoint(peer, info);
+      try {
+        session.connection = await connectVideo(session.route?.host || peer.socket.remoteAddress, session.route?.info || info, session.abort.signal);
+      } catch (error) {
+        check();
+        if(!reliableMac || session.closed)throw error;
+        this.tcpRetry.set(peer,Date.now()+30000);
+        throw Error('VIDEO_STALLED: 正在切换视频通道');
+      }
+    }
+    check();
     if (this.sessions.get(id) !== session || session.closed) throw Error('CONTROL_ENDED: 画面请求已取消');
     if (media.audio) this.updateAudio(session, info);
     session.timer = setInterval(async () => { if (this.sessions.get(id) !== session || session.closed || session.keeping) return; if (Date.now() > session.until) { await this.close(id); return; }
@@ -285,7 +379,11 @@ export class VideoViewer {
       if (session.undecodedSince != null && now - session.undecodedSince >= 5000 && now - session.lastH264At < 1500) {
         this.fail(session, Error('VIDEO_STALLED: 画面已中断，正在重新连接')); return;
       }
-      session.keeping = true; const start = Date.now(); try { const feedback = {...session.feedback.report(),needKey:!!session.rtc?.assembler.needKey}; const result = await peer.request('videoKeep', { id: info.id, feedback }, 3000); session.feedback.rtt = Date.now() - start; session.bitrate = result.bitrate; if (media.audio) this.updateAudio(session, result); } catch (e) { if (e.code !== 'QUIC_BUSY') this.fail(session, e); } finally { session.keeping = false; } }, 1000);
+      const feedback = {...session.feedback.report(),needKey:!!session.rtc?.assembler.needKey};
+      if (session.meta && session.rtc?.stalled?.(feedback.frames)) {
+        this.fail(session, Error('VIDEO_STALLED: 画面连续丢帧，正在切换视频通道')); return;
+      }
+      session.keeping = true; const start = Date.now(); try { const result = await peer.request('videoKeep', { id: info.id, feedback }, 3000); session.feedback.rtt = Date.now() - start; session.bitrate = result.bitrate; if (media.audio) this.updateAudio(session, result); } catch (e) { if (e.code !== 'QUIC_BUSY') this.fail(session, e); } finally { session.keeping = false; } }, 1000);
     const publish = (data, frame, raw = false) => {
       if (session.closed) return;
       session.undecodedSince = null;

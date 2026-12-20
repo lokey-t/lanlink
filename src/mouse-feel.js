@@ -4,11 +4,18 @@ import {masterSelection} from './master.js';
 import {showPermissionGuide} from './permissions.js';
 
 export const mouseDefaults=Object.freeze({smooth:false,reverse:false,sensitivity:1,disableAcceleration:false});
-const needsPermission=(platform,caps)=>caps?.input===false||platform==='darwin'&&(caps?.host===false||caps?.inputMonitoring===false);
+// Event tap readiness (host) also changes during screen lock and tap recovery.
+// Only an actual missing Accessibility grant calls for the input guide.
+const needsMonitoring=(platform,caps)=>platform==='darwin'&&caps?.inputMonitoring===false;
 export async function checkLocalMousePermission(s,requester=s.config.id,name=s.config.name){
   await s.refreshCapabilities();
-  if(needsPermission(process.platform,s.native.capabilities)){showPermissionGuide(s,'input',requester,name);return {guideRequired:true};}
-  return {guideRequired:false};
+  const caps=s.native.capabilities;
+  if(caps.input===false){
+    if(!s.permissionNotice || s.permissionNotice.expires<=Date.now())
+      showPermissionGuide(s,'input',requester,name,'mouse-feel');
+    return {guideRequired:true};
+  }
+  return {guideRequired:false,needsMonitoring:needsMonitoring(s.group.own.platform,caps)};
 }
 export async function checkMousePermission(s,id){
   const device=mouseDevices(s).find(d=>d.id===id);if(!device?.supported)throw Error('请选择支持鼠标设置的本组设备');
@@ -22,7 +29,7 @@ export function mouseDevices(s){
   const master=masterSelection(s)?.id||(s.config.master?s.config.id:'');
   return layoutDevices(s).filter(d=>Object.hasOwn(s.group.data.members,d.id)).map(d=>{
     const caps=d.id===s.config.id?s.native.capabilities:s.peers.get(d.id)?.info?.capabilities;
-    return {...d,master:d.id===master,supported:['win32','darwin'].includes(d.platform),needsPermission:d.online&&needsPermission(d.platform,caps),needsUpgrade:d.online&&caps?.mouseFeel!==1,settings:{...mouseDefaults,...mouseRecords(s)[d.id]?.settings}};
+    return {...d,master:d.id===master,supported:['win32','darwin'].includes(d.platform),needsPermission:d.online&&caps?.input===false,needsMonitoring:d.online&&needsMonitoring(d.platform,caps),needsUpgrade:d.online&&caps?.mouseFeel!==1,settings:{...mouseDefaults,...mouseRecords(s)[d.id]?.settings}};
   }).sort((a,b)=>Number(b.master)-Number(a.master)||Number(b.online)-Number(a.online)||a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
 }
 export function validateMouseSettings(value){
@@ -35,9 +42,6 @@ export async function applyLocalMouse(s){
   if(s.native.capabilities.mouseFeel!==1)return;
   const record=mouseRecords(s)[s.config.id],settings={...mouseDefaults,...record?.settings},signature=JSON.stringify(settings);
   if(s.mouseFeelApplied!==signature){await s.native.call('mouse-feel',settings);s.mouseFeelApplied=signature;}
-  if((settings.smooth||settings.reverse||settings.disableAcceleration||settings.sensitivity!==1)&&needsPermission(process.platform,s.native.capabilities)&&!(s.permissionNotice?.permission==='input'&&s.permissionNotice.expires>Date.now())){
-    const origin=record?.origin||s.config.id;showPermissionGuide(s,'input',origin,s.group.data.members[origin]?.name||s.config.name);
-  }
 }
 export async function saveMouseFeel(s,edits){
   if(!Array.isArray(edits)||!edits.length||edits.length>16)throw Error('鼠标设备设置无效');

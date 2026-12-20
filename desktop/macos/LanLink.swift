@@ -21,6 +21,7 @@ enum Palette {
     static let master = adaptive(0x7B70C5, 0xB3A8F0)
     static let success = adaptive(0x2F8566, 0x7AC6A6)
     static let warning = adaptive(0x9A6E1F, 0xE0B865)
+    static let warningSoft = adaptive(0xFBF1DE, 0x3D3420)
     static let danger = adaptive(0xC04A5C, 0xEF96A5)
     static let surface = adaptive(0xF9FBFE, 0x171E2B)
     static let canvas = adaptive(0xF1F5FC, 0x111722)
@@ -110,6 +111,7 @@ struct Device: Identifiable, Equatable {
         developerUnlockClicks = 0
         preferences.set(enabled, forKey: Self.developerOptionsKey)
         developerOptionsEnabled = enabled
+        if enabled { toolsExpanded = true }
     }
     func setDockIconHidden(_ hidden: Bool) {
         guard appDelegate?.applyDockIconVisibility(hidden: hidden) == true else {
@@ -234,8 +236,9 @@ struct Device: Identifiable, Equatable {
     }
     @Published var screen: NSImage?
     @Published var remoteID: String?
+    let remoteDock = RemoteDock()
     @Published var remoteSidebarCollapsed=false
-    @Published var remoteSidebarExtent=0.0;var remoteSidebarAnimation:Task<Void,Never>?
+
     @Published var remoteCodec="--"
     @Published var remoteFPS=0.0
     var remoteFrameTimes:[Double]=[];var remoteMetrics:Task<Void,Never>?
@@ -248,8 +251,9 @@ struct Device: Identifiable, Equatable {
     @Published var remotePhone = false
     @Published var adbDevice: Device?
     @Published var permissionsVisible = false
+    @Published var toolsExpanded = false
     @Published var sidebarPage = "devices" {
-        didSet { if sidebarPage != "information" { developerUnlockClicks = 0 } }
+        didSet { if ["permissions","adb","quality","developer"].contains(sidebarPage) { toolsExpanded = true }; if sidebarPage != "information" { developerUnlockClicks = 0 } }
     }
     @Published var stageBusy: Set<String> = []
     var stageActionVersions: [String: Int] = [:]
@@ -324,7 +328,7 @@ struct Device: Identifiable, Equatable {
     func showFirstDevicePermissionGuideIfNeeded(wasFirstDevice: Bool) {
         let capabilities = state["capabilities"] as? [String: Any] ?? [:]
         guard wasFirstDevice, capabilities["simulated"] as? Bool != true,
-              capabilities["input"] as? Bool != true || capabilities["host"] as? Bool != true || capabilities["screen"] as? Bool != true else { return }
+              capabilities["input"] as? Bool == false || capabilities["inputMonitoring"] as? Bool == false || capabilities["screen"] as? Bool == false else { return }
         let id = state["id"] as? String ?? "local"
         let key = "LanLink.systemPermissionGuide.v2.\(id)"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
@@ -536,9 +540,13 @@ struct Device: Identifiable, Equatable {
         } catch {
             guard generation == serviceGeneration, !remoteSession || (remoteVersion == remoteOpenVersion && remoteControlVersion == controlVersion) else { return }
             if error.localizedDescription.contains("HOST_INPUT_PERMISSION:") {
-                upgradePermissionKeys = ["input", "inputMonitoring"]
-                firstDevicePermissionGuide = true
                 await refresh()
+                let caps = state["capabilities"] as? [String:Any] ?? [:]
+                let missing = Set(["input","inputMonitoring"].filter { caps[$0] as? Bool == false })
+                if !missing.isEmpty {
+                    upgradePermissionKeys = missing
+                    firstDevicePermissionGuide = true
+                }
             }
             if remoteSession { showRemoteNotice(error.localizedDescription) }
             else { notice = error.localizedDescription }
@@ -684,7 +692,7 @@ struct Device: Identifiable, Equatable {
     }
     func shutdown(_ d: Device) { let alert = NSAlert(); alert.messageText = LF("请求 {0} 在 30 秒后关机？", d.name); alert.informativeText = L("请先保存目标设备中的工作。"); alert.addButton(withTitle: L("关机")); alert.addButton(withTitle: L("取消")); if alert.runModal() == .alertFirstButtonReturn { perform("shutdown", ["id": d.id], success: "已发送关机请求，可在设备菜单中取消") } }
     func openRemote(_ d: Device) {
-        if let w = remoteModels[d.id]?.remoteWindow { w.deminiaturize(nil); w.makeKeyAndOrderFront(nil); return }
+        if let w = remoteModels[d.id]?.remoteWindow { remoteModels[d.id]?.remoteDock.reveal(); w.deminiaturize(nil); w.makeKeyAndOrderFront(nil); return }
         // One window per device. A window for this device that is still closing
         // releases its stream and control first; other devices are left open.
         let closingSession = remoteClosing[d.id]
@@ -700,16 +708,15 @@ struct Device: Identifiable, Equatable {
     private func createRemoteWindow(_ d: Device, offset: Int) {
         clearRemoteNotice()
         remoteID = d.id; remotePrepared = false; controlling = false; screen = nil; remotePhone = d.platform == "android"; autoControl = true; freshControl = true; fallbackAccepted = false; controlConflict = false; remoteOpenedAt = Date().timeIntervalSince1970*1000
-        remoteGeometryRestored=false;remoteCodec="--";remoteFPS=0;remoteBitrate=0;remoteSidebarCollapsed=(UserDefaults.standard.object(forKey:"LanLink.Remote.Sidebar."+d.id) as? Bool) ?? true
+        remoteGeometryRestored=false;remoteCodec="--";remoteFPS=0;remoteBitrate=0;remoteSidebarCollapsed=true
         remoteFrameTimes=[];remoteMetrics?.cancel();remoteMetrics=Task{while !Task.isCancelled&&remoteID==d.id{let now=ProcessInfo.processInfo.systemUptime;remoteFrameTimes.removeAll{$0<=now-1};remoteFPS=Double(remoteFrameTimes.count);try? await Task.sleep(nanoseconds:250_000_000)}}
-        remoteSidebarAnimation?.cancel();remoteSidebarExtent=remoteSidebarCollapsed ? 0:64
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-        w.appearance=NSAppearance(named:.darkAqua);w.backgroundColor = .black;w.titlebarAppearsTransparent=true
-        w.title = LF("桌面控制 · {0}", d.name); w.contentViewController = NSHostingController(rootView: RemoteView(model: self)); w.isReleasedWhenClosed = false; w.delegate = appDelegate; w.center(); w.makeKeyAndOrderFront(nil); remoteWindow = w
+        let w = MainAppWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560), styleMask: [.borderless, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.appearance=NSAppearance(named:.darkAqua);w.backgroundColor = .clear;w.isOpaque=false;w.hasShadow=true;w.acceptsMouseMovedEvents=true
+        w.title = LF("桌面控制 · {0}", d.name); w.contentViewController = NSHostingController(rootView: RemoteView(model: self)); w.isReleasedWhenClosed = false; w.delegate = appDelegate; w.center(); remoteWindow = w; w.makeKeyAndOrderFront(nil)
         let peer = (state["peers"] as? [[String: Any]] ?? []).first { $0["id"] as? String == d.id }
         let caps = peer?["capabilities"] as? [String: Any] ?? [:]
         fitRemote(width: caps["width"] as? Double ?? 1280, height: caps["height"] as? Double ?? 720)
-        w.center();if offset > 0 { w.setFrameOrigin(NSPoint(x: w.frame.minX + 28 * Double(offset), y: w.frame.minY - 28 * Double(offset))) };let frameName="LanLink.Remote."+d.id;_ = w.setFrameUsingName(frameName);w.setFrameAutosaveName(frameName);remoteGeometryRestored=true
+        w.center();if offset > 0 { w.setFrameOrigin(NSPoint(x: w.frame.minX + 28 * Double(offset), y: w.frame.minY - 28 * Double(offset))) };let frameName="LanLink.Remote."+d.id;_ = w.setFrameUsingName(frameName);w.setFrameAutosaveName(frameName);remoteGeometryRestored=true;fitRemote(width:remoteRatio*1000,height:1000)
         remoteTask = Task { var retry = Date.distantPast; var streaming = false; var legacy = false; var jpegOnly = false; var h264Only = false; var pictureFitted = false
             // Decoded pixels arrive through a shared mapping when the video runtime
             // supports it; otherwise each picture is a JPEG inside the reply.
@@ -762,30 +769,30 @@ struct Device: Identifiable, Equatable {
             }
         } }
     }
-    func toggleRemoteSidebar(){
-        guard let w=remoteWindow else{return};remoteSidebarAnimation?.cancel();remoteSidebarCollapsed.toggle()
-        if let id=remoteID{UserDefaults.standard.set(remoteSidebarCollapsed,forKey:"LanLink.Remote.Sidebar."+id)}
-        let from=remoteSidebarExtent,target=remoteSidebarCollapsed ? 0.0:64.0,base=w.frame.width-from,origin=w.frame.origin,height=w.frame.height
-        remoteSidebarAnimation=Task{@MainActor in
-            let began=Date()
-            while !Task.isCancelled && remoteWindow === w{
-                let t=min(1,Date().timeIntervalSince(began)/0.22),ease=t*t*(3-2*t)
-                remoteSidebarExtent=(from+(target-from)*ease).rounded()
-                w.setFrame(NSRect(x:origin.x,y:origin.y,width:base+remoteSidebarExtent,height:height),display:true)
-                if t>=1{break};try? await Task.sleep(nanoseconds:16_000_000)
-            }
-        }
-    }
     func fitRemote(width: Double, height: Double) {
-        guard width.isFinite, height.isFinite, width > 0, height > 0, let w = remoteWindow else { return }
-        let area = (w.screen ?? NSScreen.main)?.visibleFrame.size ?? NSSize(width: 1280, height: 800)
-        remoteRatio=width/height
-        w.contentView?.layoutSubtreeIfNeeded()
-        var chrome = remotePhone ? 84.0 : 36.0, side = 8.0+remoteSidebarExtent
-        if remotePhone, let surface=remoteSurface, let content=w.contentView, surface.bounds.width>0, surface.bounds.height>0 { side=content.bounds.width-surface.bounds.width; chrome=content.bounds.height-surface.bounds.height }
-        let bounds=(w.screen ?? NSScreen.main)?.frame.size ?? area;let extent=min(bounds.width,bounds.height)*0.8;let titleHeight=w.frame.height-(w.contentView?.bounds.height ?? w.frame.height);let desiredHeight=remoteGeometryRestored ? (w.contentView?.bounds.height ?? 560)-chrome:min(extent-titleHeight,area.height-30)-chrome;let widthLimit=remoteGeometryRestored ? area.width-30:min(area.width-30,extent)
-        let scale = min((widthLimit-side) / width, min(area.height-chrome-50,desiredHeight) / height)
-        w.setContentSize(NSSize(width: max((remotePhone ? 270 : 320)+remoteSidebarExtent, width * scale + side), height: max(320, height * scale + chrome)))
+        guard width.isFinite, height.isFinite, width > 0, height > 0, let w = remoteWindow,
+              let area = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let rotating = remotePhone && remoteGeometryRestored && (remoteRatio > 1) != (width > height)
+        remoteRatio = width/height
+        var available = area.insetBy(dx: 8, dy: 8)
+        available.size.height -= 86
+        available.origin.y += 48
+        if !remoteSidebarCollapsed { available.size.width -= 64 }
+        let previous = w.frame
+        let extent = min(available.width, available.height) * 0.80
+        var size = previous.size
+        if remotePhone || !remoteGeometryRestored {
+            let preferred = rotating ? previous.width : (remoteGeometryRestored ? max(previous.height, 270 / remoteRatio) : extent)
+            let maxWidth = remoteGeometryRestored ? available.width : extent
+            let h = min(preferred, available.height, maxWidth / remoteRatio)
+            size = NSSize(width: h * remoteRatio, height: h)
+        }
+        size.width = min(available.width, max(260, size.width))
+        size.height = min(available.height, max(158, size.height))
+        let x = max(available.minX, min(available.maxX - size.width, previous.midX - size.width/2))
+        let y = max(available.minY, min(available.maxY - size.height, previous.midY - size.height/2))
+        w.setFrame(NSRect(origin: NSPoint(x:x,y:y), size:size), display:true)
+        remoteDock.align()
     }
     func beginRemoteControl() async {
         guard let id = remoteID, autoControl, !controlling, !(primary ?? self).handlingFallback, !preparingControl, !recoveringInput else { return }
@@ -948,10 +955,10 @@ struct Device: Identifiable, Equatable {
     @discardableResult private func tearDownRemote() -> Task<Void, Never>? {
         clearRemoteNotice()
         guard let id = remoteID else { return remoteTeardown }
+        remoteDock.stop()
         let oldWindow = remoteWindow, oldStream = remoteTask, oldInput = inputTail, oldControl = remoteControlTask, oldRelease = controlReleaseTask, prior = remoteTeardown
         remoteMetrics?.cancel(); remoteMetrics=nil; remoteFrameTimes=[]; remoteFPS=0
-        remoteSidebarAnimation?.cancel(); remoteSidebarAnimation=nil
-        if let w = oldWindow { let target=remoteSidebarCollapsed ? 0.0:64.0; var frame=w.frame; frame.size.width+=target-remoteSidebarExtent; remoteSidebarExtent=target; w.setFrame(frame,display:false); w.saveFrame(usingName:"LanLink.Remote."+id) }
+        oldWindow?.saveFrame(usingName:"LanLink.Remote."+id)
         resumeRemote=false; autoControl=false; fallbackAccepted=false; controlVersion += 1; controlling=false; remotePrepared=false
         remoteSurface?.latestMove=nil; remoteSurface?.held=false; remoteSurface=nil
         oldStream?.cancel(); remoteTask=nil; remoteID=nil; remoteWindow=nil; screen=nil; inputTail=nil
@@ -968,6 +975,7 @@ struct Device: Identifiable, Equatable {
         return teardown
     }
     func sendInput(_ event: [String: Any]) {
+        remoteDock.used()
         guard controlling, let id = remoteID else { return }; let prior = inputTail; let version = controlVersion
         inputTail = Task { await prior?.value; guard controlling, remoteID == id, version == controlVersion else { return }; do { _ = try await call("input", ["id": id, "input": event]) } catch { guard remoteID == id, version == controlVersion else { return }; let message = error.localizedDescription; if message.hasPrefix("CONTROL_ENDED:") { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); return }; showRemoteNotice(message); recoveringInput=true; controlling=false; remotePrepared=false; if terminalControlError(message) { autoControl=false; controlConflict=true }; _ = try? await call("release", ["id": id]); recoveringInput=false } }
     }
@@ -1049,11 +1057,22 @@ struct MemberPermissionsView: View {
 }
 
 struct SidebarItem: View {
-    let title: String; let icon: String; let selected: Bool; let action: () -> Void
+    let title: String; let icon: String; let selected: Bool
+    var expanded: Bool? = nil
+    let action: () -> Void
+    private static let arrow = AdbSvg(asset: "sidebar-chevron.svg").paths.first?.0
     @State private var hovering = false
     var body: some View {
         Button(action: action) {
-            Label(L(title), systemImage: icon).padding(.horizontal, 12).padding(.vertical, 11)
+            HStack(spacing: 4) {
+                Label(L(title), systemImage: icon)
+                if let expanded, let arrow = Self.arrow {
+                    Spacer(minLength: 0)
+                    arrow.stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                        .frame(width: 16, height: 16)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(selected ? Palette.accent : hovering ? Palette.ink : Palette.muted)
                 .background(selected ? Palette.accent.opacity(0.14) : hovering ? Palette.card.opacity(0.78) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
@@ -1079,6 +1098,8 @@ extension Device {
 struct DeviceTile: View {
     @ObservedObject var model: Model; let device: Device; var compact = false; var canvasSize: CGSize?
     @State private var actionsVisible = false
+    @GestureState private var draggingTile = false
+    @State private var stripFrame = CGRect.null
     var isLayoutMaster: Bool { device.id == model.masterID }
     var detail: String { device.external ? model.externalStatus(device) : device.id == model.masterID ? (device.local ? "本机 · 主设备" : (device.online ? "主设备" : "主设备 · 离线")) : device.local ? "本机" : model.state["active"] as? String == device.id ? (device.transport=="USB + 局域网" ? "融合控制中":"正在控制") : device.online ? (device.access["status"] as? String ?? "未就绪") : "离线" }
     var mouseHere: Bool { (model.state["active"] as? String ?? "").isEmpty ? device.local : model.state["active"] as? String == device.id }
@@ -1107,16 +1128,29 @@ struct DeviceTile: View {
         cardSurface.contentShape(RoundedRectangle(cornerRadius: 16)).onTapGesture {
                 model.selected = device.id; actionsVisible = true
             }
+            .background {
+                if compact {
+                    GeometryReader { geo in
+                        Color.clear.onChange(of:geo.frame(in:.named("deviceLayout")),initial:true) { _, frame in stripFrame=frame }
+                    }
+                }
+            }
             .accessibilityIdentifier("layoutDevice-" + device.id)
             .accessibilityHint(L("点击设备查看操作"))
             .popover(isPresented: Binding(get: { actionsVisible && model.selected == device.id }, set: { actionsVisible = $0; if !$0 { model.selected = nil } })) { DeviceQuickActions(model: model, device: device).padding(16).frame(width: 280).background(Glass(material: .popover, mode: .withinWindow)) }
             .contextMenu { DeviceActions(model: model, device: device) }
             .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("deviceLayout"))
+                .updating($draggingTile) { _, active, _ in active = true }
                 .onChanged { value in
                     actionsVisible = false; model.selected = nil
-                    model.layoutDragID = device.id; model.layoutDragPoint = value.location
+                    if compact && model.layoutDragID != device.id && (stripFrame.isNull || stripFrame.contains(value.location)) { return }
+                    model.layoutDragPoint = value.location
+                    if model.layoutDragID != device.id { model.layoutDragID = device.id }
                 }
                 .onEnded { value in model.finishLayoutDrag(value.location) })
+            .onChange(of: draggingTile) { _, active in
+                if !active && model.layoutDragID == device.id { model.layoutDragID = nil }
+            }
             .onDrop(of:[UTType.fileURL],delegate:DeviceFileDrop(model:model,device:device))
     }
     var icon: some View { Image(systemName: device.symbol).font(.system(size: canvasSize != nil ? 20 : compact ? 24 : 30, weight: .light)).foregroundStyle(Palette.accent).frame(width: 36, height: canvasSize != nil ? 22 : 32) }
@@ -1165,7 +1199,6 @@ struct DeviceActions: View {
         } else {
             Group {
                 Button(L("设备详情与权限")) { model.selected = nil; model.sidebarPage = "permissions"; model.permissionsVisible = true }
-                feature("桌面控制",["input","screen"]) { model.selected = nil; model.openRemote(device) }
                 feature("切换键鼠到此设备",["input"]) { model.switchControl(device); model.selected = nil }
 
                 feature("粘贴共享内容",["input","clipboard"]) { model.perform("device-paste", ["id": device.id]); model.selected = nil }
@@ -1238,6 +1271,12 @@ struct DeviceQuickActions: View {
                     action("移除蓝牙设备…", icon: "trash") {
                         model.selected = nil; model.removeExternal(device)
                     }.accessibilityIdentifier("layoutExternalRemove")
+                }
+                if !device.local && !device.external {
+                    action("桌面控制", icon: "display") {
+                        model.selected = nil
+                        model.feature(device, ["input","screen"]) { model.openRemote(device) }
+                    }.disabled(!device.online).accessibilityIdentifier("layoutRemoteAction")
                 }
                 if !device.external {
                     action("发送文件…", icon: "paperplane") {
@@ -1324,16 +1363,10 @@ struct LayoutCanvas: View {
                 ForEach(model.devices) { device in
                     if let cell = positions[device.id] {
                         let origin = layout.point(cell)
-                        let dragging = model.layoutDragID == device.id
-                        let point = dragging ? CGPoint(x: model.layoutDragPoint.x - model.layoutContentFrame.minX, y: model.layoutDragPoint.y - model.layoutContentFrame.minY) : origin
                         DeviceTile(model: model, device: device, canvasSize: CGSize(width: 180, height: 112))
                             .scaleEffect(layout.card.width / 180).frame(width: layout.card.width, height: layout.card.height)
-                            .position(point).zIndex(dragging ? 1 : 0)
-                            .animation(model.layoutDragID != nil || reduceMotion ? nil : .easeInOut(duration: 0.2), value: point)
-                    } else if model.layoutDragID == device.id {
-                        DeviceTile(model: model, device: device, canvasSize: CGSize(width: 180, height: 112))
-                            .scaleEffect(layout.card.width / 180).frame(width: layout.card.width, height: layout.card.height)
-                            .position(x: model.layoutDragPoint.x - model.layoutContentFrame.minX, y: model.layoutDragPoint.y - model.layoutContentFrame.minY).zIndex(1).allowsHitTesting(false)
+                            .position(origin).opacity(model.layoutDragID == device.id ? 0.35 : 1)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: origin)
                     }
                 }
                 if positions.isEmpty { Text(L("将上方设备拖入网格，或点击设备调整方位")).font(.caption).foregroundStyle(.secondary) }
@@ -1364,14 +1397,17 @@ final class MainAppWindow: NSWindow {
 }
 
 struct WindowDragArea: NSViewRepresentable {
+    var beginDrag: (() -> Void)? = nil
     final class DragView: NSView {
+        var beginDrag: (() -> Void)?
         override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2 { window?.zoom(nil) }
-            else { window?.performDrag(with: event) }
+            let target = window?.parent ?? window
+            if event.clickCount == 2 { target?.zoom(nil) }
+            else { beginDrag?(); target?.performDrag(with: event) }
         }
     }
     func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) { }
+    func updateNSView(_ view: DragView, context: Context) { view.beginDrag = beginDrag }
 }
 
 struct WindowControl: View {
@@ -1400,6 +1436,7 @@ struct AppTitleBar: View {
 }
 
 struct Home: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceToolsMotion
     @ObservedObject var model: Model
     var settings: Bool { model.sidebarPage == "settings" }
     func navigate(_ page: String) { model.layoutDragID = nil; model.adbDevice = nil; model.permissionsVisible = page == "permissions"; model.sidebarPage = page }
@@ -1413,27 +1450,53 @@ struct Home: View {
         HStack(spacing: 0) {
         VStack(alignment: .leading, spacing: 14) {
             Label("LanLink", systemImage: "square.on.square").font(.title2).padding(.bottom, 18)
-            ScrollView {
+            // Reserve the footer's measured height before sizing the navigation viewport.
+            GeometryReader { viewport in
+            ScrollView(.vertical) {
                 VStack(alignment:.leading,spacing:14) {
                     SidebarItem(title: L("设备"), icon: "desktopcomputer", selected: model.sidebarPage == "devices" || model.sidebarPage == "pairing") { navigate("devices") }
                     SidebarItem(title: L("暂存文件"), icon: "folder", selected: model.sidebarPage == "staging") { navigate("staging") }
-                    SidebarItem(title: L("本组设备权限"), icon: "checkmark.shield", selected: model.sidebarPage == "permissions") { navigate("permissions") }
-                    SidebarItem(title: L("安卓授权"), icon: "iphone.gen3.radiowaves.left.and.right", selected: model.sidebarPage == "adb") { navigate("adb") }
-                    SidebarItem(title: L("连接质量分析"), icon: "chart.xyaxis.line", selected: model.sidebarPage == "quality") { navigate("quality") }
                     SidebarItem(title: L("剪贴板"), icon: "doc.on.clipboard", selected: model.sidebarPage == "clipboard") { navigate("clipboard") }
                     SidebarItem(title: L(model.sharingMicrophone ? "麦克风共享中" : "音频共享"), icon: "waveform", selected: model.sidebarPage == "audio") { navigate("audio") }
-                    SidebarItem(title: L("设置"), icon: "gearshape", selected: model.sidebarPage == "settings") { navigate("settings") }
-                    if model.developerOptionsEnabled {
-                        SidebarItem(title: L("开发者选项"), icon: "hammer", selected: model.sidebarPage == "developer") { navigate("developer") }
+                    VStack(spacing: 0) {
+                        SidebarItem(title: L("工具"), icon: "wrench", selected: false, expanded: model.toolsExpanded) { model.toolsExpanded.toggle() }
+                        VStack(spacing: 6) {
+                            SidebarItem(title: L("本组设备权限"), icon: "checkmark.shield", selected: model.sidebarPage == "permissions") { navigate("permissions") }
+                            SidebarItem(title: L("安卓授权"), icon: "iphone.gen3.radiowaves.left.and.right", selected: model.sidebarPage == "adb") { navigate("adb") }
+                            SidebarItem(title: L("连接质量分析"), icon: "chart.xyaxis.line", selected: model.sidebarPage == "quality") { navigate("quality") }
+                            if model.developerOptionsEnabled {
+                                SidebarItem(title: L("开发者选项"), icon: "hammer", selected: model.sidebarPage == "developer") { navigate("developer") }
+                            }
+                        }
+                        .padding(.leading, 14).padding(.top, 14)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(height: model.toolsExpanded ? nil : 0, alignment: .top)
+                        .clipped().opacity(model.toolsExpanded ? 1 : 0)
+                        .disabled(!model.toolsExpanded).accessibilityHidden(!model.toolsExpanded)
                     }
+                    SidebarItem(title: L("设置"), icon: "gearshape", selected: model.sidebarPage == "settings") { navigate("settings") }
                 }
+                .fixedSize(horizontal:false, vertical:true)
+                .frame(maxWidth:.infinity, alignment:.leading)
+                .padding(.bottom, 4)
+                .animation(reduceToolsMotion ? nil : .easeInOut(duration: 0.23), value: model.toolsExpanded)
+            }.frame(width:viewport.size.width, height:viewport.size.height)
+            }.layoutPriority(-1)
+            if let name = model.controlledBy {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(L("正在被控制"), systemImage: "dot.radiowaves.left.and.right").font(.caption.weight(.semibold))
+                    Text(LF("{0} 正在操作或查看本机", name)).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Button(L("取消桌面控制")) { model.perform("stop-inbound") }.buttonStyle(FlatButtonStyle())
+                }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal:false, vertical:true)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.success.opacity(0.20)))
             }
-            if let name = model.controlledBy { VStack(alignment: .leading, spacing: 10) { Label(L("正在被控制"), systemImage: "dot.radiowaves.left.and.right").font(.caption.weight(.semibold)); Text(LF("{0} 正在操作或查看本机", name)).font(.caption).fixedSize(horizontal: false, vertical: true); Button(L("取消桌面控制")) { model.perform("stop-inbound") }.buttonStyle(FlatButtonStyle()) }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(Palette.success.opacity(0.20))) }
             SidebarItem(title: L("我的设备"), icon: "person.crop.circle", selected: model.sidebarPage == "information") {
                 navigate("information")
                 model.registerMyDeviceClick()
-            }
-        }.buttonStyle(.plain).padding(16).frame(width: 190)
+            }.fixedSize(horizontal:false, vertical:true)
+        }.buttonStyle(.plain).padding(16).frame(width: 190, height: layout.size.height, alignment: .topLeading)
         VStack(alignment: .leading, spacing: 12) {
         ZStack {
             VStack(alignment: .leading, spacing: 18) {
@@ -1442,6 +1505,14 @@ struct Home: View {
                 Text(L("同组布局与主设备标识自动同步。点击设备查看操作，拖动设备调整位置，拖动空白处移动画布。")).font(.caption).foregroundStyle(.secondary)
                 LayoutCanvas(model: model).padding(10).frame(maxHeight: .infinity).layoutPriority(1).background(Palette.canvas, in: RoundedRectangle(cornerRadius: 20))
                 Divider(); HStack { Text(L("键鼠控制：") + model.inputTargetTitle).font(.caption); Spacer(); Button(L("返回本机 · Control + Option + F12")) { model.releaseAll() }.buttonStyle(.plain).font(.caption) }
+            }.overlay(alignment: .topLeading) {
+                if let id = model.layoutDragID, let device = model.devices.first(where: { $0.id == id }),
+                   let layout=model.layoutGeometry {
+                    DeviceTile(model:model,device:device,canvasSize:CGSize(width:180,height:112)).cardSurface
+                        .scaleEffect(layout.card.width / 180).frame(width:layout.card.width,height:layout.card.height)
+                        .position(model.layoutDragPoint)
+                        .allowsHitTesting(false).accessibilityHidden(true).transaction { $0.animation = nil }
+                }
             }.coordinateSpace(name: "deviceLayout").opacity(settings || model.adbDevice != nil || model.sidebarPage != "devices" ? 0 : 1).allowsHitTesting(!settings && model.adbDevice == nil && model.sidebarPage == "devices").accessibilityHidden(settings || model.adbDevice != nil || model.sidebarPage != "devices")
             SettingsView(model: model, active: settings).opacity(settings && model.adbDevice == nil && !model.permissionsVisible ? 1 : 0).allowsHitTesting(settings && model.adbDevice == nil && !model.permissionsVisible).accessibilityHidden(!settings || model.adbDevice != nil || model.permissionsVisible)
             if model.permissionsVisible { DevicePermissionsView(model: model) }
@@ -1508,7 +1579,7 @@ struct Home: View {
 struct ClipboardHistoryView: View {
     @ObservedObject var model: Model
     @State private var filter = ""
-    var records: [[String:Any]] { model.clipboardSettings["history"] as? [[String:Any]] ?? [] }
+    var records: [[String:Any]] { (model.clipboardSettings["history"] as? [[String:Any]] ?? []).sorted { ($0["at"] as? Double ?? 0) < ($1["at"] as? Double ?? 0) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1517,17 +1588,14 @@ struct ClipboardHistoryView: View {
                 ChatDeviceMenu(names: records.compactMap { $0["name"] as? String }, selected: $filter)
                 Button(L("刷新")) { Task { await model.refresh() } }
             }
-            Text(L("最近 10 分钟 · 最多 30 条文字 · 新内容在前")).font(.caption).foregroundStyle(Palette.muted)
-            ScrollView {
-                LazyVStack(spacing: 16) {
-                    if records.isEmpty {
-                        Text(L("暂无同步记录，复制文字后将在这里出现。")).foregroundStyle(Palette.muted)
-                    }
-                    ForEach(records.filter { filter.isEmpty || ($0["name"] as? String) == filter }, id: \.masterChoiceID) { record in
-                        clipboardBubble(record)
-                    }
-                }.padding(.trailing,8)
-            }
+            Text(L("最近 10 分钟 · 最多 30 条文字记录")).font(.caption).foregroundStyle(Palette.muted)
+            let visible = records.filter { filter.isEmpty || ($0["name"] as? String) == filter }
+            ChatHistory(latest:visible.last?.masterChoiceID) {
+                if records.isEmpty {
+                    Text(L("暂无同步记录，复制文字后将在这里出现。")).foregroundStyle(Palette.muted)
+                }
+                ForEach(visible, id: \.masterChoiceID) { record in clipboardBubble(record) }
+            }.id(filter)
         }.buttonStyle(FlatButtonStyle())
     }
 
@@ -1540,7 +1608,7 @@ struct ClipboardHistoryView: View {
         return ChatBubble(mine: mine, phone: phone, name: name, timestamp: record["at"] as? Double ?? 0) {
             HStack(spacing: 18) {
                 VStack(alignment: .leading,spacing: 6) {
-                    Text(text).lineLimit(6).textSelection(.enabled)
+                    ChatMarquee(text: text).textSelection(.enabled)
                         .foregroundStyle(text.hasPrefix("https://") || text.hasPrefix("http://") ? Palette.accent : Palette.ink)
                     if (record["length"] as? Int ?? 0) > 2000 {
                         Text(L("长文本预览 · 复制可获取完整内容")).font(.caption).foregroundStyle(Palette.muted)
@@ -1717,6 +1785,37 @@ struct DevicePermissionsView: View {
     @State private var devices: [[String: Any]] = []
     @State private var message = "正在读取组内权限…"
     @State private var showingHid = false
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let deviceWidth: CGFloat = 180
+    private let permissionWidth: CGFloat = 88
+    private let inset: CGFloat = 18
+    private var rowWidth: CGFloat { deviceWidth + CGFloat(permissionOrder.count) * permissionWidth + 2 * inset }
+    private func isOnline(_ device: [String:Any]) -> Bool {
+        device["local"] as? Bool == true || device["online"] as? Bool == true
+    }
+    private func rows(_ group: [[String:Any]]) -> some View {
+        ForEach(group,id: \.masterChoiceID) { device in
+            HStack(spacing:0) {
+                VStack(alignment:.leading,spacing:7) {
+                    if device["master"] as? Bool == true {
+                        Text(L("主设备")).font(.caption).foregroundStyle(Palette.master)
+                            .padding(.horizontal,7).padding(.vertical,3)
+                            .background(Palette.master.opacity(0.08), in:Capsule())
+                    }
+                    Text(device["name"] as? String ?? L("设备")).font(.headline)
+                    Text(L(device["local"] as? Bool == true ? "本机" : device["online"] as? Bool == true ? "在线" : "离线"))
+                        .font(.caption).foregroundStyle(Palette.muted)
+                    if let message=device["message"] as? String,!message.isEmpty {
+                        Text(Model.displayMessage(message)).font(.caption).foregroundStyle(Palette.muted)
+                    }
+                }.frame(width:deviceWidth,alignment:.leading)
+                ForEach(permissionOrder,id: \.self) { key in
+                    PermissionCellView(model:model,device:device,row:(device["permissions"] as? [[String:Any]] ?? []).first { $0["key"] as? String == key } ?? ["key":key],refresh:refreshDevices).frame(width:permissionWidth)
+                }
+            }.padding(inset).frame(width:rowWidth).background(Palette.card,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(Palette.line))
+        }
+    }
     func refreshDevices() async {
         do { let result = try await model.call("group-permissions"); guard !Task.isCancelled else { return }; devices = result["devices"] as? [[String:Any]] ?? []; message = "悬停查看含义 · 左键或右键打开菜单" }
         catch { message = error.localizedDescription }
@@ -1732,27 +1831,22 @@ struct DevicePermissionsView: View {
             Text(Model.displayMessage(message)).font(.caption).foregroundStyle(Palette.muted)
             HStack(spacing:18) { ForEach(["ready","unready","disabled"],id: \.self) { state in Label(L(permissionStateTitle(state)),systemImage:"circle.fill").font(.caption).foregroundStyle(permissionColor(state)) } }
             ScrollView([.horizontal,.vertical]) {
-                VStack(spacing:10) {
-                    HStack { Text(L("设备")).frame(width:180,alignment:.leading); ForEach(permissionOrder,id: \.self) { key in Text(L(permissionTitles[key]!)).frame(width:88) } }.font(.caption).foregroundStyle(Palette.muted).padding(.horizontal,18)
-                    ForEach(devices,id: \.masterChoiceID) { device in
-                        HStack(spacing:0) {
-                            VStack(alignment:.leading,spacing:7) {
-                                if device["master"] as? Bool == true {
-                                    Text(L("主设备")).font(.caption).foregroundStyle(Palette.master)
-                                        .padding(.horizontal,7).padding(.vertical,3)
-                                        .background(Palette.master.opacity(0.08), in:Capsule())
-                                }
-                                Text(device["name"] as? String ?? L("设备")).font(.headline)
-                                Text(L(device["local"] as? Bool == true ? "本机" : device["online"] as? Bool == true ? "在线" : "离线"))
-                                    .font(.caption).foregroundStyle(Palette.muted)
-                                if let message=device["message"] as? String,!message.isEmpty {
-                                    Text(Model.displayMessage(message)).font(.caption).foregroundStyle(Palette.muted)
-                                }
-                            }.frame(width:180,alignment:.leading)
-                            ForEach(permissionOrder,id: \.self) { key in
-                                PermissionCellView(model:model,device:device,row:(device["permissions"] as? [[String:Any]] ?? []).first { $0["key"] as? String == key } ?? ["key":key],refresh:refreshDevices).frame(width:88)
-                            }
-                        }.padding(18).background(Palette.card,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(Palette.line))
+                VStack(alignment:.leading,spacing:10) {
+                    HStack(spacing:0) { Text(L("设备")).frame(width:deviceWidth,alignment:.leading); ForEach(permissionOrder,id: \.self) { key in Text(L(permissionTitles[key]!)).frame(width:permissionWidth) } }.font(.caption).foregroundStyle(Palette.muted).padding(.horizontal,inset)
+                    rows(devices.filter(isOnline))
+                    let offline = devices.filter { !isOnline($0) }
+                    if !offline.isEmpty {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { expanded.toggle() }
+                        } label: {
+                            HStack {
+                                Text(L("不在线设备")).fontWeight(.medium)
+                                Text(String(offline.count)).foregroundStyle(Palette.muted).monospacedDigit()
+                                Spacer()
+                                Image(systemName:"chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
+                            }.padding(.horizontal,inset).frame(width:rowWidth,height:44).background(Palette.card,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(Palette.line))
+                        }.buttonStyle(.plain)
+                        if expanded { rows(offline) }
                     }
                 }.padding(1)
             }
@@ -2190,7 +2284,8 @@ struct TargetPermissionGuide: View {
             Text(L("开启")+L(permissionTitles[key] ?? key)).font(.title2)
             PermissionGlyph(key:key).stroke(lineWidth:1.6).frame(width:44,height:44).foregroundStyle(Palette.accent)
             Text(request["id"] as? String == model.state["id"] as? String ? L("请在本机完成权限设置") : L("来自 ")+(request["name"] as? String ?? L("设备"))+L(" 的权限设置请求"))
-            Text(L("开启后允许请求设备使用此功能。系统权限仍需在本机完成授权。")).font(.callout).foregroundStyle(Palette.muted)
+            Text(L(request["source"] as? String == "mouse-feel" ? "调整鼠标手感只需系统权限，不会授予其他设备控制权。" : "开启后允许请求设备使用此功能。系统权限仍需在本机完成授权。")).font(.callout).foregroundStyle(Palette.muted)
+            if key == "input" || key == "screen" { MacPermissionRecoveryHint(model:model, keys:[key]) }
             if !error.isEmpty { Text(Model.displayMessage(error)).foregroundStyle(Palette.danger) }
             HStack {
                 Button(L(key=="input" || key=="screen" ? "打开系统设置":"开启权限")) {
@@ -2207,6 +2302,20 @@ struct TargetPermissionGuide: View {
     }
 }
 
+struct MacPermissionRecoveryHint: View {
+    @ObservedObject var model: Model
+    var keys: Set<String> = ["input", "inputMonitoring", "screen"]
+    var body: some View {
+        let caps = model.state["capabilities"] as? [String: Any] ?? [:]
+        if caps["simulated"] as? Bool != true && keys.contains(where: { caps[$0] as? Bool == false }) {
+            Text(L("如果系统设置已开启权限，LanLink 仍显示未授权，可能是更新后签名发生了变化。请在“系统设置 → 隐私与安全性”的对应权限列表中移除旧的 LanLink，再添加当前的 LanLink.app，开启权限后完全退出并重新打开应用。"))
+                .font(.caption).foregroundStyle(Palette.warning).fixedSize(horizontal:false, vertical:true)
+                .padding(12).frame(maxWidth:.infinity, alignment:.leading)
+                .background(Palette.warningSoft, in:RoundedRectangle(cornerRadius:10))
+        }
+    }
+}
+
 struct MacSystemPermissionsView: View {
     @ObservedObject var model: Model
     var capabilities: [String: Any] { model.state["capabilities"] as? [String: Any] ?? [:] }
@@ -2218,10 +2327,11 @@ struct MacSystemPermissionsView: View {
                 Text(L("当前为模拟模式，系统键鼠和录屏能力未启用。")).font(.caption)
             } else {
                 permission("辅助功能 · 接收键鼠控制", key: "input", pane: "Privacy_Accessibility")
-                permission("输入监控 · 使用本机键鼠控制其他设备", key: "host", pane: "Privacy_ListenEvent")
+                permission("输入监控 · 使用本机键鼠控制其他设备", key: "inputMonitoring", pane: "Privacy_ListenEvent")
                 permission("屏幕录制 · 向其他设备分享画面", key: "screen", pane: "Privacy_ScreenCapture")
                 Text(L("在系统设置中允许 LanLink；授权后完全退出并重新打开应用，再刷新状态。"))
                     .font(.caption).foregroundStyle(.secondary)
+                MacPermissionRecoveryHint(model:model)
             }
         }
     }
@@ -2293,6 +2403,7 @@ struct FirstDevicePermissionGuide: View {
                     Text(L("键鼠监听尚未就绪，请退出并重新打开 LanLink。")).font(.caption).foregroundStyle(Palette.muted)
                 }
             }
+            MacPermissionRecoveryHint(model:model, keys:model.upgradePermissionKeys ?? ["input","inputMonitoring","screen"])
             if showPermission("input"), status("input") == "待开启" {
                 Text(L("如果“辅助功能”列表中没有 LanLink，请在 Finder 的“应用程序”中找到 LanLink.app，将它拖入列表，再打开对应开关。"))
                     .font(.caption).foregroundStyle(Palette.muted).padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -2335,7 +2446,15 @@ struct MouseFeelView: View {
     private var device: [String: Any] { devices.first { $0["id"] as? String == selected } ?? [:] }
     private func guide() {
         let id = selected
-        Task { do { let result = try await model.call("mouse-feel-check", ["id": id]); if result["guideRequired"] as? Bool == true { message = "请到该设备完成键鼠权限授权，授权后设置生效" } } catch { message = error.localizedDescription } }
+        Task {
+            do {
+                let result = try await model.call("mouse-feel-check", ["id": id])
+                guard id == selected else { return }
+                if result["guideRequired"] as? Bool == true { message = "请到该设备完成键鼠权限授权，授权后设置生效" }
+                else if result["needsMonitoring"] as? Bool == true { message = "调整本机鼠标需要在对应 Mac 上开启输入监控。" }
+                else { message = "有未保存的更改" }
+            } catch { if id == selected { message = error.localizedDescription } }
+        }
     }
     private func toggle(_ key: String) -> Binding<Bool> {
         Binding(get: { drafts[selected]?[key] as? Bool ?? false }, set: { value in
@@ -2525,7 +2644,7 @@ struct SettingsView: View {
                     Toggle(isOn:Binding(get:{model.state["gameMode"] as? Bool ?? false},set:{model.perform("settings",["gameMode":$0])})) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(L("游戏模式"))
-                            Text(L("键鼠切换到其他设备后锁定在该设备，并发送鼠标原始位移，适合需要鼠标控制视角的游戏。按 Control + Option + F12 返回本机。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(L("检测到本机或当前控制的设备正在运行前台游戏时，自动暂停屏幕边缘切换。按 Control + Option + F12 返回本机。")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Text(L("主设备与设备布局保持一致，选择后立即同步；以下切换设置需点击保存。")).font(.caption).foregroundStyle(.secondary)
@@ -2943,14 +3062,34 @@ struct PairingView: View {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { if redirecting || mainWindow == nil { return .terminateNow }; model.quit(); return .terminateLater }
     func applicationWillTerminate(_ notification: Notification) { DistributedNotificationCenter.default().removeObserver(self); instance?.release() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { if sender === mainWindow { closeMainWindow(); return false }; if let remote = model.remoteModel(for: sender) { remote.closeRemote() }; if sender === model.permissionWindow { model.permissionWindow = nil; model.perform("permission-dismiss") }; return true }
-    func windowDidResignKey(_ notification: Notification) { if let w = notification.object as? NSWindow, let remote = model.remoteModel(for: w), remote.controlling, !remote.showingInputModeDialog { let resume=remote.autoControl; remote.release(); remote.resumeRemote=resume } }
-    func windowDidBecomeKey(_ notification: Notification) { if let w=notification.object as? NSWindow, let remote = model.remoteModel(for: w), remote.resumeRemote { remote.resumeRemote=false; remote.autoControl=true } }
+    func windowDidResignKey(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow, let remote = model.remoteModel(for:w) else { return }
+        remote.remoteSurface?.releaseHeld()
+        if !remote.remotePhone && remote.controlling && !remote.showingInputModeDialog {
+            let resume=remote.autoControl; remote.release(); remote.resumeRemote=resume
+        }
+    }
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let w=notification.object as? NSWindow, let remote=model.remoteModel(for:w) else { return }
+        for other in model.remoteModels.values where other !== remote && other.controlling && !other.showingInputModeDialog {
+            let resume=other.autoControl; other.release(); other.resumeRemote=resume
+        }
+        if remote.resumeRemote {
+            remote.resumeRemote=false; remote.autoControl=true
+            Task { await remote.beginRemoteControl() }
+        }
+    }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, let remote = model.remoteModel(for:window) else { return }
+        remote.remoteDock.align()
+        remote.remoteDock.used()
+    }
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
         guard let model = model.remoteModel(for: sender), model.remotePhone else { return size }
-        guard let surface=model.remoteSurface, surface.bounds.width>0 else { return size }
-        let extraW=sender.frame.width-surface.bounds.width, extraH=sender.frame.height-surface.bounds.height
-        let width=max(270+model.remoteSidebarExtent,max(size.width,(360-extraH)*model.remoteRatio+extraW))
-        return NSSize(width:width,height:(width-extraW)/model.remoteRatio+extraH)
+        guard let area=sender.screen?.visibleFrame else { return size }
+        let ratio=model.remoteRatio
+        let width=min(area.width-(model.remoteSidebarCollapsed ? 0 : 64),(area.height-86)*ratio,max(260,158*ratio,size.width))
+        return NSSize(width:width,height:width/ratio)
     }
 }
 
@@ -2979,8 +3118,30 @@ struct PairingView: View {
 
 @MainActor final class EdgeGlowPanel:NSPanel{
     static var current:EdgeGlowPanel?;var counting=false
+    private static var gameNotice: NSPanel?
+    private static func showGameNotice() {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        gameNotice?.close()
+        let view = NSHostingView(rootView: VStack(alignment:.leading,spacing:5) {
+            Text(L("游戏模式已生效")).font(.headline).foregroundStyle(Palette.accent)
+            Text(L("已暂停屏幕边缘切换，离开游戏后自动恢复")).foregroundStyle(Palette.ink)
+        }.padding(.horizontal,18).padding(.vertical,14).background(Palette.card,in:RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).stroke(Palette.line)).fixedSize())
+        let size = view.fittingSize
+        let rect = NSRect(x:screen.visibleFrame.maxX-size.width-22,y:screen.visibleFrame.minY+22,width:size.width,height:size.height)
+        let panel = EdgeGlowPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        panel.isReleasedWhenClosed=false;panel.isOpaque=false;panel.backgroundColor = .clear
+        panel.ignoresMouseEvents=true;panel.level = .statusBar;panel.hidesOnDeactivate=false
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        panel.contentView=view;gameNotice=panel;panel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline:.now()+5) { [weak panel] in
+            guard let panel, gameNotice === panel else { return }
+            panel.close();gameNotice=nil
+        }
+    }
     static func feedback(_ f:[String:Any]){
         let phase=f["phase"] as? String ?? "",edge=f["edge"] as? String ?? ""
+        if phase=="game" { showGameNotice(); return }
         if phase=="clear" || phase=="cancel"{if phase=="clear" || current?.counting==true{current?.close();current=nil};return}
         guard ["left","right","top","bottom"].contains(edge) else{return}
         if phase=="countdown"{

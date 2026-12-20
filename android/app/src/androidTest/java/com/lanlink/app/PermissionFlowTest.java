@@ -140,7 +140,7 @@ public final class PermissionFlowTest extends Instrumentation {
     if (!value) throw new AssertionError(message);
   }
 
-  private void denied(
+  private IOException denied(
       Method method, LinkService service, Wire peer, String operation, JSONObject args)
       throws Exception {
     try {
@@ -148,6 +148,7 @@ public final class PermissionFlowTest extends Instrumentation {
       throw new AssertionError(operation + " unexpectedly allowed");
     } catch (InvocationTargetException expected) {
       check(expected.getCause() instanceof java.io.IOException, "expected permission denial");
+      return (IOException) expected.getCause();
     }
   }
 
@@ -340,9 +341,8 @@ public final class PermissionFlowTest extends Instrumentation {
       RemoteInteractionProbe.run(this, activity, service);
       HelperRecoveryProbe.run(service);
       // Subsequent cases represent a never-authorized device rather than a short disconnect.
-      Field success = ShellChannel.class.getDeclaredField("lastSuccess");
-      success.setAccessible(true);
-      success.setLong(service.shell, 0);
+      service.shell.revokeAdb();
+      check(!service.shell.recovering(), "revoking the fixture helper clears recovery grace");
       GroupControlProbe.run(this, activity);
       checkPages(activity);
       // This isolated service/UI test injects a peer without a TCP transport. Stop network
@@ -357,9 +357,6 @@ public final class PermissionFlowTest extends Instrumentation {
       service.consent.reset();
       peer = new Wire(new Socket(), Wire.obj(), Wire.parseToken(service.token), service);
       peer.id = "11111111-1111-4111-8111-111111111111";
-      // A previous run deliberately stops this same fixture peer. This case models
-      // a new requester, so remove only its persisted stop marker before first consent.
-      ((java.util.Set<?>) field(service,"pausedPeers")).remove(peer.id);
       peer.info = Wire.obj("name", "测试电脑", "platform", "windows");
       Method method =
           LinkService.class.getDeclaredMethod("handle", Wire.class, String.class, JSONObject.class);
@@ -546,6 +543,10 @@ public final class PermissionFlowTest extends Instrumentation {
       capture("remote-function-keys");
       runOnMainSync(remote::dismiss);
       owner.set(service, peer.id);
+      String endedId = java.util.UUID.randomUUID().toString();
+      Field ownerSession = LinkService.class.getDeclaredField("ownerEdgeSession");
+      ownerSession.setAccessible(true);
+      ownerSession.set(service, endedId);
       runOnMainSync(
           () -> {
             try {
@@ -571,16 +572,16 @@ public final class PermissionFlowTest extends Instrumentation {
       boolean providerDenied=false;
       try{getTargetContext().getContentResolver().call(android.net.Uri.parse("content://com.lanlink.app.adbsetup"),"bootstrap",null,null);}catch(SecurityException expected){providerDenied=true;}
       check(providerDenied,"ordinary application UID cannot access physical ADB setup secret");
-      check(
-          ((java.util.Set<?>) field(service, "pausedPeers")).contains(peer.id),
-          "automatic reconnect blocked after local stop");
+      IOException stale = denied(method, service, peer, "prepare", Wire.obj("edgeSession", endedId));
+      check(stale.getMessage().startsWith("CONTROL_ENDED:"), "stopped session cannot reconnect");
       JSONObject stoppedReport=(JSONObject)method.invoke(service,peer,"permission-status",Wire.obj());
       check(stoppedReport.getJSONObject("permissions").getJSONObject("input").getBoolean("peerAllowed"),"stopping keeps the input grant visible");
       check(!stoppedReport.getJSONObject("permissions").getJSONObject("clipboard").getBoolean("peerAllowed"),"stopping preserves partial denials");
       // The fixture has no system input helper, so prepare still fails at OS readiness,
       // but a new explicit session must not ask for the remembered device grant again.
-      denied(method,service,peer,"prepare",Wire.obj("newSession",true));
-      check(!((java.util.Set<?>)field(service,"pausedPeers")).contains(peer.id),"new session clears only the stop marker");
+      IOException fresh = denied(method, service, peer, "prepare",
+          Wire.obj("newSession", true, "edgeSession", java.util.UUID.randomUUID().toString()));
+      check(fresh.getMessage().startsWith("PERMISSION_REQUIRED:"), "new session reaches system readiness checks");
       check(service.consent.peek()==null && service.consent.allowed(peer.id,"input") && !service.consent.allowed(peer.id,"clipboard"),"new session retains grants without another approval");
       DeviceConsent afterStop=new DeviceConsent(getTargetContext().getSharedPreferences("identity",0).getString("device_grants","{}"));
       check(afterStop.allowed(peer.id,"input") && !afterStop.allowed(peer.id,"clipboard"),"remembered grants survive stop and restart");

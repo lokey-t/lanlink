@@ -185,7 +185,7 @@ npm start
 
 The script builds the Swift UI, system bridge, and Rust QUIC library. By default, it also builds and bundles FFmpeg from a pinned source release. Set `LANLINK_FFMPEG_DIST` to use an existing video runtime directory containing `bin/ffmpeg` and `LICENSE.txt`.
 
-Apple Silicon output: `dist/LanLink-0.93.0-macos-arm64/LanLink.app` and `dist/LanLink-0.93.0-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. The current script uses ad-hoc signing, without Apple Developer signing or notarization.
+Apple Silicon output: `dist/LanLink-0.93.0-macos-arm64/LanLink.app` and `dist/LanLink-0.93.0-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. Builds default to a persistent self-signed identity without notarization. Before the first build, run `sh scripts/setup-macos-signing.sh` once on the Mac. Back up the certificate with its private key and the fingerprint in `~/Library/Application Support/LanLink Signing/identity`.
 
 </details>
 

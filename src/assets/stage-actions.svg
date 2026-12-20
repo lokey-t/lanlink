@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="folder" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 2 6 L 2 5 L 9 5 L 12 8 L 22 8 L 22 19 L 2 19 Z M 2 10 L 22 10"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 10 5 L 3 12 L 10 19 M 3 12 L 21 12"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 21 10 L 19 6 L 15 3 L 10 3 L 6 5 L 3 9 M 21 4 L 21 10 L 15 10 M 3 14 L 5 18 L 9 21 L 14 21 L 18 19 L 21 15 M 3 20 L 3 14 L 9 14"/></symbol>
+  <symbol id="delete" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 3 6 L 21 6 M 9 6 L 9 3 L 15 3 L 15 6 M 5 6 L 6 21 L 18 21 L 19 6 M 10 10 L 10 17 M 14 10 L 14 17"/></symbol>
+  <symbol id="clear" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 3 6 L 21 6 M 9 6 L 9 3 L 15 3 L 15 6 M 5 6 L 6 21 L 18 21 L 19 6 M 9 11 L 15 17 M 15 11 L 9 17"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 2 10 L 22 2 L 14 22 L 10 14 Z M 10 14 L 22 2"/></symbol>
+  <symbol id="retry" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 3 10 L 5 6 L 9 3 L 14 3 L 18 5 L 21 9 L 21 14 L 19 18 L 15 21 L 10 21 L 6 19 L 4 16 M 3 4 L 3 10 L 9 10"/></symbol>
+  <symbol id="cancel" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 5 5 L 19 19 M 19 5 L 5 19"/></symbol>
+  <symbol id="start" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 6 3 L 20 12 L 6 21 Z"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M 4 12 L 5 12 M 11.5 12 L 12.5 12 M 19 12 L 20 12"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path fill="none" stroke="#5B6BD5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M 12 3 L 12 21 M 5 14 L 12 21 L 19 14"/></symbol>
+</svg>

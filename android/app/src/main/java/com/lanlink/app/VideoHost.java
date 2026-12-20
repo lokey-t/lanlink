@@ -17,7 +17,6 @@ final class VideoHost implements AutoCloseable {
   final ArrayBlockingQueue<VideoWire.Frame> frames = new ArrayBlockingQueue<>(8);
   volatile long expires = System.currentTimeMillis() + 10000, sendingAt;
   volatile boolean closed, needKey = true;
-  private volatile boolean sentVideo;
   volatile Socket socket;
   volatile VideoWire wire;
   volatile VideoSource encoder;
@@ -110,7 +109,7 @@ final class VideoHost implements AutoCloseable {
                   if(frame!=null&&frame.h264&&System.currentTimeMillis()-frame.time>150){frames.clear();needKey=true;if(encoder!=null)encoder.requestKey();continue;}
                   if (frame != null) {
                     sendingAt = System.currentTimeMillis();
-                    if(rtc!=null){if(!rtc.send(frame)){needKey=true;if(adaptive.congested(Math.max(rtc.queued(),128*1024))&&encoder!=null)encoder.setBitrate(adaptive.rate);if(encoder!=null)encoder.requestKey();} else if(!frame.heartbeat) sentVideo=true;}else { wire.send(frame); if(!frame.heartbeat) sentVideo=true; }
+                    if(rtc!=null){if(!rtc.send(frame)){needKey=true;if(adaptive.congested(Math.max(rtc.queued(),128*1024))&&encoder!=null)encoder.setBitrate(adaptive.rate);if(encoder!=null)encoder.requestKey();}}else { wire.send(frame); }
                     sentAt = System.currentTimeMillis();
                     sendingAt = 0;
                   }
@@ -181,7 +180,6 @@ final class VideoHost implements AutoCloseable {
     if (p != peer || closed) throw new IOException("串流已结束");
     service.requireScreen(peer);
     expires = System.currentTimeMillis() + 10000;
-    if (sentVideo) service.keepRemoteDisplay(peer);
     if(feedback!=null && feedback.optBoolean("needKey") && encoder!=null)encoder.requestKey();
     long queued = Math.max(rtc!=null?rtc.queued():0,sendingAt != 0 && System.currentTimeMillis() - sendingAt > 100 ? 100000 : 0);
     if (adaptive.feedback(feedback, queued) && encoder != null) encoder.setBitrate(adaptive.rate);

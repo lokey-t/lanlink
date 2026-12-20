@@ -14,6 +14,8 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastFrameAt = DispatchTime.now()
     private var frameCount = 0
     private var staticRefresh: DispatchSourceTimer?
+    private var commands = Data()
+    private var forceKey = false
 
     static func run(_ arguments: ArraySlice<String>) -> Never {
         let values = arguments.compactMap { Int32($0) }
@@ -68,6 +70,13 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
             VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
         }
         guard VTCompressionSessionPrepareToEncodeFrames(encoder) == 0 else { exit(1) }
+        // Local parent pipe. A zero requests an IDR, otherwise update the
+        // bitrate in place. Pipe reads can split or coalesce commands.
+        FileHandle.standardInput.readabilityHandler = { [weak self] input in
+            let data = input.availableData
+            if data.isEmpty { input.readabilityHandler = nil; return }
+            self?.captureQueue.async { [weak self] in self?.applyCommands(data) }
+        }
         let config = SCStreamConfiguration()
         config.width = Int(width)
         config.height = Int(height)
@@ -103,13 +112,34 @@ final class StreamVideo: NSObject, SCStreamOutput, SCStreamDelegate {
         encode(pixels, at: CMSampleBufferGetPresentationTimeStamp(sample))
     }
 
+    private func applyCommands(_ data: Data) {
+        guard let encoder else { return }
+        commands.append(data)
+        while commands.count >= 4 {
+            let rate = commands.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            commands.removeFirst(4)
+            if rate == 0 {
+                forceKey = true
+            } else if (500_000...30_000_000).contains(rate) {
+                guard VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate,
+                                           value: NSNumber(value: rate)) == 0 else { exit(1) }
+            }
+        }
+        if forceKey, let image = lastImage {
+            encode(image, at: CMClockGetTime(CMClockGetHostTimeClock()))
+        }
+    }
+
     private func encode(_ pixels: CVPixelBuffer, at time: CMTime) {
         guard let encoder else { return }
         lastFrameAt = .now()
         frameCount += 1
+        let options: CFDictionary? = forceKey
+            ? [kVTEncodeFrameOptionKey_ForceKeyFrame as String: true] as CFDictionary : nil
+        forceKey = false
         let code = VTCompressionSessionEncodeFrame(encoder, imageBuffer: pixels,
                   presentationTimeStamp: time,
-                  duration: .invalid, frameProperties: nil, sourceFrameRefcon: nil, infoFlagsOut: nil)
+                  duration: .invalid, frameProperties: options, sourceFrameRefcon: nil, infoFlagsOut: nil)
         if code != 0 { exit(1) }
     }
 

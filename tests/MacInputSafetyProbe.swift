@@ -3,6 +3,17 @@ import CoreGraphics
 
 @main struct MacInputSafetyProbe {
  static func main() {
+  // Incoming Windows drag, with Accessibility granted but no Input Monitoring.
+  // Simulate the tap transition and repeated 500 ms watchdog polls without
+  // posting synthetic events to the machine running this test.
+  inputUnavailable = false; remote = false; inputSessionActive = true
+  inputLease = Date().addingTimeInterval(60)
+  buttons = [0]; held = [55]
+  for _ in 0..<12 {
+   precondition(!refreshInputPermissions(accessibility:true,monitoring:false))
+   precondition(buttons == [0] && held == [55] && inputUnavailable)
+  }
+  buttons.removeAll(); held.removeAll()
   // No TCC changes or real input capture: simulate revocation while a remote
   // session still has a healthy lease, for each permission independently.
   for grants in [(false,true),(true,false),(false,false)] {

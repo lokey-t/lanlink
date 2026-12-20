@@ -77,8 +77,7 @@ final class RemoteScreenDim implements AutoCloseable {
     try (BufferedReader reader = new BufferedReader(new InputStreamReader(monitor.getInputStream()))) {
       for (String event; (event = reader.readLine()) != null; ) {
         String text = event.trim();
-        if (text.contains("ABS_MT_TRACKING_ID") && !text.endsWith("ffffffff")
-            || text.contains("BTN_TOUCH") && text.endsWith("DOWN")) {
+        if (isTouch(text)) {
           synchronized (this) {
             if (touchMonitor == monitor) {
               touched = true;
@@ -93,7 +92,13 @@ final class RemoteScreenDim implements AutoCloseable {
     } finally { monitor.destroy(); }
   }
 
-  private static String touchscreen() throws Exception {
+  static boolean isTouch(String event) {
+    return event.contains("ABS_MT_TRACKING_ID") && !event.trim().endsWith("ffffffff")
+        || event.contains("BTN_TOUCH") && (event.contains("DOWN") || event.trim().endsWith("00000001"))
+        || event.contains("ABS_MT_POSITION_X") || event.contains("ABS_MT_POSITION_Y");
+  }
+
+  static String touchscreen() throws Exception {
     Process probe = new ProcessBuilder("/system/bin/getevent", "-lp")
         .redirectError(new File("/dev/null")).start();
     try (BufferedReader reader = new BufferedReader(new InputStreamReader(probe.getInputStream()))) {
@@ -106,7 +111,9 @@ final class RemoteScreenDim implements AutoCloseable {
           path = candidate.matches("/dev/input/event[0-9]+") ? candidate : null;
           direct = touch = false;
         }
-        direct |= line.contains("INPUT_PROP_DIRECT");
+        direct |= line.contains("INPUT_PROP_DIRECT")
+            || (line.trim().startsWith("name:") && line.contains("\"virtio_input_multi_touch_1\"")
+                && android.os.Build.HARDWARE.matches("ranchu|goldfish"));
         touch |= line.contains("ABS_MT_TRACKING_ID") || line.contains("BTN_TOUCH");
       }
       return direct && touch ? path : null;
@@ -129,6 +136,18 @@ final class RemoteScreenDim implements AutoCloseable {
   private void set(float level) throws Exception {
     if (temporary.getParameterCount() == 2) temporary.invoke(display, 0, level);
     else temporary.invoke(display, level);
+  }
+
+  // Temporary overrides do not change the user's saved brightness or auto mode.
+  synchronized void blackout() {
+    try {
+      prepareDisplay();
+      if (!Float.isFinite(original) || original < 0) return;
+      set(0f);
+      overridden = true;
+    } catch (Exception ignored) {
+      // The capture-excluded layer still provides black on restricted displays.
+    }
   }
 
   private void restore() {

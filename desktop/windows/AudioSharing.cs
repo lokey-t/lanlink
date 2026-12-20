@@ -33,6 +33,10 @@ namespace LanLink.Desktop {
     static MenuItem AudioItem(string label,Action fn) {
       var item=new MenuItem {Header=label};item.Click+=delegate{fn();};return item;
     }
+    void GrantAudio(object row,string grant,string label,bool on) {
+      if(!on && !Confirm(this,"音频授权",Json.Text(row,"name")+" · "+label+"？授权后重连时会自动生效，可在此撤销。"))return;
+      AudioCall(new {owner=Json.Text(State,"id"),target=Json.Text(row,"id"),grant,enabled=!on});
+    }
     void AudioMenu(object row,string kind,bool settings) {
       var menu=new ContextMenu();
       if(settings && !Json.Flag(row,"local")) {
@@ -43,10 +47,7 @@ namespace LanLink.Desktop {
           string label=labels[index++];
           if(grant=="microphone"&&!on)menu.Items.Add(AudioItem("仅本次连接允许使用麦克风",()=>
             AudioCall(new {owner=Json.Text(State,"id"),target=Json.Text(row,"id"),grant,enabled=true,once=true})));
-          menu.Items.Add(AudioItem((on?"✓ ":"　")+label,()=>{
-            if(!on && !Confirm(this,"音频授权",Json.Text(row,"name")+" · "+label+"？授权后重连时会自动生效，可在此撤销。"))return;
-            AudioCall(new {owner=Json.Text(State,"id"),target=Json.Text(row,"id"),grant,enabled=!on});
-          }));
+          menu.Items.Add(AudioItem((on?"✓ ":"　")+label,()=>GrantAudio(row,grant,label,on)));
         }
         menu.Items.Add(new Separator());
       }
@@ -117,6 +118,12 @@ namespace LanLink.Desktop {
         var title=Text(Json.Text(dest,"name"),16);title.FontWeight=FontWeights.SemiBold;title.ToolTip=title.Text;
         heading.Children.Add(title);info.Children.Add(heading);
         info.Children.Add(Text(!Json.Flag(dest,"ready")?"对端未支持":controller!=""?"被控中 · "+name(controller):Json.Flag(dest,"local")?"本机 · 日常":"在线",12,"#65748B"));
+        if(Json.Flag(dest,"manageRequested")){
+          info.Children.Add(Text("对方申请管理本机音频",12,"#9A6E1F"));
+          info.Children.Add(Button("允许管理本机音频",()=>GrantAudio(dest,"manage","允许管理本机音频",false)));
+        }else if(Json.Get(dest,"canManage") is bool){
+          info.Children.Add(Text(Json.Flag(dest,"canManage")?"可管理对方音频":"管理对方音频需对方授权",12,"#65748B"));
+        }
         if(Json.Flag(dest,"microphone"))info.Children.Add(Text(Json.Flag(dest,"micSharing")?"麦克风共享中":"已授权本机麦克风",12,"#2F8566"));
         if(Json.Flag(dest,"ready")&&(Json.Text(dest,"mic")!=id||Json.Text(dest,"out")!=id))
           info.Children.Add(Text("输入 → "+name(Json.Text(dest,"mic"))+"\n输出 → "+name(Json.Text(dest,"out")),12,"#65748B"));

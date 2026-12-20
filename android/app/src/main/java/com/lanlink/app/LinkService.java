@@ -67,6 +67,14 @@ public class LinkService extends Service implements Wire.Listener {
   private boolean ownerFallbackAccepted;
   private volatile boolean ownerPointer,ownerScreen;
   private String ownerEdgeSession;
+  private boolean gameLocked;
+  private synchronized JSONObject pointerGame(JSONObject reply,boolean playing,String session) throws JSONException {
+    if(session==null || !session.equals(ownerEdgeSession) || !ownerPointer || owner==null)return reply;
+    boolean overlay=android.provider.Settings.canDrawOverlays(this);
+    if(playing && !gameLocked && overlay)main.post(()->EdgeGlow.showGameNotice(this));
+    gameLocked=playing;
+    return reply.put("gameActive",playing).put("notifyHere",!overlay);
+  }
   private long ownerGlowSeq;
   private volatile long glowGeneration;
   private volatile boolean ownerNativePointer;
@@ -215,7 +223,7 @@ public class LinkService extends Service implements Wire.Listener {
 
   private String notifiedController, lastCapabilities;
   private volatile long ownerUntil;
-  private long displayControlSession;
+  private boolean keepBright;
   private String outgoingPending, outgoingViewer;
   private boolean outgoingCancelled, outgoingReleasing;
   private String outgoingSession;
@@ -1205,6 +1213,7 @@ public class LinkService extends Service implements Wire.Listener {
     if(method.equals("quicOpen"))return quic.offer(p);
     if(method.equals("stage-cancel"))return staging.remoteStopped(p,a.optString("id"),false,"");
     if(method.equals("stage-failed"))return staging.remoteStopped(p,a.optString("id"),true,a.optString("error","接收失败，请重试"));
+    if(method.equals("stage-receipt"))return staging.receipt(p,a.optString("id"));
     if(method.equals("stage-complete"))return staging.complete(p,a.optString("id"));
     if(method.equals("stage-preview"))return staging.applyPreview(p,a.optJSONObject("preview"));
     if(method.equals("stage-offer"))return staging.accept(p,a);
@@ -1213,7 +1222,8 @@ public class LinkService extends Service implements Wire.Listener {
     if(method.equals("stage-begin")){requireClipboardPermission(p);return staging.begin(p,a.optString("id"),a.optBoolean("resume"));}
     if (method.equals("adb-permission-request")) {
       if (peers.get(p.id) != p) throw new IOException("设备连接已结束");
-      if (!rootEnabled() && !nonRootAuthorized()) needPermission(p, "adb");
+      // Only a previously revoked grant needs a local restoration prompt.
+      if (adbRevoked() && !rootEnabled() && !nonRootAuthorized()) needPermission(p, "adb");
       return obj();
     }
     if (method.equals("permission-request")) {
@@ -1374,6 +1384,7 @@ public class LinkService extends Service implements Wire.Listener {
         if ("bluetooth".equals(a.optString("inputTransport")))
           throw new IOException("BLUETOOTH_NOT_READY: 安卓端已停用蓝牙键鼠");
         boolean pointerMode = a.optBoolean("pointer", !a.optBoolean("screen"));
+        boolean playing=false;
         final long generation;
         synchronized (this) {
           generation = inboundGeneration;
@@ -1394,7 +1405,7 @@ public class LinkService extends Service implements Wire.Listener {
             throw new IOException("CONTROL_CONFLICT: 本设备正在被另一台设备控制");
           if (!p.id.equals(owner) || ownerPointer != pointerMode) {
             shell.request(obj("method", "release"));
-            displayControlSession++;
+            keepBright=false;
           }
           owner = p.id;
           ownerFallbackAccepted = a.optBoolean("fallbackAccepted");
@@ -1406,7 +1417,11 @@ public class LinkService extends Service implements Wire.Listener {
           ownerNativePointer = false;
           ownerUntil = System.currentTimeMillis() + 4000;
           if (ownerPointer) {
-            try { ownerNativePointer = shell.request(obj("method", "activatePointer")).optBoolean("nativePointer"); }
+            try {
+              JSONObject status=shell.request(obj("method","activatePointer","autoGame",a.optBoolean("autoGame")));
+              ownerNativePointer=status.optBoolean("nativePointer");
+              playing=status.optBoolean("gameActive");
+            }
             catch (Exception ignored) {}
             if (!ownerNativePointer) {
               owner = null;
@@ -1423,7 +1438,7 @@ public class LinkService extends Service implements Wire.Listener {
               }
             });
         clearEdgeGlow();
-        return capabilities();
+        return pointerGame(capabilities(),playing,session);
       }
       case "release":
         synchronized (this) {
@@ -1436,17 +1451,19 @@ public class LinkService extends Service implements Wire.Listener {
           }
         }
         return obj();
-      case "keepControl":
+      case "keepControl": {
         requireOwner(p);
+        boolean playing=false;
         if (shell.ready()) {
           if (ownerPointer) {
-            boolean nativePointer =
-                shell.request(obj("method", "activatePointer")).optBoolean("nativePointer");
-            ownerNativePointer = nativePointer;
+            JSONObject status=shell.request(obj("method","activatePointer","autoGame",a.optBoolean("autoGame")));
+            ownerNativePointer=status.optBoolean("nativePointer");
+            playing=status.optBoolean("gameActive");
           } else shell.request(obj("method", "heartbeat"));
         }
         refreshRemoteDisplay();
-        return obj();
+        return pointerGame(obj(),playing,a.optString("edgeSession",null));
+      }
       case "remote-display":
         return handleRemoteDisplay(p, a);
       case "input":
@@ -1548,7 +1565,14 @@ public class LinkService extends Service implements Wire.Listener {
   private synchronized void input(Wire peer, JSONObject a) throws Exception {
     requireOwner(peer);
     if (!shell.ready()) throw new IOException("INPUT_RECOVERING: 输入助手正在恢复连接");
-    shell.request(obj("method", "input", "args", a, "pointer", ownerPointer));
+    JSONObject request=obj("method", "input", "args", a, "pointer", ownerPointer);
+    String kind=a.optString("kind");
+    boolean activity=(("button".equals(kind)||"key".equals(kind))&&a.optBoolean("down"))
+        || "navigation".equals(kind) || ("wheel".equals(kind)&&a.optInt("delta")!=0);
+    if(activity&&!ownerPointer&&!keepBright&&shell.toolVersion()>=15
+        &&allowed("screen")&&consent.allowed(peer.id,"screen")&&remoteDisplay.interactive()&&!remoteDisplay.locked())
+      request.put("autoPanel",true);
+    shell.request(request);
   }
 
   private synchronized void clearEdgeGlow(){long generation=++glowGeneration;main.post(()->{if(generation==glowGeneration){if(edgeGlow!=null)edgeGlow.close();edgeGlow=null;}});}
@@ -1560,6 +1584,7 @@ public class LinkService extends Service implements Wire.Listener {
   }
   private void releaseInput(){releaseInput(false);}
   private void releaseInput(boolean preserveGlow) {
+    gameLocked=false;
     if (remoteDisplay != null) remoteDisplay.release();
     for (VideoHost stream : videoHosts.values()) stream.stopAudio();
     RootCapture capture = rootCapture;
@@ -1580,13 +1605,6 @@ public class LinkService extends Service implements Wire.Listener {
           });
   }
 
-  synchronized void keepRemoteDisplay(Wire peer) {
-    RootCapture capture = rootCapture;
-    if (capture != null && peer.id.equals(owner) && !ownerPointer
-        && ownerUntil > System.currentTimeMillis() && displayControlSession > 0)
-      capture.keepDim(remoteDisplay.interactive() && !remoteDisplay.locked() ? displayControlSession : -1);
-  }
-
   boolean preventRemoteAutoLock() { return prefs.getBoolean("remote_prevent_auto_lock", false); }
 
   synchronized void setPreventRemoteAutoLock(boolean enabled) {
@@ -1599,6 +1617,24 @@ public class LinkService extends Service implements Wire.Listener {
         && owner != null && !ownerPointer && ownerUntil > System.currentTimeMillis());
   }
 
+  // Only use a sensor HAL that is already in injection mode. Never switch the device's sensor mode.
+  private void shakePhone() throws IOException {
+    android.hardware.SensorManager sensors=getSystemService(android.hardware.SensorManager.class);
+    android.hardware.Sensor sensor=sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+    try{
+      Class<?> api=android.hardware.SensorManager.class;
+      java.lang.reflect.Method enable=api.getMethod("initDataInjection",boolean.class);
+      java.lang.reflect.Method sample=api.getMethod("injectSensorData",android.hardware.Sensor.class,float[].class,int.class,long.class);
+      if(sensor==null||!Boolean.TRUE.equals(enable.invoke(sensors,true)))throw new IOException();
+      try{
+        for(float x:new float[]{18,-18,18,-18,18,-18,0}){
+          if(!Boolean.TRUE.equals(sample.invoke(sensors,sensor,new float[]{x,0,9.81f},3,android.os.SystemClock.elapsedRealtimeNanos())))throw new IOException();
+          android.os.SystemClock.sleep(48);
+        }
+      }finally{enable.invoke(sensors,false);}
+    }catch(Exception error){throw new IOException("此设备不支持模拟摇一摇，请在手机上操作");}
+  }
+
   private synchronized JSONObject handleRemoteDisplay(Wire peer, JSONObject args) throws Exception {
     if (!allowed("screen") || !consent.allowed(peer.id, "screen"))
       throw new IOException("未授权查看手机屏幕状态");
@@ -1607,7 +1643,20 @@ public class LinkService extends Service implements Wire.Listener {
     if (!operation.equals("status")) {
       if (!controls) throw new IOException("请先开始桌面控制");
       requireOwner(peer);
-      if (operation.equals("wake")) {
+      if (operation.equals("lock") || operation.equals("volume-up") || operation.equals("volume-down") || operation.equals("panel")) {
+        if(operation.equals("panel")){
+          if(!remoteDisplay.interactive()||remoteDisplay.locked())throw new IOException("请先唤醒并解锁手机");
+          if(rootCapture!=null)rootCapture.keepDim(-1);
+        }
+        shell.request(obj("method","phone-tool","operation",operation));
+      } else if(operation.equals("keep-bright")&&args.opt("enabled") instanceof Boolean){
+        boolean enabled=args.getBoolean("enabled");
+        if(enabled)shell.request(obj("method","phone-tool","operation","restore-auto"));
+        keepBright=enabled;
+      } else if(operation.equals("shake")){
+        if(android.os.Build.HARDWARE.matches("ranchu|goldfish"))return obj("emulator",true);
+        shakePhone();
+      } else if (operation.equals("wake")) {
         RootCapture capture = rootCapture;
         if (capture != null) capture.keepDim(-1);
         remoteDisplay.wake();
@@ -1615,8 +1664,12 @@ public class LinkService extends Service implements Wire.Listener {
         setPreventRemoteAutoLock(args.getBoolean("enabled"));
       } else throw new IOException("无效的屏幕操作");
     }
-    return obj("supported", true, "interactive", remoteDisplay.interactive(),
-        "locked", remoteDisplay.locked(), "preventAutoLock", preventRemoteAutoLock(), "canControl", controls);
+    int version=controls?shell.toolVersion():0;
+    JSONObject panel=version>=15?shell.request(obj("method","phone-tool","operation","panel-status")):new JSONObject();
+    return obj("tools",version>=13,"panelSupported",panel.optBoolean("panelSupported"),
+        "panelDark",panel.optBoolean("panelDark"),"emulator",android.os.Build.HARDWARE.matches("ranchu|goldfish"),
+        "supported", true, "interactive", remoteDisplay.interactive(),
+        "locked", remoteDisplay.locked(), "preventAutoLock", preventRemoteAutoLock(), "canControl", controls, "keepBright", controls && keepBright);
   }
 
   private synchronized void requireIncomingDirection() throws IOException {

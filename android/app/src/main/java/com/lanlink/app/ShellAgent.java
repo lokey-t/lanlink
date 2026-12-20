@@ -14,6 +14,32 @@ import org.json.JSONObject;
 
 // Launched only by the user's adb shell or su command, not by a normal app UID.
 public final class ShellAgent {
+  // Ask only for the foreground task while the authorized pointer lease is active.
+  // The package name stays in the helper, only its game category leaves this process.
+  static boolean foregroundGame() throws ReflectiveOperationException {
+    Object service=Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
+    for(Method method:Class.forName("android.app.IActivityTaskManager").getMethods()){
+      if(!method.getName().equals("getTasks")) continue;
+      Class<?>[] signature=method.getParameterTypes();
+      Object[] args;
+      if(Arrays.equals(signature,new Class<?>[]{int.class,boolean.class,boolean.class,int.class}))
+        args=new Object[]{1,false,true,Display.DEFAULT_DISPLAY};
+      else if(Arrays.equals(signature,new Class<?>[]{int.class,boolean.class,boolean.class}))
+        args=new Object[]{1,false,true};
+      else if(Arrays.equals(signature,new Class<?>[]{int.class}))args=new Object[]{1};
+      else continue;
+      List<?> tasks=(List<?>)method.invoke(service,args);
+      if(tasks==null||tasks.isEmpty())return false;
+      Object task=tasks.get(0);
+      android.content.pm.ActivityInfo activity=(android.content.pm.ActivityInfo)
+          task.getClass().getField("topActivityInfo").get(task);
+      if(activity==null||activity.applicationInfo==null)return false;
+      android.content.pm.ApplicationInfo app=activity.applicationInfo;
+      return app.category==android.content.pm.ApplicationInfo.CATEGORY_GAME ||
+          (app.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME)!=0;
+    }
+    return false;
+  }
   private static Object manager;
   private static android.net.LocalServerSocket singleton;
   private static Method inject;
@@ -25,7 +51,8 @@ public final class ShellAgent {
   private static VirtualHid hid;
   private static long hidRetryAt;
   private static float x = 100, y = 100;
-  private static long downTime = 0, lease = 0;
+  private static long downTime = 0;
+  private static volatile long lease;
   private static Process videoProcess;
   private static AdbAudioCapture sharedAudio;
 
@@ -202,7 +229,10 @@ public final class ShellAgent {
     post(event);
   }
 
+  private static final RemotePanel panel=new RemotePanel();
+
   private static synchronized void release() {
+    panel.restore();
     for (int code : new ArrayList<>(held))
       try {
         key(code, false);
@@ -229,6 +259,20 @@ public final class ShellAgent {
     lease = SystemClock.uptimeMillis() + 3500;
     String method = m.getString("method");
     if (method.equals("heartbeat")) return;
+    if (method.equals("phone-tool")) {
+      String operation=m.getString("operation");
+      if(operation.equals("restore-auto")){panel.cancelAutomatic();return;}
+      if(operation.equals("panel")){panel.toggle();return;}
+      int code;
+      switch(operation){
+        case "volume-up":code=KeyEvent.KEYCODE_VOLUME_UP;break;
+        case "volume-down":code=KeyEvent.KEYCODE_VOLUME_DOWN;break;
+        case "lock":panel.restore();code=KeyEvent.KEYCODE_SLEEP;break;
+        default:throw new IOException("无效的屏幕操作");
+      }
+      key(code,true);key(code,false);
+      return;
+    }
     if(method.equals("inputBatch")){
       org.json.JSONArray inputs=m.getJSONArray("inputs");if(inputs.length()<1||inputs.length()>64)throw new IOException("批量输入过多");
       for(int i=0;i<inputs.length();i++){JSONObject a=inputs.getJSONObject(i);String kind=a.getString("kind");if(!kind.equals("move")&&!kind.equals("relative"))throw new IOException("无效批量输入");handle(obj("method","input","args",a,"width",m.getInt("width"),"height",m.getInt("height"),"pointer",m.optBoolean("pointer",true)));}return;
@@ -383,6 +427,7 @@ public final class ShellAgent {
       default:
         throw new IOException("无效输入");
     }
+    if(!m.optBoolean("pointer",true)&&m.optBoolean("autoPanel"))panel.arm();
   }
 
   static JSONObject compactInput(String line)throws Exception {
@@ -488,10 +533,20 @@ public final class ShellAgent {
             }
             if(message.optString("method").equals("clipboard-get"))result=ShellClipboard.get().put("ok",true).put("uid",android.os.Process.myUid());
             else if(message.optString("method").equals("clipboard-set")){ShellClipboard.set(message.optString("text"));result=obj("ok",true,"uid",android.os.Process.myUid());}
+            else if("phone-tool".equals(message.optString("method")) && "panel-status".equals(message.optString("operation"))){
+              // Polling must not renew the control lease.
+              result=obj("ok",true,"panelSupported",panel.supported(),"panelDark",panel.dark());
+            }
             else{handle(message);
             result = obj("ok", true, "uid", android.os.Process.myUid());
             if (message.optString("method").equals("activatePointer"))
-              result.put("nativePointer", hid != null);
+              {
+                result.put("nativePointer", hid != null);
+                if(hid!=null && message.optBoolean("autoGame")){
+                  try {result.put("gameActive",foregroundGame());}
+                  catch(ReflectiveOperationException|RuntimeException ignored){}
+                }
+              }
             }
           } catch (Exception e) {
             result = obj("error", e.getMessage() == null ? "系统输入失败" : e.getMessage());

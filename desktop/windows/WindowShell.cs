@@ -39,6 +39,7 @@ namespace LanLink.Desktop {
         case "play": geometry = "M7,4 L20,12 L7,20 Z"; break;
         case "stop": geometry = "M6,6 L18,6 L18,18 L6,18 Z"; break;
         case "quality": geometry = "M3,3 L3,21 L22,21 M6,17 L11,10 L15,13 L21,5"; break;
+        case "tools": geometry = "M21 5.5 L16.5 10 L14 9.5 L13.5 7 L18 2.5 A6.5 6.5 0 0 0 9.6 10.7 L3 17.3 A2.6 2.6 0 0 0 6.7 21 L13.3 14.4 A6.5 6.5 0 0 0 21 5.5 Z"; break;
         case "settings": geometry = "M9,3 L15,3 L16,6 L19,7 L21,10 L19,13 L19,17 L16,19 L13,19 L10,21 L7,19 L6,16 L3,14 L3,10 L6,8 L7,5 Z M16,12 A4,4 0 1 1 8,12 A4,4 0 1 1 16,12"; break;
         case "account": geometry = "M16,7 A4,4 0 1 1 8,7 A4,4 0 1 1 16,7 M4,21 L4,19 C4,12 20,12 20,19 L20,21"; break;
         case "permissions": geometry = "M12,2 L21,6 L20,14 Q18,20 12,23 Q6,20 4,14 L3,6 Z M7,12 L11,16 L17,9"; break;
@@ -67,6 +68,7 @@ namespace LanLink.Desktop {
         case "power": geometry = "M12,2 L12,12 M7,5 A8,8 0 1 0 17,5"; break;
         case "lock": geometry = "M7,10 L7,7 C7,1 17,1 17,7 L17,10 M6,10 L18,10 Q20,10 20,12 L20,20 Q20,22 18,22 L6,22 Q4,22 4,20 L4,12 Q4,10 6,10 Z M12,15 L12,17"; break;
         case "layout": geometry = "M3,4 L10,4 L10,11 L3,11 Z M14,4 L21,4 L21,11 L14,11 Z M3,15 L10,15 L10,22 L3,22 Z M14,15 L21,15 L21,22 L14,22 Z"; break;
+        case "display": geometry = "M2,4 H22 V17 H2 Z M12,17 V21 M7,21 H17"; break;
         case "pointer": geometry = "M6,3 L6,20 L11,15 L15,21 L18,19 L14,13 L21,12 Z"; break;
         case "keyboard": geometry = "M2,6 L22,6 L22,19 L2,19 Z M5,9 L6,9 M9,9 L10,9 M13,9 L14,9 M17,9 L19,9 M5,12 L6,12 M9,12 L10,12 M13,12 L14,12 M17,12 L19,12 M7,16 L17,16"; break;
         case "wifi": geometry = "M2,8 Q12,0 22,8 M5,12 Q12,6 19,12 M8,16 Q12,12 16,16 M11,20 L13,20"; break;
@@ -83,6 +85,14 @@ namespace LanLink.Desktop {
       var decorator = content as Decorator; if (decorator != null) OnAccent<object>(decorator.Child);
       return content;
     }
+    public static FrameworkElement DisclosureArrow(){
+      var svg=new System.Xml.XmlDocument{XmlResolver=null};
+      svg.Load(System.IO.Path.Combine(MainWindow.Root,"src/assets/sidebar-chevron.svg"));
+      var path=(System.Xml.XmlElement)svg.GetElementsByTagName("path")[0];
+      return new Path{Data=Geometry.Parse(path.GetAttribute("d")),Width=16,Height=16,StrokeThickness=1.6,
+        Stroke=MainWindow.Brush("#65748B"),StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,
+        StrokeEndLineCap=PenLineCap.Round,RenderTransformOrigin=new Point(.5,.5),VerticalAlignment=VerticalAlignment.Center};
+    }
     public static object Label(string text, string icon) {
       var row = new StackPanel { Orientation = Orientation.Horizontal };
       var glyph = Glyph(icon); glyph.Margin = new Thickness(0, 0, 12, 0); row.Children.Add(glyph);
@@ -93,7 +103,7 @@ namespace LanLink.Desktop {
       if(dark)((System.Windows.Shapes.Path)((Viewbox)button.Content).Child).Stroke=new SolidColorBrush(Color.FromRgb(199,205,216));
       UiLocale.Bind(button,System.Windows.Automation.AutomationProperties.NameProperty,tip);return button;
     }
-    public static Border Wrap(Window window, UIElement content, bool resize = true, bool compact = false, bool dark = false, UIElement captionAccessory = null, Action<FrameworkElement> captionReady = null) {
+    public static Border Wrap(Window window, UIElement content, bool resize = true, bool compact = false, bool dark = false, UIElement captionAccessory = null, Action<FrameworkElement> captionReady = null, bool edgeCaption=false, Action toggleZoom=null, Action beginDrag=null) {
       window.WindowStyle = WindowStyle.None;
       window.ResizeMode = resize ? ResizeMode.CanResize : ResizeMode.NoResize;
       window.Background = dark ? Brushes.Black : MainWindow.Brush("#EFF3FA");
@@ -106,9 +116,10 @@ namespace LanLink.Desktop {
       caption.ColumnDefinitions.Add(new ColumnDefinition()); caption.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); root.Children.Add(caption);
       var label = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
       if (!compact) { var brand = Glyph("brand", 23); brand.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(brand, Dock.Left); label.Children.Add(brand); } var captionText=MainWindow.Text(window.Title, compact ? 12 : 14,dark?"#DCE0E8":"#202C43");if(dark)captionText.Foreground=new SolidColorBrush(Color.FromRgb(220,224,232));captionText.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding("Title"){Source=window});captionText.TextTrimming=TextTrimming.CharacterEllipsis;label.Children.Add(captionText); caption.Children.Add(label);
+      if(toggleZoom==null)toggleZoom=()=>window.WindowState=window.WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized;
       caption.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
-        if (e.ClickCount == 2 && resize) window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-        else if (e.LeftButton == MouseButtonState.Pressed) window.DragMove();
+        if (e.ClickCount == 2 && resize) toggleZoom();
+        else if (e.LeftButton == MouseButtonState.Pressed) { if(beginDrag!=null)beginDrag();else window.DragMove(); }
       };
       caption.MouseRightButtonUp += delegate(object sender, MouseButtonEventArgs e) { SystemCommands.ShowSystemMenu(window, window.PointToScreen(e.GetPosition(window))); };
       var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; Grid.SetColumn(controls, 1); caption.Children.Add(controls);
@@ -116,10 +127,17 @@ namespace LanLink.Desktop {
       Action<string, string, Action> add = (icon, tip, action) => {
         controls.Children.Add(CaptionButton(icon,tip,action,dark));
       };
-      if (resize) { add("minimize", "最小化", () => window.WindowState = WindowState.Minimized); add("maximize", "最大化 / 还原", () => window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized); }
+      if (resize) { add("minimize", "最小化", () => window.WindowState = WindowState.Minimized); add("maximize", "最大化 / 还原", toggleZoom); }
       add("close", "关闭", window.Close);
       if(captionReady!=null)captionReady(caption);
-      Grid.SetRow(content, 1); root.Children.Add(content);
+      if(edgeCaption){
+        root.RowDefinitions[0].Height=new GridLength(0);
+        caption.ClipToBounds=true;
+        caption.Background=Brushes.Black;
+        caption.Margin=new Thickness(0);
+        label.Margin=new Thickness(12,0,0,0);controls.Margin=new Thickness(0,0,6,0);
+      }
+      Grid.SetRow(content,1);root.Children.Add(content);
       frame.SizeChanged += delegate { frame.Clip = new RectangleGeometry(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight), window.WindowState == WindowState.Maximized ? 0 : 20, window.WindowState == WindowState.Maximized ? 0 : 20); };
       window.StateChanged += delegate { frame.Margin = new Thickness(window.WindowState == WindowState.Maximized ? 7 : 0); frame.CornerRadius = new CornerRadius(window.WindowState == WindowState.Maximized ? 0 : 20); };
       window.Content = frame; return frame;

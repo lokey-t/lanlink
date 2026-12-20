@@ -49,9 +49,20 @@ async function setup(t){
 
 test('encrypted duplex audio, remote edit permission, transport revocation and no media keys in UI',async t=>{
   const [a,b,c]=await setup(t);
-  await assert.rejects(route(a,b,'out',a),/允许管理/);
+  assert.equal(row(a,b).canManage,false);
+  await assert.rejects(route(a,b,'out',a),/「B」.*「A」.*允许管理本机音频/);
+  assert.equal(row(b,a).manageRequested,true);
+  assert.equal(row(b,c).manageRequested,false);
+  assert.equal(row(b,a).manage,false);
+  assert.equal(row(b).out,id(b));
+  await assert.rejects(a.getPeer(id(b)).request('audio-route',{owner:id(b),grant:'manage',target:id(a),enabled:true}),/本机设置音频授权/);
+  assert.equal(row(b,a).manage,false);
   await allow(b,a,'manage');
   await until(()=>row(a,b).rev===row(b).rev);
+  assert.equal(row(a,b).canManage,true);
+  assert.equal(row(b,a).manageRequested,false);
+  assert.equal(row(b).out,id(b),'approval must not replay the denied change');
+  assert.equal(row(a,b).manage,false,'approval is directional');
   await route(a,b,'both',a);
   await until(()=>row(a,b).out===id(a));
   assert.equal(a.audioSharing.hosts.size+b.audioSharing.hosts.size,0);

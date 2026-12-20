@@ -44,7 +44,18 @@ Windows 输入为含 `LanLink.exe` 和 `runtime` 的目录，macOS 输入为完�
 
 Use the exact previous release as the delta base and the final signed builds as the new inputs. Configure the Android SDK Build Tools and Java. The generator verifies the build versions, Android package identity, increasing Android version code and matching signing certificates. Supply a new output directory.
 
-macOS 正式构建须给 `scripts/package-macos.sh` 提供 `LANLINK_MAC_SIGN_IDENTITY`（Developer ID Application）和 `LANLINK_MAC_NOTARY_PROFILE`（已配置的 notarytool 钥匙串配置名）。打包流程签署并公证应用和 DMG。使用完成公证的应用生成更新资产。后续版本保持 Team ID、`com.lanlink.native` 和 `com.lanlink.native.bridge` 不变，并验证从前一个正式签名版本更新后辅助功能、输入监控和屏幕录制仍可用。从临时签名版迁移时，系统可能要求重新授权。
+<a id="mac-signing"></a>
+
+**macOS 固定自签名（默认，未公证）**
+
+1. 仅首次在打包 Mac 的登录用户下运行 `sh scripts/setup-macos-signing.sh`。脚本生成有效期 3650 天的代码签名证书，导入登录钥匙串，记录证书指纹。若钥匙串提示访问私钥，核对请求方为 codesign。
+2. 在“钥匙串访问”的“我的证书”中将 `LanLink Local Code Signing` 和私钥导出为加密的 .p12，连同 `~/Library/Application Support/LanLink Signing/identity` 离线备份，勿提交或打包。换机时先导入原 .p12 并恢复指纹文件。重新生成同名证书会改变身份。
+3. 此后直接使用 `scripts/package-macos.sh`，不设置签名和公证环境变量。脚本找不到原身份时会停止。仅临时测试可显式指定 `LANLINK_MAC_SIGN_IDENTITY=-`。
+4. 用两个不同版本验证升级。在第一版授予辅助功能、输入监控、屏幕录制权限，再原位升级并实际测试控制与投屏。检查两版应用及包内 LanLinkBridge 的 `codesign -d -r- 路径` 输出，同一组件的标识符及证书指纹应保持一致。旧版临时签名迁移时可能需重新授权，系统仍可能提示确认。自签名无法通过 Apple 公证，下载后可能被 Gatekeeper 拦截。
+
+**Developer ID 和公证**
+
+同时设置 `LANLINK_MAC_SIGN_IDENTITY`（Developer ID Application）和 `LANLINK_MAC_NOTARY_PROFILE`（notarytool 钥匙串配置名），使用公证完成的应用生成更新资产。后续保持 Team ID 和组件标识符不变。自签名版更新会校验原证书，更换证书或迁移到 Developer ID 需手动安装并检查权限。
 
 ## 失败与安装
 

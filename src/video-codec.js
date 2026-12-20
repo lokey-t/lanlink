@@ -37,6 +37,70 @@ export class JpegParser {
     for (;;) { const end = this.buffer.indexOf(Buffer.from([255, 217])); if (end < 0) return; const frame = this.buffer.subarray(0, end + 2); this.buffer = this.buffer.subarray(end + 2); if (frame[0] !== 255 || frame[1] !== 216) throw Error('JPEG 数据无效'); this.emit(frame); }
   }
 }
+// Raw Annex B needs the following AUD to delimit a picture. For Windows
+// capture use FFmpeg's length-delimited FLV output locally, then restore
+// Annex B for the existing network protocol as soon as the tag is complete.
+export class AvcTagParser {
+  constructor(emit) {
+    this.emit = emit;
+    this.buffer = Buffer.alloc(0);
+    this.header = true;
+  }
+  push(chunk) {
+    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+    if (this.header) {
+      if (this.buffer.length < 13) return;
+      if (this.buffer.toString('ascii', 0, 3) !== 'FLV' || this.buffer.readUInt32BE(5) !== 9)
+        throw Error('Invalid FLV capture header');
+      this.buffer = this.buffer.subarray(13);
+      this.header = false;
+    }
+    while (this.buffer.length >= 11) {
+      const size = this.buffer.readUIntBE(1, 3);
+      if (size > 4 * 1024 * 1024) throw Error('Oversized AVC tag');
+      if (this.buffer.length < size + 15) return;
+      if (this.buffer.readUInt32BE(11 + size) !== 11 + size) throw Error('Invalid FLV tag size');
+      if (this.buffer[0] === 9) this.video(this.buffer.subarray(11, 11 + size));
+      this.buffer = this.buffer.subarray(15 + size);
+    }
+  }
+  video(tag) {
+    if (tag.length < 5 || (tag[0] & 15) !== 7) throw Error('Expected AVC capture');
+    const data = tag.subarray(5);
+    if (tag[1] === 0) {
+      if (data.length < 7 || data[0] !== 1 || (data[4] & 3) !== 3) throw Error('Invalid AVC configuration');
+      const headers = [];
+      let offset = 5;
+      for (const mask of [31, 255]) {
+        const count = data[offset++] & mask;
+        if (!count) throw Error('Missing AVC parameter set');
+        for (let i = 0; i < count; i++) {
+          const length = data.readUInt16BE(offset);
+          offset += 2;
+          if (!length || offset + length > data.length) throw Error('Invalid AVC parameter set');
+          headers.push(Buffer.from([0,0,0,1]), data.subarray(offset, offset + length));
+          offset += length;
+        }
+      }
+      this.headers = Buffer.concat(headers);
+      return;
+    }
+    if (tag[1] === 2) return;
+    if (tag[1] !== 1 || !this.headers || !data.length) throw Error('Missing AVC configuration');
+    let key = false, prefix = 0;
+    for (let offset = 0; offset < data.length;) {
+      const length = data.readUInt32BE(offset);
+      if (!length || offset + 4 + length > data.length) throw Error('Invalid AVC unit');
+      const type = data[offset + 4] & 31;
+      if (type === 5) key = true;
+      if (type === 9 && !offset) prefix = 4 + length;
+      data.writeUInt32BE(1, offset);
+      offset += 4 + length;
+    }
+    this.emit(key ? Buffer.concat([data.subarray(0, prefix), this.headers, data.subarray(prefix)]) : data, key);
+  }
+}
+
 // FFmpeg inserts AUD before every access unit; retain SPS/PPS with its following IDR.
 export class AnnexBParser {
   constructor(emit) { this.emit = emit; this.buffer = Buffer.alloc(0); }
@@ -129,11 +193,21 @@ export function createDecoder(exe, onFrame, onError, raw) {
     : ['-c:v', 'mjpeg', '-threads:v', '1', '-q:v', '3', '-f', 'image2pipe'];
   // Frame threading retains reference frames before output. One decode thread
   // with slice threading presents immediately, including a static final frame.
-  const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-thread_type', 'slice', '-f', 'h264', '-i', 'pipe:0', '-an', ...output, '-fps_mode', 'passthrough', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const p = spawn(exe, ['-hide_banner', '-loglevel', 'error', '-flags', 'low_delay', '-probesize', '32', '-analyzeduration', '0', '-threads', '1', '-thread_type', 'slice', '-f', 'h264', '-i', 'pipe:0', '-an', ...output, '-fps_mode', 'passthrough', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  let diagnostic = '';
+  p.stderr.setEncoding('utf8').on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1024); });
   let stopped = false, needKey = true, blockedAt = 0;
   p.stdin.on('drain', () => { blockedAt = 0; });
   const parser = raw ? new RawFrameParser(raw.width * raw.height * 4, onFrame) : new JpegParser(onFrame);
-  p.stdout.on('data', d => { if (!stopped) try { parser.push(d); } catch (e) { onError(e); } }); p.stdin.on('error', () => {}); p.on('error', e => { if (!stopped) onError(e); }); p.on('exit', () => { if (!stopped) onError(Error('视频解码器已退出')); });
+  p.stdout.on('data', d => { if (!stopped) try { parser.push(d); } catch (e) { onError(e); } });
+  p.stdin.on('error', () => {});
+  p.on('error', e => { if (!stopped) onError(e); });
+  // Wait for stdout/stderr to drain. Keep the diagnostic out of the UI message.
+  p.on('close', (code, signal) => {
+    if (!stopped && p.pid) onError(Error('视频解码器已退出', {
+      cause: Error(`FFmpeg ${signal ?? code}: ${diagnostic.trim()}`)
+    }));
+  });
   return { push(frame) { if (stopped || p.stdin.destroyed || !p.stdin.writable) return false; // A byte limit alone would reject the first key frames of a high-rate stream
     // while the decoder is still starting. Input is stale once it has stayed
     // undrained for 200 ms, or when far more than one picture is waiting.

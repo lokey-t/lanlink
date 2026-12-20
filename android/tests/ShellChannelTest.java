@@ -16,6 +16,7 @@ public final class ShellChannelTest {
     check(!channel.ready(), "neither authorized transport reports ready");
     adb.connected = true;
     check(channel.backend().equals("adb"), "ADB works without Shizuku");
+    check(channel.toolVersion() == 12 && channel.clipboardReady(), "active shell capabilities");
     shizuku.connected = true;
     check(channel.backend().equals("adb"), "adding backup does not interrupt current input");
     adb.broken = true;
@@ -42,6 +43,7 @@ public final class ShellChannelTest {
     check(shizuku.requests == before + 1, "next request uses backup");
     channel.root();
     check(channel.rootReady() && channel.backend().equals("root"), "Root mode selects Root transport");
+    check(channel.clipboardReady(), "shell clipboard remains available on the backup transport");
     adb.connected = false;
     check(!channel.ready(), "Root mode never silently falls back to non-root");
     channel.disableRoot();
@@ -65,6 +67,8 @@ class ShellTransport {
     if (isShizuku) shizuku = this; else adb = this;
   }
   boolean ready() { return connected; }
+  boolean clipboardReady() { return connected && !root; }
+  int toolVersion() { return connected ? 12 : 0; }
   boolean rootReady() { return root && connected; }
   boolean adbAudioReady() { return connected && !root; }
   boolean recovering() { return false; }

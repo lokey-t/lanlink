@@ -35,7 +35,8 @@ final class AudioPanel {
   private void grant(JSONObject row,String key,String label){
     boolean enabled=!row.optBoolean(key);
     Consumer<Boolean> update=once->{
-      if(enabled&&key.equals("microphone")&&activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=0)
+      if(enabled && key.equals("microphone") &&
+          activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
         activity.requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},633);
       action.accept(obj("owner",me,"grant",key,"target",row.optString("id"),"enabled",enabled,"once",once));
     };
@@ -94,6 +95,12 @@ final class AudioPanel {
       TextView more=ui.text("···",20,Ui.PURPLE);more.setGravity(Gravity.CENTER);
       more.setOnClickListener(v->menu(dest,"both",true));header.addView(more,new LinearLayout.LayoutParams(ui.dp(44),ui.dp(40)));card.addView(header);
       card.addView(ui.text(!dest.optBoolean("ready")?"对端未支持":controller.isEmpty()?(id.equals(me)?"本机":"在线"):"被控中 · "+name(controller),12,Ui.MUTED));
+      if(dest.optBoolean("manageRequested")){
+        card.addView(ui.text("对方申请管理本机音频",12,Ui.MUTED));
+        card.addView(ui.button("允许管理本机音频",false,()->grant(dest,"manage","允许管理本机音频")));
+      }else if(dest.has("canManage")){
+        card.addView(ui.text(dest.optBoolean("canManage")?"可管理对方音频":"管理对方音频需对方授权",12,Ui.MUTED));
+      }
       if(dest.optBoolean("microphone"))card.addView(ui.text("已授权本机麦克风",12,Ui.GREEN));
       if(dest.optBoolean("ready")&&(!id.equals(dest.optString("mic"))||!id.equals(dest.optString("out"))))
         card.addView(ui.text("输入 → "+name(dest.optString("mic"))+"    输出 → "+name(dest.optString("out")),12,Ui.MUTED));

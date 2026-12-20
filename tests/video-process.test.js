@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { AnnexBParser, stopVideoProcess, createDecoder, chooseEncoder } from '../src/video-codec.js';
+import { AvcTagParser, AnnexBParser, stopVideoProcess, createDecoder, chooseEncoder } from '../src/video-codec.js';
 import { openVideoSurface } from '../src/video-surface.js';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -24,6 +24,27 @@ test('owned codec workers stop even when SIGTERM is ignored; repeated close shar
 });
 
 const ffmpeg = process.env.LANLINK_FFMPEG || path.resolve('.tools/video-macos-dist/bin/ffmpeg');
+test('length-delimited AVC emits every picture without waiting for the next AUD', {
+  skip: !existsSync(ffmpeg), timeout: 5000,
+}, t => {
+  const encoded = spawnSync(ffmpeg, ['-loglevel','error','-f','lavfi','-i','testsrc2=size=320x240:rate=30',
+    '-frames:v','6','-c:v','libopenh264','-bf','0','-g','3','-bsf:v','h264_metadata=aud=insert',
+    '-f','flv','-flvflags','no_duration_filesize','pipe:1']);
+  if (String(encoded.stderr).includes('Unknown encoder')) return t.skip('libopenh264 unavailable');
+  assert.equal(encoded.status, 0, String(encoded.stderr));
+  const frames = [], parser = new AvcTagParser((data,key) => frames.push({data,key}));
+  const bytes = encoded.stdout;
+  for (let at=0; at<bytes.length; at+=137) parser.push(bytes.subarray(at,at+137));
+  assert.equal(frames.length, 6);
+  assert.ok(frames[0].key && frames[3].key);
+  for (const first of [0,3]) {
+    const decoded = spawnSync(ffmpeg,['-loglevel','error','-xerror','-f','h264','-i','pipe:0','-f','framecrc','pipe:1'],
+      {input:Buffer.concat(frames.slice(first).map(frame=>frame.data))});
+    assert.equal(decoded.status,0,String(decoded.stderr));
+    assert.equal(decoded.stdout.toString().match(/^0,/gm)?.length,6-first);
+  }
+});
+
 test('one complete H.264 image decodes while the media connection stays idle', {
   skip: !existsSync(ffmpeg), timeout: 5000,
 }, async t => {
@@ -209,6 +230,29 @@ test('capture close also drains the native screen request already in flight', as
   await new Promise(resolve => setImmediate(resolve)); assert.equal(closed, false);
   finishFrame({ data: '', width: 1, height: 1 }); await closing;
   assert.equal(emitted, false); assert.equal(closed, true);
+});
+
+test('Mac video tries reliable media, then reuses QUIC control if media cannot connect', {
+  skip: !existsSync(ffmpeg)
+}, async t => {
+  const opens=[];
+  const peer={info:{platform:'darwin',capabilities:{rtcVideo:1}},socket:{remoteAddress:'127.0.0.1'},quicConn:7,
+    async request(method,args){
+      if(method!=='videoOpen')return {};
+      opens.push(args);
+      return {id:'test',protocol:1,port:0,quic:args.quic};
+    }};
+  const rtc={next:()=>new Promise(()=>{}),close(){}};
+  const viewer=new VideoViewer({getPeer:()=>peer,quic:{video:()=>rtc}});
+  t.after(()=>viewer.closeAll());
+  await assert.rejects(viewer.open('mac'), /VIDEO_STALLED/);
+  assert.equal(opens[0].quic,undefined);
+  assert.equal(opens[0].rtc,undefined);
+  assert.equal(viewer.sessions.size,0);
+  await viewer.open('mac');
+  assert.ok(opens[1].quic);
+  assert.equal(viewer.sessions.get('mac').connection,rtc);
+  assert.equal(peer.quicConn,7);
 });
 
 test('a frame already in flight when the viewer closes cannot restart decoding', async () => {

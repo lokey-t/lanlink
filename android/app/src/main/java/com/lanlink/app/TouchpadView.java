@@ -25,7 +25,7 @@ final class TouchpadView extends View implements AutoCloseable {
   float scrollRemainder;
   long downAt;
   int primaryId = -1, maxFingers;
-  boolean multi, drag, moved, touching, compactDark;
+  boolean multi, drag, moved, touching, compactDark, combinedClicks;
   float surfaceOpacity = 1f;
   private RadialGradient contactGlow;
   private float glowRadius;
@@ -158,8 +158,11 @@ final class TouchpadView extends View implements AutoCloseable {
 
   void clickButton(int button) {
     if (button == 0 ? drag || leftHeld : rightHeld) return;
-    button(button, true);
-    button(button, false);
+    if (combinedClicks) event(Wire.obj("kind", "click", "button", button));
+    else {
+      button(button, true);
+      button(button, false);
+    }
     haptics.tap(button == 2);
   }
 

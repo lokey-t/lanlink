@@ -22,6 +22,7 @@ final class AudioSharing implements AutoCloseable {
   private static final String[] LANES={"mic","out"};
   private static final String[] GRANTS={"manage","listen","microphone"};
   private final Set<Wire> onceMic=Collections.newSetFromMap(new WeakHashMap<Wire,Boolean>());
+  private final Map<Wire,Long> manageRequests=new WeakHashMap<>();
   private JSONObject config;
   private boolean closed;
 
@@ -60,6 +61,7 @@ final class AudioSharing implements AutoCloseable {
     if(!d.optString("controller").isEmpty()&&!valid(d.optString("controller")))return;
     JSONObject route=obj("mic",d.optString("mic"),"out",d.optString("out"),"controller",d.optString("controller"),"rev",d.optLong("rev"));
     try{
+      if(d.opt("canManage") instanceof Boolean)route.put("canManage",d.getBoolean("canManage"));
       for(String key:new String[]{"capture","virtual","accept","recording","playing"})route.put(key,Boolean.TRUE.equals(d.opt(key)));
       JSONObject h=d.optJSONObject("outHost");
       if(h!=null&&h.optString("key").matches("[a-f0-9]{64}")&&h.optInt("port")>0&&h.optInt("port")<=65535)
@@ -84,7 +86,8 @@ final class AudioSharing implements AutoCloseable {
     }
     synchronized(this){
       if(closed || group().isEmpty() || !service.deviceId.equals(owner))throw new IOException("音频设备不匹配");
-      if(peer!=null && (!online(peer)||!grant(peer.id,"manage")))throw new IOException("请在气泡所属设备允许管理音频");
+      if(peer!=null && !online(peer))throw new IOException("设备连接已结束");
+      if(peer!=null && a.has("grant"))throw new IOException("请在本机设置音频授权");
       String dest=a.getString("target"), permission=a.optString("grant");
       if(!valid(dest))throw new IOException("音频目标无效");
       JSONObject next=new JSONObject(config().toString());
@@ -98,6 +101,10 @@ final class AudioSharing implements AutoCloseable {
         if(!controller.equals(a.getString("controller"))||next.optLong("rev")!=a.getLong("rev"))
           throw new IOException("配置已变化，请重新操作");
         if(!Arrays.asList("mic","out","both").contains(kind))throw new IOException("音频类型无效");
+        if(peer!=null && !grant(peer.id,"manage")){
+          manageRequests.put(peer,android.os.SystemClock.elapsedRealtime()+120000);
+          throw new IOException("请在「"+service.name+"」打开音频共享，点击「"+peer.info.optString("name","请求设备")+"」旁的“允许管理本机音频”，再重试。");
+        }
         if(dest.equals("follow")&&controller.isEmpty())throw new IOException("远程桌面未开启");
         if(!dest.equals("follow")&&!dest.equals(service.deviceId)){
           Wire p=service.peers.get(dest);
@@ -109,6 +116,7 @@ final class AudioSharing implements AutoCloseable {
       }
       next.put("rev",next.optLong("rev")+1);
       if(!prefs.edit().putString("audio_routes",next.toString()).commit())throw new IOException("音频设置保存失败");
+      if(permission.equals("manage"))manageRequests.remove(service.peers.get(dest));
       if(temporaryPeer!=null){
         if(a.optBoolean("once")&&a.optBoolean("enabled"))onceMic.add(temporaryPeer);else onceMic.remove(temporaryPeer);
       }
@@ -131,7 +139,9 @@ final class AudioSharing implements AutoCloseable {
         if(!online(p))continue;
         JSONObject r=remote.get(p),row=obj("id",p.id,"name",p.info.optString("name",p.id),"ready",r!=null);
         for(String key:GRANTS)row.put(key,grant(p.id,key));
+        row.put("manageRequested",manageRequests.getOrDefault(p,0L)>android.os.SystemClock.elapsedRealtime()&&!grant(p.id,"manage"));
         if(r!=null){
+          if(r.has("canManage"))row.put("canManage",r.optBoolean("canManage"));
           for(String key:new String[]{"mic","out","rev","controller","virtual","capture"})row.put(key,r.opt(key));
           if(service.deviceId.equals(r.optString("mic")))
             row.put("micStatus",!r.optBoolean("virtual")?"缺少虚拟输入":!grant(p.id,"microphone")?"待本机授权":
@@ -184,7 +194,7 @@ final class AudioSharing implements AutoCloseable {
     }
     for(Wire p:service.peers.values())try{
       if(!online(p))continue;
-      JSONObject d=local().put("accept",accepts(p)).put("allowMic",grant(p.id,"microphone")&&micReady());
+      JSONObject d=local().put("canManage",grant(p.id,"manage")).put("accept",accepts(p)).put("allowMic",grant(p.id,"microphone")&&micReady());
       host(outputs,p,"out",d);host(mics,p,"mic",d);
       JSONObject h=playback(p);
       if(h!=null&&!players.containsKey(p)){
@@ -201,7 +211,7 @@ final class AudioSharing implements AutoCloseable {
     for(StreamAudio.Host h:outputs.values())h.close();
     for(StreamAudio.Host h:mics.values())h.close();
     for(StreamAudio.Player p:players.values())p.close();
-    onceMic.clear();outputs.clear();mics.clear();players.clear();keys.clear();remote.clear();sent.clear();
+    manageRequests.clear();onceMic.clear();outputs.clear();mics.clear();players.clear();keys.clear();remote.clear();sent.clear();
   }
   public synchronized void close(){closed=true;reset();}
 }

@@ -1,11 +1,28 @@
 import SwiftUI
 import AppKit
 
-struct PhoneDisplayState {
+struct PhoneDisplayState: Equatable {
+    let tools: Bool
+    let panelSupported: Bool
+    let shakeSupported: Bool
+    func allows(_ operation: String) -> Bool {
+        guard tools else { return false }
+        switch operation {
+        case "panel", "keep-bright": return panelSupported
+        case "shake": return shakeSupported
+        case "lock", "volume-up", "volume-down": return true
+        default: return false
+        }
+    }
+    let keepBright: Bool
     let interactive: Bool
     let locked: Bool
     init?(_ info: [String: Any]) {
         guard info["supported"] as? Bool == true else { return nil }
+        tools = info["canControl"] as? Bool == true && info["tools"] as? Bool == true
+        panelSupported = info["panelSupported"] as? Bool == true
+        shakeSupported = info["shakeSupported"] as? Bool == true
+        keepBright = info["keepBright"] as? Bool ?? false
         interactive = info["interactive"] as? Bool ?? false
         locked = info["locked"] as? Bool ?? false
     }
@@ -43,6 +60,345 @@ final class RemoteVideoSurface {
     deinit { munmap(memory, Self.capacity); unlink(path) }
 }
 
+// The video window stays stationary. Only the clipped contents of its child panel move.
+@MainActor
+private final class RemotePanelWindow: NSPanel {
+    // Child panels travel with the picture, even across a screen boundary.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    convenience init(_ rect: NSRect) {
+        self.init(contentRect:rect, styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = true
+    }
+}
+
+@MainActor
+final class RemoteDock {
+    private enum Edge { case left, right, top, bottom }
+    private let token = UUID().uuidString
+    private weak var model: Model?
+    private var timer: Timer?
+    private var marker: NSPanel?
+    private var edge: Edge?
+    private var dragStart: NSPoint?
+    private var zone = NSRect.zero, trigger = NSRect.zero
+    private var point = NSPoint.zero
+    private var armAt = 0.0, usedAt = 0.0, renewAt = 0.0
+    private var armed = false, folded = false, near = false
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
+    private var side: CGFloat { model?.remoteSidebarCollapsed == false ? 64 : 0 }
+
+    func begin(_ model: Model) {
+        guard let window = model.remoteWindow else { return }
+        self.model = model
+        dragStart = window.frame.origin
+        reserve()
+        if timer == nil {
+            let clock = Timer(timeInterval:0.09,repeats:true) { [weak self] _ in
+                Task { @MainActor in self?.tick() }
+            }
+            timer = clock
+            RunLoop.main.add(clock,forMode:.common)
+        }
+    }
+    private func reserve() {
+        guard let model else { return }
+        renewAt = now + 2
+        var args: [String:Any] = ["id":token]
+        if dragStart != nil { args["dragging"] = true }
+        else if edge != nil, let main = NSScreen.screens.first {
+            args["rect"] = ["left":trigger.minX,"right":trigger.maxX,
+                            "top":main.frame.maxY-trigger.maxY,"bottom":main.frame.maxY-trigger.minY]
+        }
+        Task { _ = try? await model.call("remote-dock",args) }
+    }
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        marker?.orderOut(nil)
+        marker = nil
+        edge = nil
+        dragStart = nil
+        reserve()
+        model = nil
+    }
+    func used() { usedAt = max(armAt,now) }
+    private func finish(_ window: NSWindow) {
+        let moved = dragStart != window.frame.origin
+        dragStart = nil
+        guard moved, let area = window.screen?.visibleFrame else {
+            if edge == nil { stop() } else { used(); reserve() }
+            return
+        }
+        let f = window.frame
+        let gaps: [(Edge,CGFloat)] = [(.left,f.minX-area.minX),(.right,area.maxX-f.maxX-side),
+                                      (.top,area.maxY-f.maxY-38),(.bottom,f.minY-area.minY-48)]
+        guard let closest = gaps.min(by:{$0.1 < $1.1}), closest.1 <= 14 else { stop(); return }
+        marker?.orderOut(nil)
+        edge = closest.0
+        armed = false
+        armAt = now + 2
+        used()
+        align()
+    }
+    func align() {
+        guard dragStart == nil, let edge, let window = model?.remoteWindow,
+              let area = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var frame = window.frame
+        switch edge {
+        case .left: frame.origin.x = area.minX
+        case .right: frame.origin.x = area.maxX-frame.width-side
+        case .top: frame.origin.y = area.maxY-frame.height-38
+        case .bottom: frame.origin.y = area.minY+48
+        }
+        frame.origin.x = max(area.minX,min(frame.minX,area.maxX-frame.width-side))
+        frame.origin.y = max(area.minY+48,min(frame.minY,area.maxY-frame.height-38))
+        if window.frame.origin != frame.origin { window.setFrameOrigin(frame.origin) }
+        if edge == .left || edge == .right {
+            zone = NSRect(x:edge == .left ? area.minX : area.maxX-14,y:frame.minY,width:14,height:frame.height)
+        } else {
+            zone = NSRect(x:frame.minX,y:edge == .bottom ? area.minY : area.maxY-14,width:frame.width,height:14)
+        }
+        trigger = zone
+        // The Dock or menu bar can sit between the usable edge and the physical edge.
+        if let bounds = (window.screen ?? NSScreen.main)?.frame {
+            switch edge {
+            case .left: trigger.origin.x = bounds.minX; trigger.size.width = zone.maxX-bounds.minX
+            case .right: trigger.size.width = bounds.maxX-zone.minX
+            case .bottom: trigger.origin.y = bounds.minY; trigger.size.height = zone.maxY-bounds.minY
+            case .top: trigger.size.height = bounds.maxY-zone.minY
+            }
+        }
+        reserve()
+        if folded { indicator(sweep:false) }
+    }
+    private func indicator(sweep: Bool) {
+        guard let edge else { return }
+        marker?.orderOut(nil)
+        var rect = zone
+        let vertical = edge == .left || edge == .right
+        if vertical {
+            rect.size.width = 4
+            if edge == .right { rect.origin.x = zone.maxX-4 }
+            if !sweep { rect.origin.y = zone.midY-32; rect.size.height = 64 }
+        } else {
+            rect.size.height = 4
+            if edge == .top { rect.origin.y = zone.maxY-4 }
+            if !sweep { rect.origin.x = zone.midX-32; rect.size.width = 64 }
+        }
+        let bar = RemotePanelWindow(rect)
+        bar.hidesOnDeactivate = false
+        bar.level = .floating
+        bar.ignoresMouseEvents = true
+        let view = NSView(frame:NSRect(origin:.zero,size:rect.size))
+        let layer = CAGradientLayer()
+        let blue = NSColor(Palette.accent).cgColor
+        layer.cornerRadius = 2
+        layer.backgroundColor = blue
+        view.wantsLayer = true
+        view.layer = layer
+        bar.contentView = view
+        marker = bar
+        bar.orderFrontRegardless()
+        if sweep {
+            layer.colors = [blue,NSColor.white.cgColor,blue]
+            layer.startPoint = .zero
+            layer.endPoint = vertical ? CGPoint(x:0,y:1) : CGPoint(x:1,y:0)
+            let motion = CABasicAnimation(keyPath:"locations")
+            motion.fromValue = [-0.6,-0.3,0.0]
+            motion.toValue = [1.0,1.3,1.6]
+            motion.duration = 0.85
+            motion.repeatCount = 2
+            layer.add(motion,forKey:"sweep")
+            DispatchQueue.main.asyncAfter(deadline:.now()+1.7) { [weak bar] in bar?.orderOut(nil) }
+        }
+    }
+    func reveal() {
+        guard folded, let window = model?.remoteWindow else { return }
+        folded = false
+        used()
+        marker?.orderOut(nil)
+        window.alphaValue = 0
+        window.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            window.animator().alphaValue = 1
+        }
+    }
+    private func tick() {
+        guard let window = model?.remoteWindow else { stop(); return }
+        if window.isMiniaturized { stop(); return }
+        if now >= renewAt { reserve() }
+        if dragStart != nil {
+            if NSEvent.pressedMouseButtons == 0 { finish(window) }
+            return
+        }
+        guard edge != nil, !window.isMiniaturized, !NSApp.isHidden else { return }
+        let cursor = NSEvent.mouseLocation
+        let inside = trigger.contains(cursor)
+        defer { near = inside; point = cursor }
+        if folded {
+            if inside && !near { reveal() }
+            return
+        }
+        if !armed && now >= armAt { armed = true; indicator(sweep:true) }
+        if window.inLiveResize || window.attachedSheet != nil || NSEvent.pressedMouseButtons != 0 ||
+            (cursor != point && (window.frame.contains(cursor) || window.childWindows?.contains(where:{$0.frame.contains(cursor)}) == true)) { used() }
+        if armed && now-usedAt >= 8 {
+            folded = true
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
+                window.animator().alphaValue = 0
+            } completionHandler: { [weak self,weak window] in
+                Task { @MainActor in
+                    guard let self, self.folded else { return }
+                    window?.orderOut(nil)
+                    self.indicator(sweep:false)
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private final class RemoteSideBar {
+    private var panel: RemotePanelWindow?
+    func update(on owner: NSWindow?, content: AnyView) {
+        guard let owner else { dismiss(); return }
+        let bar = panel ?? RemotePanelWindow(NSRect(x:0,y:0,width:64,height:278))
+        if let host = bar.contentView as? NSHostingView<AnyView> {
+            host.rootView = content
+        } else {
+            let host = NSHostingView(rootView:content)
+            host.sizingOptions = []
+            bar.contentView = host
+        }
+        if panel == nil {
+            panel = bar
+            owner.addChildWindow(bar, ordered:.above)
+            align()
+            bar.alphaValue = 0
+            bar.orderFront(nil)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.16
+                bar.animator().alphaValue = 1
+            }
+        }
+        align()
+    }
+    func align() {
+        guard let panel, let frame = panel.parent?.frame else { return }
+        let rect = NSRect(x:frame.maxX,y:frame.minY,width:64,height:min(frame.height,278))
+        if panel.frame != rect { panel.setFrame(rect, display:true) }
+    }
+    func dismiss() {
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        panel.contentView = nil
+        self.panel = nil
+    }
+}
+
+@MainActor
+private final class RemoteEdgeBar {
+    private var deadline: TimeInterval = 0
+    private var lastPoint = NSPoint.zero
+    private func touch() {
+        deadline = ProcessInfo.processInfo.systemUptime + 5
+        lastPoint = NSEvent.mouseLocation
+    }
+    private var panel: NSPanel?
+    private var timer: Timer?
+    private var shown = false
+    private var revision = 0
+
+    func show(on owner: NSWindow?, above: Bool, content: @autoclosure () -> AnyView) {
+        guard let owner, owner.isVisible, let area = owner.screen?.visibleFrame else { return }
+        touch()
+        if let panel {
+            if !shown { slide(panel, above: above, open: true) }
+            return
+        }
+        let height: CGFloat = above ? 38 : 48
+        var frame = owner.frame
+        let limit = area.height - 86
+        if frame.height > limit {
+            frame.size.width = max(260, frame.width * limit / frame.height)
+            frame.size.height = limit
+        }
+        frame.origin.y = max(area.minY + 48,
+                             min(area.maxY - 38 - frame.height, frame.minY))
+        if frame != owner.frame { owner.setFrame(frame, display: true) }
+        let rect = NSRect(x:frame.minX, y:above ? frame.maxY : frame.minY-height, width:frame.width, height:height)
+        let bar = RemotePanelWindow(rect)
+        let crop = NSView(frame:NSRect(origin:.zero, size:rect.size))
+        crop.wantsLayer = true
+        crop.layer?.masksToBounds = true
+        let host = NSHostingView(rootView:content().preferredColorScheme(.dark))
+        host.sizingOptions = []
+        host.autoresizingMask = [.width]
+        host.frame = crop.bounds.offsetBy(dx:0,dy:above ? -height : height)
+        crop.addSubview(host)
+        bar.contentView = crop
+        panel = bar
+        owner.addChildWindow(bar, ordered:.above)
+        bar.orderFront(nil)
+        crop.layoutSubtreeIfNeeded()
+        slide(bar, above:above, open:true)
+        timer = Timer.scheduledTimer(withTimeInterval:0.08, repeats:true) { [weak self] _ in
+            Task { @MainActor in self?.checkPointer(above:above) }
+        }
+    }
+
+    private func checkPointer(above: Bool) {
+        guard let panel, let owner = panel.parent, owner.isVisible, !owner.isMiniaturized,
+              NSApp.isActive else { dismiss(); return }
+        guard shown else { return }
+        let frame = owner.frame
+        let rect = NSRect(x:frame.minX,y:above ? frame.maxY : frame.minY-panel.frame.height,
+                          width:frame.width,height:panel.frame.height)
+        if panel.frame != rect && NSEvent.pressedMouseButtons == 0 { panel.setFrame(rect, display:true) }
+        let point = NSEvent.mouseLocation
+        if panel.frame.contains(point) && (point != lastPoint || NSEvent.pressedMouseButtons != 0) { touch() }
+        lastPoint = point
+        if ProcessInfo.processInfo.systemUptime >= deadline { slide(panel, above:above, open:false) }
+    }
+
+    private func slide(_ bar: NSPanel, above: Bool, open: Bool) {
+        guard let host = bar.contentView?.subviews.first else { return }
+        shown = open
+        revision += 1
+        let token = revision
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.185
+            context.timingFunction = CAMediaTimingFunction(name:.easeInEaseOut)
+            host.animator().setFrameOrigin(NSPoint(x:0,y:open ? 0 : (above ? -bar.frame.height : bar.frame.height)))
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                if !open, self?.revision == token { self?.dismiss() }
+            }
+        }
+    }
+
+    func dismiss() {
+        revision += 1
+        timer?.invalidate()
+        timer = nil
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        panel.contentView = nil
+        self.panel = nil
+        shown = false
+    }
+}
+
+@MainActor
 struct RemoteView: View {
     @ObservedObject var model:Model;@State var text="";@State var textPopover=false; @State var sendingText=false; @State var textError=""
     @State private var phoneDisplay: PhoneDisplayState?
@@ -116,8 +472,84 @@ struct RemoteView: View {
             catch { textError = Model.readableMessage(error.localizedDescription) } }
     }
     var metrics:some View{VStack(alignment:.trailing,spacing:4){Text(L(model.controlling ? "正在控制":"仅查看"));Text(model.remoteCodec);Text(String(format:"%.0f fps",model.remoteFPS));Text(model.remoteBitrate>0 ? String(format:"%.1f Mbps",model.remoteBitrate/1_000_000):"-- Mbps")}.font(.system(size:10)).foregroundStyle(.gray).lineLimit(1).truncationMode(.tail).frame(width:58,alignment:.trailing).clipped().help(Model.displayMessage(model.remoteNotice))}
-    var body:some View{HStack(spacing:0){
-        VStack(spacing:4){
+    @State private var upperBar = RemoteEdgeBar()
+    @State private var lowerBar = RemoteEdgeBar()
+    @State private var sideBar = RemoteSideBar()
+    @State private var toolError = ""
+    private var availableTools: [PhoneToolbarItem] {
+        guard model.controlling, let display = phoneDisplay else { return [] }
+        return PhoneToolbarItem.allCases.filter { display.allows($0.rawValue) }
+    }
+    private func updateTools() {
+        if model.remotePhone && availableTools.isEmpty {
+            sideBar.dismiss()
+            if !model.remoteSidebarCollapsed { model.remoteSidebarCollapsed = true }
+            return
+        }
+        if model.remoteSidebarCollapsed { sideBar.dismiss(); return }
+        sideBar.update(on:model.remoteWindow, content:AnyView(rightBar.preferredColorScheme(.dark)))
+    }
+    private func tool(_ operation: String) {
+        guard let id = model.remoteID, model.controlling, phoneDisplay?.allows(operation) == true else { return }
+        Task {
+            do {
+                var args: [String:Any] = ["id":id, "operation":operation]
+                if operation == "keep-bright" { args["enabled"] = phoneDisplay?.keepBright != true }
+                let result = try await model.call("remote-display", args)
+                if operation == "keep-bright", model.remoteID == id {
+                    phoneDisplay = PhoneDisplayState(result)
+                }
+            }
+            catch { toolError = Model.readableMessage(error.localizedDescription) }
+        }
+    }
+    private var titleBar: some View {
+        HStack(spacing: 3) {
+            WindowControl(title:"关闭",symbol:"xmark",color:.red) { model.closeRemote() }
+            WindowControl(title:"最小化",symbol:"minus",color:.yellow) { model.remoteWindow?.miniaturize(nil) }
+            WindowControl(title:"最大化 / 还原",symbol:"plus",color:.green) { model.remoteWindow?.zoom(nil) }
+            Text(model.remoteWindow?.title ?? "").font(.caption).lineLimit(1).allowsHitTesting(false)
+            Spacer(minLength: 0)
+            Menu {
+                Button(L("重新控制"), action:start)
+                Button(L("停止键鼠控制"), action:model.release)
+                Button(L("粘贴"), action:paste).disabled(!model.controlling)
+                Button(L("输入文字")) { textPopover=true }.disabled(!model.controlling)
+                if model.remotePhone {
+                    Button(L("ADB 授权")) { if let id=model.remoteID { model.perform("adb-guide-open",["id":id], remoteSession:true) } }
+                }
+            } label: { Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+        }.padding(.horizontal,8).frame(height:38).background(WindowDragArea(beginDrag:{ model.remoteDock.begin(model) })).background(.black.opacity(0.84))
+        .foregroundStyle(.white)
+    }
+    private var navigation: some View {
+        RemoteNavigationBar(phoneDisplay:$phoneDisplay, model:model)
+    }
+    private var rightBar: some View {
+        ScrollView(.vertical, showsIndicators:false) {
+            VStack(spacing: 4) {
+                if model.remotePhone {
+                    ForEach(availableTools,id:\.rawValue){ item in
+                        Button { tool(item.rawValue) } label: {
+                            item.icon.stroke(Color.white, style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
+                                .frame(width:24,height:24).frame(width:44,height:40).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .background(item == .keepBright && phoneDisplay?.keepBright == true ? Palette.accent : Color.clear, in:RoundedRectangle(cornerRadius:10))
+                        .help(L(item.title)).accessibilityLabel(L(item.title))
+                    }
+                } else {
+                    RemoteTool(symbol:"play",title:L("开始控制"),action:start)
+                    RemoteTool(symbol:"pause",title:L("停止键鼠控制"),action:model.release)
+                    RemoteTool(symbol:"doc.on.clipboard",title:L("粘贴"),action:paste)
+                    RemoteTool(symbol:"keyboard",title:L("输入文字")){ textPopover=true }
+                    metrics
+                }
+            }.padding(.vertical,8).frame(width:60)
+        }.frame(width:60).frame(maxHeight:model.remotePhone ? 276:278)
+            .background(.black.opacity(0.84),in:RoundedRectangle(cornerRadius:14)).padding(.leading,4)
+    }
+    var body: some View {
+        GeometryReader { geo in
             RemoteSurface(model:model).frame(maxWidth:.infinity,maxHeight:.infinity).background(.black).clipped()
                 .overlay { if (model.screen == nil && model.autoControl) || model.controlConflict || !model.serviceError.isEmpty { VStack(spacing: 14) { if !model.controlConflict && model.serviceError.isEmpty { ProgressView() }; Text(L(model.controlConflict || !model.serviceError.isEmpty ? "控制连接已中断" : "正在连接设备画面")).font(.headline); Text(Model.displayMessage(model.serviceError.isEmpty ? model.remoteNotice : model.serviceError)).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true); if model.controlConflict { Button(L("重新请求"), action: start) }; if !model.serviceError.isEmpty { Button(L("重启设备服务")) { Task { await model.restartService() } }.disabled(model.serviceRestarting) } }.padding(24).frame(maxWidth: 300).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 14)) } }
                 .overlay {
@@ -132,21 +564,93 @@ struct RemoteView: View {
                         }.padding(18).frame(maxWidth: 250).background(.black.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
-            ZStack(alignment:.trailing){
-                if model.remotePhone{HStack(spacing:4){ForEach(["back","home","recents"],id:\.self){action in RemoteNavigationTool(symbol:["back":"chevron.left","home":"circle","recents":"square"][action]!,title:["back":"返回","home":"主页","recents":"最近任务"][action]!){model.sendInput(["kind":"navigation","action":action])}.disabled(!model.controlling)}}.frame(maxWidth:.infinity)}
-                Button(action:model.toggleRemoteSidebar){Image(systemName:model.remoteSidebarCollapsed ? "chevron.right":"chevron.left").frame(width:28,height:40)}.buttonStyle(.plain).foregroundStyle(.gray).help(L(model.remoteSidebarCollapsed ? "展开侧栏":"收起侧栏"))
-            }.frame(maxWidth:.infinity).frame(height:model.remotePhone ? 48:40)
+                .onContinuousHover { phase in
+                    guard NSEvent.pressedMouseButtons == 0 else { return }
+                    switch phase {
+                    case .active(let p):
+                        if p.y < 24 {
+                            upperBar.show(on:model.remoteWindow, above:true, content:AnyView(titleBar.clipShape(UnevenRoundedRectangle(topLeadingRadius:14,topTrailingRadius:14))))
+                        } else if p.y > geo.size.height - 22 {
+                            lowerBar.show(on:model.remoteWindow, above:false, content:AnyView(navigation.clipShape(UnevenRoundedRectangle(bottomLeadingRadius:14,bottomTrailingRadius:14))))
+                        }
+                    case .ended: break
+                    }
+                }
+        }.onDisappear { upperBar.dismiss(); lowerBar.dismiss(); sideBar.dismiss() }
+        .onChange(of:model.remoteSidebarCollapsed) { _, collapsed in
+            if !collapsed { model.fitRemote(width:model.remoteRatio,height:1) }
+            model.remoteDock.align()
+            model.remoteDock.used()
+            updateTools()
         }
-        VStack(spacing:4){
-            RemoteTool(symbol:"play",title:L("开始控制"),action:start)
-            RemoteTool(symbol:"pause",title:L("停止键鼠控制"),action:model.release)
-            RemoteTool(symbol:"doc.on.clipboard",title:L("粘贴"),action:paste).disabled(!model.controlling)
-            RemoteTool(symbol:"keyboard",title:L("输入文字")){textPopover=true}.disabled(!model.controlling).popover(isPresented:$textPopover){VStack(alignment:.leading,spacing:12){Text(L("发送文字")).font(.headline);TextField(L("输入文本"),text:$text).disabled(sendingText); if !textError.isEmpty { Text(Model.displayMessage(textError)).font(.caption).foregroundStyle(Palette.warning) }; Button(L(sendingText ? "正在发送…" : "发送"),action:sendText).disabled(sendingText || text.isEmpty)}.padding(18).frame(width:260)}
-            if model.remotePhone{RemoteTool(symbol:"cable.connector",title:L("ADB 授权")){if let id=model.remoteID{model.perform("adb-guide-open",["id":id], remoteSession: true)}}}
-            Spacer(minLength:8);metrics.padding(.bottom,6)
-        }.frame(width:64).padding(.bottom,model.remotePhone ? 52:44).frame(width:model.remoteSidebarExtent,alignment:.leading).clipped().disabled(model.remoteSidebarCollapsed).accessibilityHidden(model.remoteSidebarCollapsed)
-    }.padding(4).frame(minWidth:(model.remotePhone ? 270:320)+model.remoteSidebarExtent,minHeight:360).background(.black).preferredColorScheme(.dark)
-        .task(id: model.remoteID) { await pollPhoneDisplay() }}
+        .onChange(of:phoneDisplay) { _,_ in updateTools() }
+        .onChange(of:model.controlling) { _,controlling in
+            if !controlling { phoneDisplay = nil }
+            updateTools()
+        }
+        .onChange(of:model.remoteFPS) { _,_ in if !model.remotePhone { updateTools() } }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didMoveNotification)) { note in
+            guard let window = note.object as? NSWindow, window === model.remoteWindow,
+                  !model.remoteSidebarCollapsed, let area = window.screen?.visibleFrame else { return }
+            if window.frame.maxX + 64 > area.maxX && NSEvent.pressedMouseButtons == 0 && window.frame.width + 64 <= area.width {
+                window.setFrameOrigin(NSPoint(x:area.maxX - window.frame.width - 64,y:window.frame.minY))
+            }
+            sideBar.align()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResizeNotification)) { note in
+            if let window = note.object as? NSWindow, window === model.remoteWindow { sideBar.align() }
+        }
+        .frame(minWidth:260,minHeight:158).background(.black).clipShape(RoundedRectangle(cornerRadius:16)).preferredColorScheme(.dark)
+        .popover(isPresented:$textPopover){
+            VStack(alignment:.leading,spacing:12){
+                Text(L("发送文字")).font(.headline)
+                TextField(L("输入文本"),text:$text).disabled(sendingText)
+                if !textError.isEmpty { Text(Model.displayMessage(textError)).foregroundStyle(Palette.danger) }
+                Button(L(sendingText ? "正在发送…" : "发送"),action:sendText).disabled(sendingText || text.isEmpty)
+            }.padding(18).frame(width:260)
+        }
+        .alert(toolError,isPresented:Binding(get:{ !toolError.isEmpty },set:{ if !$0 {toolError=""} })){Button(L("确定")){toolError=""}}
+        .task(id: model.remoteID) { await pollPhoneDisplay() }
+    }
+}
+
+private struct RemoteNavigationBar: View {
+    @Binding var phoneDisplay: PhoneDisplayState?
+    @ObservedObject var model: Model
+    var body: some View {
+        ZStack(alignment:.trailing) {
+            HStack(spacing:4) {
+                if model.remotePhone {
+                    ForEach(["back","home","recents"],id:\.self){ action in
+                        RemoteNavigationTool(symbol:["back":"chevron.left","home":"circle","recents":"square"][action]!,title:["back":"返回","home":"主页","recents":"最近任务"][action]!){
+                            model.sendInput(["kind":"navigation","action":action])
+                        }.disabled(!model.controlling)
+                    }
+                }
+            }.frame(maxWidth:.infinity)
+            Button { model.remoteSidebarCollapsed.toggle() } label: {
+                Image(systemName:model.remoteSidebarCollapsed ? "chevron.left" : "chevron.right").frame(width:28,height:34)
+            }.buttonStyle(.plain).disabled(model.remotePhone && (!model.controlling || phoneDisplay?.tools != true)).help(L(model.remoteSidebarCollapsed ? "展开侧栏":"收起侧栏"))
+        }.frame(maxWidth:.infinity).frame(height:48).background(.black.opacity(0.84))
+    }
+}
+
+private enum PhoneToolbarItem: String, CaseIterable {
+    case lock, up="volume-up", down="volume-down", panel, shake, keepBright="keep-bright"
+    var title: String {
+        switch self {
+        case .lock:return "锁屏"
+        case .up:return "音量+"
+        case .down:return "音量-"
+        case .panel:return "关闭屏幕亮度（触屏恢复）"
+        case .shake:return "摇一摇"
+        case .keepBright:return "点击不降低屏幕亮度"
+        }
+    }
+    private static let paths = Dictionary(uniqueKeysWithValues: allCases.map { item in
+        (item.rawValue, AdbSvg(asset:"remote-"+item.rawValue+".svg").paths.first?.0 ?? Path())
+    })
+    var icon: Path { Self.paths[rawValue] ?? Path() }
 }
 struct RemoteNavigationTool: View {
     let symbol: String; let title: String; let action: () -> Void
@@ -165,6 +669,16 @@ struct RemoteSurface: NSViewRepresentable {
     weak var model: Model?; var picture: NSImage?; var tracking: NSTrackingArea?
     var held = false; var latestMove: [String: Any]?; var moving = false
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    private var heldKeys = Set<String>()
+    private var heldButtons = Set<Int>()
+    private var pendingClick: Task<Void,Never>?
+    func releaseHeld(){
+        pendingClick?.cancel();pendingClick=nil;latestMove=nil;held=false
+        for button in heldButtons { model?.sendInput(["kind":"button","button":button,"down":false]) }
+        for code in heldKeys { model?.sendInput(["kind":"key","code":code,"down":false]) }
+        heldKeys.removeAll();heldButtons.removeAll()
+    }
     override var isFlipped: Bool { true }
     var pictureRect: NSRect {
         guard let image = picture, image.size.width > 0, image.size.height > 0 else { return .zero }
@@ -189,9 +703,20 @@ struct RemoteSurface: NSViewRepresentable {
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     func button(_ event: NSEvent, _ button: Int, _ down: Bool) {
-        guard model?.controlling == true, let move = coordinates(event) else { return }
-        latestMove = nil; window?.makeFirstResponder(self); model?.sendInput(move); held = down
-        model?.sendInput(["kind": "button", "button": button, "down": down])
+        guard let model, let move=coordinates(event), model.controlling || (model.autoControl && model.remotePrepared) else { return }
+        latestMove=nil;window?.makeFirstResponder(self);held=down
+        let prior=pendingClick
+        pendingClick=Task { @MainActor [weak self] in
+            await prior?.value
+            guard let self,!Task.isCancelled else {return}
+            if !model.controlling && down {
+                if model.preparingControl { await model.remoteControlTask?.value }
+                else { await model.beginRemoteControl() }
+            }
+            guard !Task.isCancelled, model.controlling, self.window?.isKeyWindow==true else {return}
+            if down { self.heldButtons.insert(button) } else if self.heldButtons.remove(button)==nil {return}
+            model.sendInput(move);model.sendInput(["kind":"button","button":button,"down":down])
+        }
     }
     override func mouseDown(with event: NSEvent) { button(event, 0, true) }
     override func mouseUp(with event: NSEvent) { button(event, 0, false) }
@@ -204,12 +729,13 @@ struct RemoteSurface: NSViewRepresentable {
     override func keyDown(with event: NSEvent) {
         guard model?.controlling == true else { return }
         if event.keyCode == 9 && !event.modifierFlags.intersection([.command, .control]).isEmpty { if !event.isARepeat, let id = model?.remoteID { model?.perform("paste", ["id": id], remoteSession: true) }; return }
-        if let code = Self.codes[event.keyCode] { model?.sendInput(["kind": "key", "code": code, "down": true]) }
+        if let code = Self.codes[event.keyCode] { heldKeys.insert(code);model?.sendInput(["kind": "key", "code": code, "down": true]) }
     }
-    override func keyUp(with event: NSEvent) { if let code = Self.codes[event.keyCode] { model?.sendInput(["kind": "key", "code": code, "down": false]) } }
+    override func keyUp(with event: NSEvent) { if let code = Self.codes[event.keyCode],heldKeys.remove(code) != nil { model?.sendInput(["kind": "key", "code": code, "down": false]) } }
     override func flagsChanged(with event: NSEvent) {
         guard let code = Self.codes[event.keyCode] else { return }
         let flag: NSEvent.ModifierFlags = code.hasPrefix("Meta") ? .command : code.hasPrefix("Shift") ? .shift : code.hasPrefix("Alt") ? .option : code.hasPrefix("Control") ? .control : .capsLock
+        if event.modifierFlags.contains(flag) { heldKeys.insert(code) } else { heldKeys.remove(code) }
         model?.sendInput(["kind": "key", "code": code, "down": event.modifierFlags.contains(flag)])
     }
 }

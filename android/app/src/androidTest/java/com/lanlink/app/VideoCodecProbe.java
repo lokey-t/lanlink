@@ -30,7 +30,42 @@ final class VideoCodecProbe {
     if (closes.get() != 1) throw new AssertionError("A failed keepalive must still disconnect video");
   }
 
+  static void quicRecovery() throws Exception {
+    QuicVideo startup = new QuicVideo(null, 1, 3);
+    byte[] delta=java.nio.ByteBuffer.allocate(17).put((byte)2).put((byte)0)
+        .putShort((short)320).putShort((short)240).array();
+    startup.receive(Wire.obj("sequence",1,"data",QuicManager.encode(delta)));
+    if(!startup.sawAvc || !startup.frames.isEmpty() || startup.stalled(0,0,startup.needsKey())
+        || !startup.stalled(0,0,startup.needsKey()))throw new AssertionError("Lost initial IDR");
+    QuicVideo stream = new QuicVideo(null, 1, 2);
+    for(int i=0;i<5;i++) if(stream.stalled(0,0,false))
+      throw new AssertionError("Static screen should not change route");
+    for(int i=0;i<2;i++){
+      // Only one IDR arrives in each interval. A missing delta invalidates
+      // the rest of its reference chain, even when the next IDR arrives.
+      byte[] packet=java.nio.ByteBuffer.allocate(17).put((byte)2).put((byte)1)
+          .putShort((short)320).putShort((short)240).array();
+      stream.receive(Wire.obj("sequence",i*3,"data",QuicManager.encode(packet)));
+      if(!stream.next().key)throw new AssertionError("key missing");
+      packet[1]=0;
+      stream.receive(Wire.obj("sequence",i*3+2,"data",QuicManager.encode(packet)));
+      if(!stream.needsKey()||!stream.frames.isEmpty())throw new AssertionError("gap accepted");
+      if(stream.stalled(1,1,stream.needsKey())!=(i==1))throw new AssertionError("lost chain recovery");
+    }
+    if(stream.stalled(30,30,false)||stream.stalled(1,1,true))
+      throw new AssertionError("healthy interval did not reset loss history");
+    if(stream.stalled(1,1,false)||!stream.stalled(1,1,false))
+      throw new AssertionError("sparse presentation recovery");
+    stream.variableCadence=true;
+    for(int i=0;i<8;i++) if(stream.stalled(2,2,false))
+      throw new AssertionError("Idle Mac refresh changed route");
+    if(stream.stalled(1,1,true)||!stream.stalled(1,1,true))
+      throw new AssertionError("Mac loss did not recover");
+  }
+
   static String run(Instrumentation test, Activity activity, Bundle args) throws Exception {
+    quicRecovery();
+    RemotePointerProbe.run();
     keepalivePressure();
     VideoPlayer[] player = new VideoPlayer[1];
     TextureView[] view = new TextureView[1];
@@ -64,7 +99,23 @@ final class VideoCodecProbe {
             args.getString("videoKey"));
     AtomicInteger rendered = new AtomicInteger();
     long start = System.currentTimeMillis();
-    try (VideoWire connection = VideoWire.connect("10.0.2.2", info)) {
+    java.util.List<Long> latencies = new java.util.concurrent.CopyOnWriteArrayList<>();
+    boolean quic = args.containsKey("fingerprint");
+    try (QuicNative engine = quic ? new QuicNative(new java.io.File(activity.getCacheDir(),"video-probe")) : null;
+         VideoWire connection = quic ? null : VideoWire.connect("10.0.2.2", info)) {
+      QuicVideo stream = new QuicVideo(null, 1, 1);
+      if (quic) {
+        engine.ready.get(3, java.util.concurrent.TimeUnit.SECONDS);
+        engine.listener = new QuicNative.Listener() {
+          public void event(JSONObject event) {
+            if ("video".equals(event.optString("event"))) stream.receive(event);
+          }
+          public void motion(long conn, byte[] bytes) {}
+        };
+        engine.call("connect", Wire.obj("address","10.0.2.2:"+info.getInt("port"),
+            "owner",java.util.UUID.randomUUID().toString(),"ticket",args.getString("videoKey"),
+            "fingerprint",args.getString("fingerprint"),"timeout",5000));
+      }
       Bitmap jpeg = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888);
       jpeg.eraseColor(android.graphics.Color.MAGENTA);
       ByteArrayOutputStream jpegBytes = new ByteArrayOutputStream();
@@ -74,21 +125,30 @@ final class VideoCodecProbe {
       if (player[0].needKey || player[0].needsKeyFrame(null))
         throw new AssertionError("JPEG compatibility stream must not request IDR");
       VideoWire.Frame firstKey = null;
+      boolean hd = args.containsKey("videoHd");
+      long firstAt = 0;
+      long deadline = SystemClock.elapsedRealtime()+15000;
       for (int i = 0; i < 100; i++) {
-        VideoWire.Frame frame = connection.next();
+        if(SystemClock.elapsedRealtime()>deadline)throw new AssertionError("Video timed out at frame "+i);
+        VideoWire.Frame frame = quic ? stream.next() : connection.next();
         if (frame.heartbeat) {
           i--;
           continue;
         }
-        if (!frame.h264 || frame.width != 320 || frame.height != 240)
+        if (!frame.h264 || frame.width != (hd ? 1280 : 320) || frame.height != (hd ? 720 : 240))
           throw new AssertionError("Unexpected fixture frame");
+        if(i==0)firstAt=SystemClock.elapsedRealtime();
         if (firstKey == null && frame.key) firstKey = frame;
         player[0].render(frame);
         if (i == 0)
           player[0].decoder.setOnFrameRenderedListener(
-              (codec, pts, time) -> rendered.incrementAndGet(),
+              (codec, pts, time) -> {
+                rendered.incrementAndGet();
+                latencies.add((System.nanoTime() / 1000 - pts) / 1000);
+              },
               new Handler(Looper.getMainLooper()));
       }
+      long inputMs = SystemClock.elapsedRealtime()-firstAt;
       Thread.sleep(200);
       Bitmap[] bitmap = new Bitmap[1];
       test.runOnMainSync(() -> bitmap[0] = view[0].getBitmap(320, 240));
@@ -101,13 +161,18 @@ final class VideoCodecProbe {
       int first = bitmap[0].getPixel(20, 20), other = bitmap[0].getPixel(200, 120);
       bitmap[0].recycle();
       if (first == other) throw new AssertionError("Synthetic picture was not rendered");
+      java.util.ArrayList<Long> samples = new java.util.ArrayList<>(latencies);
+      java.util.Collections.sort(samples);
       String result =
-          "PASS: Node to Android AES-GCM stream, H.264 MediaCodec decoder, "
+          "PASS: Node to Android " + (quic ? "QUIC" : "AES-GCM") + " stream, H.264 MediaCodec decoder, "
               + player[0].renderedFrames
               + " displayed frames in "
               + (System.currentTimeMillis() - start)
-              + " ms; synthetic picture verified";
-      connection.close();
+              + " ms; synthetic picture verified; 99 frame intervals in " + inputMs + " ms"
+              + (samples.isEmpty() ? "" : "; codec input to render callback p50/p95 ms "
+                  + samples.get(samples.size()/2) + "/" + samples.get(samples.size()*95/100));
+      if (connection != null) connection.close();
+      if (engine != null) engine.close();
       String roundtrip = result
           + "; Android Surface encoder/decoder roundtrip displayed "
           + VideoEncoderProbe.run(player[0])
@@ -131,7 +196,7 @@ final class VideoCodecProbe {
       }
       if (player[0].renderedFrames == before)
         throw new AssertionError("A static H264 frame must display with only heartbeats afterward");
-      if (player[0].width != 320 || player[0].height != 240 || !player[0].receivingH264)
+      if (player[0].width != firstKey.width || player[0].height != firstKey.height || !player[0].receivingH264)
         throw new AssertionError("Heartbeat must preserve video dimensions and codec");
       player[0].render(new VideoWire.Frame(jpegBytes.toByteArray(), 320, 240, false, true));
       if (player[0].decoder != null || player[0].needsKeyFrame(null))

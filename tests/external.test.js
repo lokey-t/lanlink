@@ -193,9 +193,46 @@ test('a member that joins while the Bluetooth computer is offline still learns t
   assert.deepEqual({host:visible(fresh,id).host,online:visible(fresh,id).online},{host:host.config.id,online:false});
 });
 
+test('local game guards live edges, leaves manual control available and respects opt-out',async t=>{
+  const [master,target]=await group(t,['Master','Target']);
+  await master.settings({layoutPositions:{[master.config.id]:{x:0,y:0},[target.config.id]:{x:1,y:0}}});
+  const sample=(x,gameActive)=>master.nativeEvent({type:'cursor',gameActive,x,y:300,width:1000,height:600});
+  master.edge.cooldown=0;master.edge.waitingForLeave=false;
+  await sample(500,true);await sample(999,true);
+  assert.equal(master.active,null);
+  assert.equal(master.edge.progress,null);
+  await sample(999,false);
+  assert.equal(master.active,null);
+  await sample(500,false);await sample(999,false);
+  assert.equal(master.active,target.config.id);
+  assert.equal(master.activeSession.game,false,'ordinary foreground does not lock by default');
+  await master.returnLocal();
+  await sample(500,true);
+  await master.switchTo(target.config.id);
+  assert.equal(master.activeSession.game,false,'a game on the controller does not pin another desktop');
+  await master.returnLocal();
+  await master.settings({gameMode:false});
+  master.edge.cooldown=0;
+  await sample(500,true);await sample(999,true);
+  assert.equal(master.active,target.config.id);
+  assert.equal(master.state().gameMode,false);
+});
+
 test('game mode sends raw distance, pins the session to its target and uses a faster motion floor',async t=>{
   const [master,target]=await group(t,['Master','Target']);
-  await master.settings({gameMode:true,layoutPositions:{[master.config.id]:{x:0,y:0},[target.config.id]:{x:1,y:0}}});
+  assert.equal(master.state().gameMode,true);
+  const notices=[];
+  for(const device of [master,target])device.on('edge-feedback',event=>{if(event.phase==='game')notices.push(device.config.id);});
+  const sample=(device,gameActive,x=500)=>device.nativeEvent({type:'cursor',gameActive,x,y:300,width:1000,height:600});
+  await sample(master,true,999);
+  await sample(master,true,999);
+  assert.equal(master.active,null);
+  assert.deepEqual(notices,[master.config.id]);
+  await sample(master,false,999);
+  assert.equal(master.active,null,'leave the edge before rearming');
+  await sample(master,false);
+  await sample(target,true);
+  await master.settings({layoutPositions:{[master.config.id]:{x:0,y:0},[target.config.id]:{x:1,y:0}}});
   assert.equal(master.state().gameMode,true);assert.equal(target.identity().capabilities.gameMode,1);
   master.edge.cooldown=0;master.edge.waitingForLeave=false;
   await master.nativeEvent({type:'cursor',x:999,y:300,width:1000,height:600});
@@ -208,9 +245,13 @@ test('game mode sends raw distance, pins the session to its target and uses a fa
   master.edge.cooldown=0;master.edge.waitingForLeave=false;
   await master.checkReturnEdge();await pause(30);
   assert.equal(master.active,target.config.id,'pushing against the entry edge does not leave a game session');
-  // Turning the mode off ends the locked session; the next one is an ordinary desktop session.
-  await master.settings({gameMode:false});assert.equal(master.active,null);
-  await master.switchTo(target.config.id,'right',true);
+  assert.deepEqual(notices,[master.config.id,target.config.id]);
+  await sample(target,false);
+  await until(()=>master.activeSession.game===false,'target left game');
+  assert.equal(master.active,target.config.id);
+  await pause(40);await sample(target,true);
+  await until(()=>master.activeSession.game===true,'target entered a game during control');
+  await master.settings({gameMode:false});assert.equal(master.active,target.config.id);
   assert.equal(target.owner.game,false);assert.equal(master.getPeer(target.config.id).inputScheduler.pacing.floor,4);
   target.native.calls.length=0;
   await master.nativeEvent({type:'input',kind:'move',dx:10,dy:0});

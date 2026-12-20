@@ -270,12 +270,47 @@ final class Ui {
     final String name;
     final int color;
     final Paint p = new Paint(3);
+    private final Path outline;
 
     Glyph(Context context, String name, int color) {
       super(context);
       this.name = name;
       this.color = color;
+      outline = makeOutline(name);
       setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    private static Path makeOutline(String name) {
+      Path path;
+      switch (name) {
+        case "files":
+          path = new Path();
+          path.moveTo(2,7); path.lineTo(2,5); path.quadTo(2,3,4,3); path.lineTo(10,3);
+          path.lineTo(13,6); path.lineTo(20,6); path.quadTo(22,6,22,8); path.lineTo(22,19);
+          path.quadTo(22,21,20,21); path.lineTo(4,21); path.quadTo(2,21,2,19); path.close();
+          return path;
+        case "clipboard-upload":
+        case "clipboard-download":
+          path = new Path();
+          path.moveTo(8,5); path.lineTo(5,5); path.quadTo(3,5,3,7); path.lineTo(3,20);
+          path.quadTo(3,22,5,22); path.lineTo(14,22); path.quadTo(16,22,16,20); path.lineTo(16,18);
+          path.moveTo(7,2); path.lineTo(12,2); path.quadTo(13,2,13,3); path.lineTo(13,6);
+          path.lineTo(6,6); path.lineTo(6,3); path.quadTo(6,2,7,2);
+          return path;
+        case "clipboard":
+          path = new Path();
+          path.moveTo(9,4); path.lineTo(7,4); path.quadTo(5,4,5,6); path.lineTo(5,20);
+          path.quadTo(5,22,7,22); path.lineTo(17,22); path.quadTo(19,22,19,20);
+          path.lineTo(19,6); path.quadTo(19,4,17,4); path.lineTo(15,4);
+          return path;
+        case "eye":
+          path = new Path();
+          path.moveTo(2,12);
+          path.cubicTo(7,3,17,3,22,12);
+          path.cubicTo(17,21,7,21,2,12);
+          return path;
+        default: return null;
+      }
     }
 
     void line(Canvas c, float x, float y, float a, float b) {
@@ -298,6 +333,7 @@ final class Ui {
       p.setStrokeCap(Paint.Cap.ROUND);
       p.setStrokeJoin(Paint.Join.ROUND);
       p.setStyle(Paint.Style.STROKE);
+      if (outline != null) c.drawPath(outline, p);
       switch (name) {
         case "phone":
           rect(c, 6, 2, 18, 22, 2.4f);
@@ -330,15 +366,13 @@ final class Ui {
         case "center":
           rect(c,2,3,22,10,2);rect(c,2,14,11,22,2);rect(c,15,14,22,22,2);line(c,6,6.5f,18,6.5f);break;
         case "files":
-          Path folder=new Path();folder.moveTo(2,7);folder.lineTo(2,5);folder.quadTo(2,3,4,3);folder.lineTo(10,3);folder.lineTo(13,6);folder.lineTo(20,6);folder.quadTo(22,6,22,8);folder.lineTo(22,19);folder.quadTo(22,21,20,21);folder.lineTo(4,21);folder.quadTo(2,21,2,19);folder.close();c.drawPath(folder,p);line(c,7,12,17,12);line(c,7,16,14,16);break;
+          line(c,7,12,17,12);line(c,7,16,14,16);break;
         case "upload":
           line(c,4,16,4,21);line(c,4,21,20,21);line(c,20,21,20,16);line(c,12,16,12,3);line(c,7,8,12,3);line(c,12,3,17,8);break;
         case "download":
           line(c,4,16,4,21);line(c,4,21,20,21);line(c,20,21,20,16);line(c,12,3,12,16);line(c,7,11,12,16);line(c,12,16,17,11);break;
         case "clipboard-upload":
         case "clipboard-download":
-          Path board=new Path();board.moveTo(8,5);board.lineTo(5,5);board.quadTo(3,5,3,7);board.lineTo(3,20);board.quadTo(3,22,5,22);board.lineTo(14,22);board.quadTo(16,22,16,20);board.lineTo(16,18);c.drawPath(board,p);
-          Path clip=new Path();clip.moveTo(7,2);clip.lineTo(12,2);clip.quadTo(13,2,13,3);clip.lineTo(13,6);clip.lineTo(6,6);clip.lineTo(6,3);clip.quadTo(6,2,7,2);c.drawPath(clip,p);
           line(c,6,11,11,11);line(c,6,15,10,15);line(c,19,4,19,15);boolean up=name.equals("clipboard-upload");line(c,15,up?8:11,19,up?4:15);line(c,19,up?4:15,23,up?8:11);break;
         case "plus":
           line(c, 12, 5, 12, 19);
@@ -390,11 +424,6 @@ final class Ui {
           }
           break;
         case "clipboard":
-          Path sheet = new Path();
-          sheet.moveTo(9, 4); sheet.lineTo(7, 4); sheet.quadTo(5, 4, 5, 6); sheet.lineTo(5, 20);
-          sheet.quadTo(5, 22, 7, 22); sheet.lineTo(17, 22); sheet.quadTo(19, 22, 19, 20);
-          sheet.lineTo(19, 6); sheet.quadTo(19, 4, 17, 4); sheet.lineTo(15, 4);
-          c.drawPath(sheet, p);
           rect(c, 9, 2, 15, 6, 1);
           line(c, 8, 11, 16, 11);
           line(c, 8, 15, 14, 15);
@@ -428,11 +457,6 @@ final class Ui {
           line(c, 5, 11, 19, 11);
           break;
         case "eye":
-          Path eye = new Path();
-          eye.moveTo(2, 12);
-          eye.cubicTo(7, 3, 17, 3, 22, 12);
-          eye.cubicTo(17, 21, 7, 21, 2, 12);
-          c.drawPath(eye, p);
           c.drawCircle(12, 12, 3, p);
           break;
         case "access":

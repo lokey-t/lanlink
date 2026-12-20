@@ -78,6 +78,7 @@ final class RemoteFullscreen implements AutoCloseable {
     pinchEnabled = prefs.getBoolean("pinch_zoom", true);
     leftPad = new TouchpadView(activity, sender, onError);
     rightPad = new TouchpadView(activity, sender, onError);
+    pointer.combinedClicks = leftPad.combinedClicks = rightPad.combinedClicks = normalPad.combinedClicks;
     leftPad.setCompactDark(true);
     rightPad.setCompactDark(true);
     leftPad.setSurfaceOpacity(.55f);
