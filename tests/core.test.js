@@ -196,7 +196,10 @@ test('paired device metadata survives disconnect and identity change clears the 
   await a.settings({ edges: { right: b.config.id } });
   const persisted = await loadConfig(a.dir);
   assert.equal(persisted.knownDevices[b.config.id].name, 'B');
+  assert.ok(persisted.knownDevices[b.config.id].lastOnline > 0);
+  const lastSeen = a.getPeer(b.config.id).lastSeen;
   a.getPeer(b.config.id).close(); await until(() => !a.peers.size);
+  assert.ok(a.state().knownDevices[b.config.id].lastOnline >= lastSeen);
   assert.equal(a.state().knownDevices[b.config.id].platform, process.platform);
   assert.equal(a.state().edges.right, b.config.id);
   const { createActions } = await import('../src/actions.js');

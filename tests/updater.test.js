@@ -15,8 +15,63 @@ test('Mac updates retain the certificate requirement even without a Team ID',()=
  const rule = 'identifier "com.lanlink.native" and certificate leaf = H"'+ 'A'.repeat(40) +'"';
  assert.equal(macUpdateRequirement(noTeam+'designated => '+rule),rule);
  assert.equal(macUpdateRequirement('Signature=adhoc\n'+noTeam+'designated => cdhash H"1234"'),null);
- assert.throws(()=>macUpdateRequirement(noTeam),/signing requirement/);
+ assert.throws(()=>macUpdateRequirement(noTeam),/签名要求/);
+ assert.equal(macUpdateRequirement(noTeam,'designated => '+rule+'\n'),rule);
+ assert.equal(macUpdateRequirement('Signature=adhoc\n'+noTeam,'designated => cdhash H"1234"'),null);
  assert.equal(macUpdateRequirement('TeamIdentifier=ABC\ndesignated => anchor apple generic'),'anchor apple generic');
+});
+test('Mac full update from a different local build enforces both codesign stdout requirements',async t=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),'lanlink-local-mac-'));
+ const root=path.join(dir,'Local Build.app'),stage=path.join(dir,'LanLink.app');
+ const original=globalThis.fetch;
+ t.after(async()=>{globalThis.fetch=original;await rm(dir,{recursive:true,force:true});});
+ await mkdir(root);await mkdir(stage);
+ const name='Contents/MacOS/LanLink', bridge='Contents/Resources/native/macos/LanLinkBridge';
+ const bytes=randomBytes(1024);
+ const entry={sha256:hash(bytes),ops:[bytes.toString('base64')]};
+ const bridgeEntry={sha256:hash('bridge'),ops:[Buffer.from('bridge').toString('base64')]};
+ const target='darwin-arm64',version='0.93.0',next='0.94.0';
+ const delta=gzipSync(JSON.stringify({format:1,version:next,targets:{[target]:{from:version,files:{
+  [name]:{sha256:hash(bytes),base:hash(bytes),ops:[[0,bytes.length]]},[bridge]:bridgeEntry
+ }}}}));
+ const full=gzipSync(JSON.stringify({format:1,version:next,files:{[name]:entry,[bridge]:bridgeEntry}}));
+ const spec=(name,data)=>({name,size:data.length,sha256:hash(data)});
+ const manifest={version:next,targets:{[target]:{deltaFrom:version,delta:spec('delta',delta),full:spec('full',full)}}};
+ const releases=[{assets:['delta','full'].map(name=>({name,browser_download_url:'https://example.com/'+name}))}];
+ await mkdir(path.dirname(path.join(root,name)),{recursive:true});
+ await writeFile(path.join(root,name),'local build');
+ const downloads=[],checked=[];
+ globalThis.fetch=async url=>{
+  const kind=new URL(url).pathname.slice(1);
+  downloads.push(kind);return new Response(kind==='delta'?delta:full);
+ };
+ let mismatch;
+ async function codesign(tool,args) {
+  assert.equal(tool,'/usr/bin/codesign');
+  const file=args.at(-1),rel=file.endsWith('LanLinkBridge')?bridge:'';
+  const rule='identifier "com.lanlink.native'+(rel?'.bridge':'')+'" and certificate leaf = H"'+'A'.repeat(40)+'"';
+  if(args[0]==='-dvv'){
+   assert.equal(file,path.join(root,rel));
+   return {stderr:'TeamIdentifier=not set\n',stdout:'designated => '+rule+'\n'};
+  }
+  assert.equal(file,path.join(stage,rel));
+  if(args.includes('-R='+rule)){
+   checked.push(rel);
+   if(rel===mismatch)throw Error('requirement failed');
+  }
+ }
+ const validate=()=>verifyMacUpdate(root,stage,codesign);
+ await prepareUpdate({root,stage,target,version,manifest,releases,validate});
+ assert.deepEqual(downloads,['delta','full']);
+ assert.deepEqual(checked,['',bridge]);
+ assert.equal(await readFile(path.join(root,name),'utf8'),'local build');
+ for(mismatch of ['',bridge])await assert.rejects(validate(),/签名不匹配/);
+ const plan=path.join(dir,'plan.json'),resultFile=path.join(dir,'result.json');
+ await writeFile(plan,JSON.stringify({install:root,stage,mac:true,noLaunch:true,waitForExit:false,version:next,resultFile}));
+ const installed=spawnSync(process.execPath,['src/update-install.js',plan],{encoding:'utf8'});
+ assert.equal(installed.status,0,installed.stderr);
+ assert.equal(JSON.parse(await readFile(resultFile,'utf8')).phase,'installed');
+ assert.deepEqual(await readFile(path.join(root,name)),bytes);
 });
 const fullAsset = {name:'full', size:16, sha256:'a'.repeat(64)};
 const fullLink = {name:'full',browser_download_url:'https://example.com/full'};

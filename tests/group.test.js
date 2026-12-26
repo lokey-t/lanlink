@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, privateDecrypt } from 'node:crypto';
-import { Group } from '../src/group.js';
+import { Group, compactGroup } from '../src/group.js';
 import { newToken, loadConfig } from '../src/identity.js';
 import { AdaptiveVideo, VideoFeedback } from '../src/adaptive-video.js';
 
@@ -18,6 +18,20 @@ async function members(t, count=3) {
   for(const s of services) for(const other of services) if(s!==other) { s.group.learn(other.group.own); s.config.knownDevices[other.config.id]={name:other.config.name}; }
   return services;
 }
+
+test('admission accepts reordered member fields but rejects a concurrent identity change', async t => {
+  const [a, b, c] = await members(t);
+  const id = b.config.id;
+  delete a.group.data.members[c.config.id];
+  const prepare = () => a.group.prepareAdmission({members: {[c.config.id]: c.group.own}, removed: []});
+  const pending = prepare();
+  a.group.data.members[id] = Object.fromEntries(Object.entries(a.group.data.members[id]).reverse());
+  await pending.commit();
+  assert.equal(a.group.data.members[c.config.id].key, c.group.own.key);
+  const retry = prepare();
+  a.group.data.members[id].key = c.group.own.key;
+  await assert.rejects(retry.commit(), /组已发生变化/);
+});
 
 test('removal encrypts a new credential to offline survivors; revoked member cannot decrypt or replay',async t=>{
   const [a,b,c]=await members(t), before=a.config.token, stable=a.group.data.id;
@@ -56,6 +70,44 @@ test('long-offline member verifies newcomer admission chain even when original i
   await c.group.accept(update);
   assert.equal(c.config.token,d.config.token); assert.ok(c.group.excluded(b.config.id));
   assert.ok(d.group.data.history.some(b=>b.revision===admission.revision&&b.to===c.config.id));
+});
+
+test('oversized legacy history compacts by recipient and signing chain, including after old peer sync', async t => {
+  const [a, b, c] = await members(t);
+  const data = a.group.data, id = c.config.id;
+  data.revision = 160;
+  data.history = Array.from({length: 160}, (_, i) => ({
+    to: id, revision: i + 1, issuer: i < 80 ? a.config.id : b.config.id, body: 'x'.repeat(10000)
+  }));
+  data.removed.push(randomUUID());
+  data.history.push({ to: data.removed[0], revision: 160 });
+  data.anchors[id] = c.group.own;
+  data.anchors[data.removed[0]] = b.group.own;
+  assert.ok(JSON.stringify(data.history).length > 1500000);
+  const legacy = structuredClone(data);
+  a.group.checkHistory();
+  assert.deepEqual(data.history.map(b => b.revision), [80, 160]);
+  assert.equal(data.anchors[id], undefined);
+  assert.ok(data.anchors[data.removed[0]]);
+  assert.equal(a.group.acknowledge(id, { groupId:data.id, groupRevision:160, memberKey:b.group.own.key }), false);
+  assert.equal(a.group.acknowledge(id, { groupId:data.id, groupRevision:160, memberKey:c.group.own.key }), true);
+  assert.equal(data.history.length, 1);
+  compactGroup(legacy);
+  assert.deepEqual(legacy.history.map(b => b.revision), [80, 160]);
+});
+
+test('migration skips duplicate member anchors even with an unmodified sender', async t => {
+  const [a,b] = await members(t, 2);
+  const meta = structuredClone(a.group.export());
+  for (let i = 0; i < 14; i++) {
+    const id = randomUUID();
+    meta.members[id] = { ...a.group.own, id, certificate: { issuer: a.config.id, signature: 'x'.repeat(344) } };
+  }
+  meta.anchors = structuredClone(meta.members);
+  for (let i = 0; i < 8; i++) meta.anchors[randomUUID()] = b.group.own;
+  const box = a.group.makeBox(b.group.own, { token:a.config.token, meta }, 1);
+  assert.ok(box.body.length < 40000);
+  assert.equal(Object.keys(b.group.decodeBox(box).group.anchors).length, 8);
 });
 
 test('adaptive bitrate reduces congestion, has hysteresis and bounds, and tolerates clock offset',()=>{

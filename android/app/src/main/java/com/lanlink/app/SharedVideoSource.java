@@ -6,6 +6,7 @@ import java.util.*;
 /** One device encoder, independent viewer leases and a bitrate safe for every active viewer. */
 final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
   private final Map<Lease, Integer> viewers = new LinkedHashMap<>();
+  private volatile Lease[] targets = new Lease[0];
   private final Runnable idle;
   private VideoSource source;
   private boolean closed;
@@ -25,6 +26,7 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
     if (closed || source == null) throw new IOException("屏幕串流已停止");
     Lease lease = new Lease(output);
     viewers.put(lease, 4_000_000);
+    targets = viewers.keySet().toArray(new Lease[0]);
     updateRate();
     updateCadence();
     source.requestKey();
@@ -43,8 +45,6 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
     if (source != null) source.setBitrate(minimum);
   }
 
-  private synchronized List<Lease> snapshot() { return new ArrayList<>(viewers.keySet()); }
-
   private void updateCadence() {
     int next = viewers.isEmpty() ? 30 : 60;
     for (Lease viewer : viewers.keySet()) next = Math.min(next, viewer.targetFps);
@@ -54,16 +54,19 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
   }
 
   public void frame(VideoWire.Frame frame) {
-    for (Lease lease : snapshot()) if (!lease.closed) {
+    for (Lease lease : targets) if (!lease.closed) {
       try { lease.output.frame(frame); }
       catch (RuntimeException error) { lease.close(); lease.output.failed(); }
     }
   }
 
   public void failed() {
-    List<Lease> targets = snapshot();
-    close();
-    for (Lease lease : targets) lease.output.failed();
+    Lease[] failed;
+    synchronized (this) {
+      failed = targets;
+      close();
+    }
+    for (Lease lease : failed) lease.output.failed();
   }
 
   public synchronized void setBitrate(int rate) { /* Rates are supplied through individual leases. */ }
@@ -74,6 +77,7 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
     closed = true;
     for (Lease lease : viewers.keySet()) lease.closed = true;
     viewers.clear();
+    targets = new Lease[0];
     if (source != null) source.close();
     source = null;
   }
@@ -104,6 +108,7 @@ final class SharedVideoSource implements VideoEncoder.Output, VideoSource {
         if (closed) return;
         closed = true;
         viewers.remove(this);
+        targets = viewers.keySet().toArray(new Lease[0]);
         updateRate();
         updateCadence();
         last = viewers.isEmpty();

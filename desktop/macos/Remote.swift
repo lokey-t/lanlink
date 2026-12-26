@@ -1,5 +1,9 @@
 import SwiftUI
 import AppKit
+import VideoToolbox
+import CoreImage
+import Metal
+import QuartzCore
 
 // Use the same rectangle for drawing and input, including during live resize.
 enum PCViewport {
@@ -63,6 +67,12 @@ final class RemoteVideoSurface {
               let address = mmap(nil, Self.capacity, PROT_READ, MAP_SHARED, descriptor, 0), address != MAP_FAILED
         else { unlink(file); return nil }
         path = file; memory = address
+    }
+    // Only one stream-next is outstanding. Copy the compressed access unit
+    // before yielding to the decoder so the next RPC cannot reuse this mapping.
+    func compressed(_ count: Int) throws -> Data {
+        guard count > 0 && count <= 4 * 1024 * 1024 else { throw MacVideoError.invalid }
+        return Data(bytes: memory, count: count)
     }
     /// Copies the current frame, so the next write cannot tear the displayed picture.
     func image(width: Int, height: Int) -> NSImage? {
@@ -682,6 +692,194 @@ struct RemoteTool: View {
     let symbol: String; let title: String; let action: () -> Void
     var body: some View { Button(action: action) { Image(systemName: symbol).font(.system(size: 17)).frame(width: 40, height: 38).contentShape(RoundedRectangle(cornerRadius: 10)) }.buttonStyle(.plain).foregroundStyle(Color(red: 0.36, green: 0.44, blue: 0.57)).help(L(title)).accessibilityLabel(L(title)) }
 }
+
+// The app owns both the VT decoder and GPU surfaces. Only compressed access
+// units cross the private per-window mapping. No global IOSurface handles.
+enum MacVideoError: Error { case invalid, unavailable, decode }
+
+final class MacVideoDecoder {
+    private let queue = DispatchQueue(label: "lanlink.video.decode", qos: .userInteractive)
+    private var session: VTDecompressionSession?
+    private var format: CMVideoFormatDescription?
+    private var parameters = [Int: Data]()
+    private var codec: CMVideoCodecType = 0
+    private var output: CVPixelBuffer?
+    private var sequence: Int64 = 0
+    deinit { if let session { VTDecompressionSessionInvalidate(session) } }
+
+    func decode(_ data: Data, hevc: Bool, key: Bool, width: Int, height: Int) async throws -> (CVPixelBuffer, Int) {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    let image = try self.decodeSync(data, hevc: hevc, key: key, width: width, height: height)
+                    let us = Int((DispatchTime.now().uptimeNanoseconds - start) / 1000)
+                    continuation.resume(returning: (image, max(1,us)))
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    // Parse both three- and four-byte Annex B start codes. Keep the parameter
+    // sets separate and submit a single length-prefixed access unit to VT.
+    static func split(_ data: Data, hevc: Bool) throws -> ([Int: Data], Data) {
+        var sets = [Int: Data]()
+        var payload = Data(capacity: data.count)
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress, raw.count <= 4 * 1024 * 1024 else {
+                throw MacVideoError.invalid
+            }
+            var begin = -1, zeros = 0, units = 0
+            func append(_ end: Int) throws {
+                guard begin >= 0, end > begin else { return }
+                units += 1
+                guard units <= 4096, !hevc || end - begin >= 2 else { throw MacVideoError.invalid }
+                let type = hevc ? Int((base[begin] >> 1) & 63) : Int(base[begin] & 31)
+                let length = end - begin
+                if hevc ? (32...34).contains(type) : (type == 7 || type == 8) {
+                    guard length <= 65535 else { throw MacVideoError.invalid }
+                    sets[type] = Data(bytes: base + begin, count: length)
+                } else if type != (hevc ? 35 : 9) {
+                    withUnsafeBytes(of: UInt32(length).bigEndian) { payload.append(contentsOf: $0) }
+                    payload.append(base + begin, count: length)
+                }
+            }
+            for i in 0..<raw.count {
+                let byte = base[i]
+                if byte == 0 { zeros += 1; continue }
+                if byte == 1 && zeros >= 2 {
+                    try append(i - zeros)
+                    begin = i + 1
+                }
+                zeros = 0
+            }
+            try append(raw.count)
+        }
+        guard !payload.isEmpty else { throw MacVideoError.invalid }
+        return (sets, payload)
+    }
+
+    private func configure(_ sets: [Int: Data], hevc: Bool, width: Int, height: Int) throws {
+        let ids = hevc ? [32,33,34] : [7,8]
+        let blobs = ids.compactMap { sets[$0] as NSData? }
+        guard blobs.count == ids.count else { throw MacVideoError.invalid }
+        let ptrs = blobs.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
+        let lengths = blobs.map { $0.length }
+        var desc: CMVideoFormatDescription?
+        let rc = withExtendedLifetime(blobs) {
+            if hevc {
+                return CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: ids.count,
+                    parameterSetPointers: ptrs, parameterSetSizes: lengths, nalUnitHeaderLength: 4,
+                    extensions: nil, formatDescriptionOut: &desc)
+            }
+            return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: ids.count,
+                parameterSetPointers: ptrs, parameterSetSizes: lengths, nalUnitHeaderLength: 4, formatDescriptionOut: &desc)
+        }
+        guard rc == noErr, let desc else { throw MacVideoError.invalid }
+        let size = CMVideoFormatDescriptionGetDimensions(desc)
+        guard size.width == width, size.height == height, width > 0, height > 0,
+              width <= 4096, height <= 4096, width * height <= 4096 * 2048 else { throw MacVideoError.invalid }
+        if let session { VTDecompressionSessionInvalidate(session) }
+        session = nil
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any]
+        ]
+        let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder as String: true]
+        var callback = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: {
+            context, _, status, _, image, _, _ in
+            guard status == noErr, let image, let context else { return }
+            Unmanaged<MacVideoDecoder>.fromOpaque(context).takeUnretainedValue().output = image
+        }, decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
+        guard VTDecompressionSessionCreate(allocator: nil, formatDescription: desc,
+                    decoderSpecification: spec as CFDictionary, imageBufferAttributes: attributes as CFDictionary,
+                    outputCallback: &callback, decompressionSessionOut: &session) == noErr, let session
+        else { throw MacVideoError.unavailable }
+        VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        format = desc
+        parameters = sets
+        codec = hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+    }
+
+    func decodeSync(_ data: Data, hevc: Bool, key: Bool, width: Int, height: Int) throws -> CVPixelBuffer {
+        let (sets, payload) = try Self.split(data, hevc: hevc)
+        let changed = codec != (hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264)
+        if changed || session == nil || (!sets.isEmpty && sets != parameters) {
+            guard key else { throw MacVideoError.invalid }
+            try configure(sets, hevc: hevc, width: width, height: height)
+        }
+        guard let session, let format else { throw MacVideoError.unavailable }
+        var buffer: CMBlockBuffer?
+        var size = payload.count
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size,
+                   blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: size,
+                   flags: 0, blockBufferOut: &buffer) == noErr, let buffer else { throw MacVideoError.invalid }
+        let copied = payload.withUnsafeBytes { bytes in
+            CMBlockBufferReplaceDataBytes(with: bytes.baseAddress!, blockBuffer: buffer,
+                                          offsetIntoDestination: 0, dataLength: size)
+        }
+        sequence += 1
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: sequence, timescale: 120),
+                                        decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        guard copied == noErr, CMSampleBufferCreateReady(allocator: nil, dataBuffer: buffer, formatDescription: format,
+                sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+                sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else { throw MacVideoError.invalid }
+        // No temporal processing or asynchronous flag. VT finishes the callback
+        // before returning, on this serial decode path independent of the UI.
+        output = nil
+        guard VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [],
+                frameRefcon: nil, infoFlagsOut: nil) == noErr, let image = output,
+              CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height
+        else { throw MacVideoError.decode }
+        output = nil
+        return image
+    }
+}
+
+@MainActor final class MacVideoLayer {
+    let layer = CAMetalLayer()
+    private let context: CIContext
+    private let queue: MTLCommandQueue
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        self.queue = queue
+        context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+        layer.device = device
+        layer.isOpaque = true
+        layer.framebufferOnly = false
+        layer.pixelFormat = .bgra8Unorm
+        layer.colorspace = colorSpace
+        layer.maximumDrawableCount = 3
+        layer.allowsNextDrawableTimeout = true
+    }
+
+    func resize(_ rect: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = rect
+        CATransaction.commit()
+    }
+
+    func encode(_ pixels: CVPixelBuffer, to texture: MTLTexture, on command: MTLCommandBuffer) {
+        let source = CIImage(cvPixelBuffer: pixels)
+        context.render(source, to: texture, commandBuffer: command, bounds: source.extent, colorSpace: colorSpace)
+    }
+
+    func present(_ pixels: CVPixelBuffer) throws {
+        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+        if layer.drawableSize != size { layer.drawableSize = size }
+        guard let drawable = layer.nextDrawable(), let command = queue.makeCommandBuffer() else {
+            throw MacVideoError.unavailable
+        }
+        encode(pixels, to: drawable.texture, on: command)
+        command.present(drawable)
+        command.commit()
+    }
+}
+
 struct RemoteSurface: NSViewRepresentable {
     @ObservedObject var model: Model
     func makeNSView(context: Context) -> InputSurface { let view = InputSurface(); view.model = model; model.remoteSurface=view; return view }
@@ -689,6 +887,69 @@ struct RemoteSurface: NSViewRepresentable {
 }
 @MainActor final class InputSurface: NSView {
     weak var model: Model?; var picture: NSImage?; var tracking: NSTrackingArea?
+    private var video: MacVideoLayer?
+    private var pointer: CALayer?
+    private var predictedUntil = 0.0
+    private var pointerPosition = CGPoint.zero
+    private lazy var transparentCursor = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16)), hotSpot: .zero)
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if pointer != nil && model?.controlling == true { addCursorRect(pictureRect, cursor: transparentCursor) }
+    }
+    private func positionPointer() {
+        guard let pointer else { return }
+        let rect = pictureRect, hot = NSCursor.arrow.hotSpot
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pointer.frame = CGRect(x: rect.minX + pointerPosition.x * rect.width - hot.x,
+                               y: rect.minY + pointerPosition.y * rect.height - hot.y,
+                               width: NSCursor.arrow.image.size.width, height: NSCursor.arrow.image.size.height)
+        CATransaction.commit()
+    }
+    func updatePointer(_ frame: [String:Any]) {
+        guard model?.controlling == true, let x = frame["cursorX"] as? Double,
+              let y = frame["cursorY"] as? Double, (0...1).contains(x), (0...1).contains(y) else {
+            if let pointer {
+                pointer.removeFromSuperlayer()
+                self.pointer = nil
+                window?.invalidateCursorRects(for: self)
+            }
+            return
+        }
+        if pointer == nil {
+            wantsLayer = true
+            let arrow = CALayer()
+            arrow.contents = NSCursor.arrow.image
+            arrow.zPosition = 1
+            layer?.addSublayer(arrow)
+            pointer = arrow
+            window?.invalidateCursorRects(for: self)
+        }
+        if ProcessInfo.processInfo.systemUptime >= predictedUntil {
+            pointerPosition = CGPoint(x:x,y:y)
+            positionPointer()
+        }
+    }
+    override func layout() {
+        super.layout()
+        video?.resize(pictureRect)
+        positionPointer()
+    }
+    func stopMetal() {
+        video?.layer.removeFromSuperlayer()
+        video = nil
+    }
+    func present(_ pixels: CVPixelBuffer) throws {
+        if video == nil {
+            wantsLayer = true
+            guard let layer, let renderer = MacVideoLayer() else { throw MacVideoError.unavailable }
+            video = renderer
+            layer.addSublayer(renderer.layer)
+        }
+        video?.resize(pictureRect)
+        try video?.present(pixels)
+        model?.remotePresented()
+    }
     var held = false; var latestMove: [String: Any]?; var moving = false
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -710,7 +971,7 @@ struct RemoteSurface: NSViewRepresentable {
         return NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     var countedPicture:NSImage?
-    override func draw(_ dirtyRect: NSRect) { picture?.draw(in: pictureRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil);if picture !== countedPicture{countedPicture=picture;if picture != nil{model?.remotePresented()}} }
+    override func draw(_ dirtyRect: NSRect) { guard video == nil else { return }; picture?.draw(in: pictureRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil);if picture !== countedPicture{countedPicture=picture;if picture != nil{model?.remotePresented()}} }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -734,6 +995,11 @@ struct RemoteSurface: NSViewRepresentable {
     }
     override func mouseMoved(with event: NSEvent) {
         guard model?.controlling == true else { return }; latestMove = coordinates(event)
+        if pointer != nil, let x = latestMove?["x"] as? CGFloat, let y = latestMove?["y"] as? CGFloat {
+            predictedUntil = ProcessInfo.processInfo.systemUptime + 0.065
+            pointerPosition = CGPoint(x:x,y:y)
+            positionPointer()
+        }
         if moving { return }; moving = true
         Task { while let move = latestMove, model?.controlling == true { latestMove = nil; model?.sendInput(move); await model?.inputTail?.value }; moving = false }
     }

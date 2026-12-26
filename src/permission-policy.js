@@ -5,7 +5,7 @@ export const labels = Object.freeze({
 });
 // Device-local OS and service checks. They are never remote grants or feature gates.
 export const keepAliveChecks = Object.freeze([
-  'enabled','foreground','notification','battery','background','recovery','boot','channel'
+  'enabled','foreground','notification','battery','background','recovery','channel'
 ]);
 export const desktopPlatforms = Object.freeze(['win32','darwin']);
 export function keepAliveState(platform, report) {

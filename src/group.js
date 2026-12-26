@@ -1,6 +1,9 @@
 import { generateKeyPairSync, createPublicKey, publicEncrypt, privateDecrypt, sign, verify, randomBytes, constants } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import path from 'node:path';
 import dgram from 'node:dgram';
-import { accountId, newToken, saveConfig, parseToken } from './identity.js';
+import { commitConfig, accountId, newToken, saveConfig, parseToken } from './identity.js';
 import { seal, unseal } from './wire.js';
 import { broadcasts } from './pairing.js';
 
@@ -14,12 +17,46 @@ export function validMember(m) {
 export function boxTranscript(b) { return ['lanlink-group-v1', b.group, b.to, b.revision, b.issuer, b.wrapped, b.body].join('|'); }
 export function dissolutionTranscript(b) { return ['lanlink-group-dissolved-v1', b.group, b.revision, b.issuer].join('|'); }
 
+// Each envelope is a complete snapshot, not a delta. Keep every change of
+// signing chain for an offline recipient, and the last snapshot of each run.
+export function compactGroup(data, confirmed = new Map()) {
+  for (const [id, anchor] of Object.entries(data.anchors || {}))
+    if (data.members[id]?.key === anchor.key) delete data.anchors[id];
+  const latest = new Map(), keep = new Set(), removed = new Set(data.removed);
+  for (const b of [...data.history].sort((a, b) => a.revision - b.revision)) {
+    if (removed.has(b.to) && !data.members[b.to]) continue;
+    const prior = latest.get(b.to);
+    if (prior && (prior.revision <= confirmed.get(b.to) ||
+        (prior.issuer === b.issuer && JSON.stringify(prior.chain) === JSON.stringify(b.chain)))) keep.delete(prior);
+    latest.set(b.to, b);
+    keep.add(b);
+  }
+  data.history = data.history.filter(b => keep.has(b));
+}
+
 export class Group {
   constructor(service) {
     this.service = service; const c = service.config;
     if (!c.deviceKey) { const pair = generateKeyPairSync('rsa', { modulusLength: 2048 }); c.deviceKey = { public: pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64'), private: pair.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64') }; }
     c.group ||= { id: accountId(c.token), revision: 0, members: {}, removed: [] };
     this.data = c.group; this.data.anchors ||= {}; this.data.members[c.id] = this.own; this.boxes = new Map(); this.data.history ||= [];
+  }
+  async migrateHistory() {
+    const copy = structuredClone(this.data);
+    compactGroup(copy);
+    if (copy.history.length === this.data.history.length && Object.keys(copy.anchors).length === Object.keys(this.data.anchors).length) return;
+    // Local recovery data only. Never include this backup in a group export.
+    try {
+      await writeFile(path.join(this.service.dir, 'group-before-compaction.json'), JSON.stringify(this.data), { flag: 'wx', mode: 0o600 });
+    } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    compactGroup(this.data);
+  }
+  acknowledge(id, caps) {
+    if (!caps?.memberKey || caps.groupId !== this.data.id || caps.groupRevision !== this.data.revision ||
+        this.data.members[id]?.key !== caps.memberKey) return false;
+    const count = this.data.history.length;
+    compactGroup(this.data, new Map([[id, caps.groupRevision]]));
+    return count !== this.data.history.length;
   }
   get own() { const c = this.service.config; return { id: c.id, name: c.name, platform: process.platform, key: c.deviceKey.public, ...(c.group?.members?.[c.id]?.certificate ? { certificate:c.group.members[c.id].certificate } : {}) }; }
   get established() { return this.data.revision > 0 || Object.keys(this.data.members).some(id => id !== this.own.id) || Object.keys(this.service.config.knownDevices || {}).length > 0; }
@@ -60,44 +97,69 @@ export class Group {
     if (!prior && Object.keys(this.data.members).length >= 16) throw Error('每个组最多支持 16 台设备');
     if (prior && prior.key !== member.key && !explicit) return false;
     this.data.members[member.id] = { id: member.id, key: member.key, name: String(member.name || '设备').slice(0, 80), platform: String(member.platform || '').slice(0, 30), ...((member.certificate || prior?.certificate) && JSON.stringify(member.certificate || prior.certificate).length < 1000 ? {certificate:member.certificate || prior.certificate} : {}) };
-    this.data.anchors[member.id] = this.data.members[member.id];
+    delete this.data.anchors[member.id];
     if (explicit) this.data.removed = this.data.removed.filter(id => id !== member.id);
 
-    return JSON.stringify(prior) !== JSON.stringify(this.data.members[member.id]);
+    return !isDeepStrictEqual(prior, this.data.members[member.id]);
   }
   enqueue(operation) { const next=(this.queue||Promise.resolve()).catch(()=>{}).then(operation); this.queue=next; return next; }
   admit(member) { return this.enqueue(()=>this.admitMember(member)); }
   accept(box) { return this.enqueue(()=>this.acceptUpdate(box)); }
   remove(id) { return this.enqueue(()=>this.removeMember(id)); }
-  async admitMember(member) {
-    if (this.service.config.dissolvedGroups?.[this.data.id]) throw Error('当前组已解散，请重新打开添加设备');
-    if (!validMember(member)) throw Error('请使用支持设备密钥的新版本重新配对');
-    this.checkHistory(); const signature=sign('sha256',Buffer.from(['lanlink-member-v1',this.data.id,member.id,member.key].join('|')),privateOptions(this.service.config.deviceKey.private)).toString('base64'); this.learn({...member,certificate:{issuer:this.own.id,signature}}, true); this.data.revision = Math.max(Date.now(), this.data.revision + 1); this.refreshBoxes();
-    await saveConfig(this.service.dir, this.service.config); this.publish();
+  async admitMember(member) { await this.prepareAdmission({ members: { [member.id]: member }, removed: [] }).commit(); }
+  admitGroup(meta) { return this.enqueue(() => this.prepareAdmission(meta).commit()); }
+
+  prepareAdmission(meta) {
+    const s = this.service, base = this.data, revision = base.revision;
+    if (s.config.dissolvedGroups?.[base.id]) throw Error('当前组已解散');
+    const incoming = Object.values(meta?.members || {});
+    if (!incoming.length || incoming.length > 16 || incoming.some(m => !validMember(m))) throw Error('组公钥信息无效');
+    if (!Array.isArray(meta.removed) || meta.removed.some(id => !validId(id))) throw Error('组成员信息无效');
+    const ids = new Set(Object.keys(base.members));
+    for (const m of incoming) {
+      if (base.members[m.id] && base.members[m.id].key !== m.key) throw Error('设备公钥冲突，请重新配对');
+      ids.add(m.id);
+    }
+    if (ids.size > 16) throw Error('每个组最多支持 16 台设备');
+    const removed = [...new Set([...base.removed, ...meta.removed])].filter(id => !ids.has(id));
+    if (removed.length > 64) throw Error('组成员变更过多，请创建新组');
+    const draft = new Group({ config: { ...s.config, group: structuredClone(base) } });
+    const added = incoming.filter(m => !base.members[m.id]);
+    for (const m of added) {
+      const signature = sign('sha256', Buffer.from(['lanlink-member-v1', base.id, m.id, m.key].join('|')), privateOptions(s.config.deviceKey.private)).toString('base64');
+      draft.learn({ ...m, certificate: { issuer: this.own.id, signature } }, true);
+    }
+    draft.data.removed = removed;
+    const changed = added.length || JSON.stringify(removed) !== JSON.stringify(base.removed);
+    if (changed) {
+      draft.data.revision = Math.max(Date.now(), revision + 1);
+      draft.refreshBoxes();
+      draft.checkHistory();
+    }
+    // A peer can refresh the same member with a different JSON field order during pairing.
+    const before = structuredClone(base.members);
+    return { group: draft.export(), commit: async () => {
+      if (s.group !== this || this.data !== base || base.revision !== revision || !isDeepStrictEqual(before, base.members) || s.config.dissolvedGroups?.[base.id])
+        throw Error('组已发生变化，请重新配对');
+      if (!changed) return;
+      await commitConfig(s.dir, s.config, () => {
+        if (s.config.group !== base || base.revision !== revision || !isDeepStrictEqual(before, base.members)) throw Error('组已发生变化，请重新配对');
+        return { group: draft.data };
+      });
+      this.data = draft.data;
+      this.boxes = draft.boxes;
+      for (const id of removed) if (!base.removed.includes(id)) this.forget(id);
+      if (removed.some(id => !base.removed.includes(id))) await saveConfig(s.dir, s.config);
+      this.publish();
+    }};
   }
-  admitGroup(meta) {
-    return this.enqueue(async () => {
-      const incoming = Object.values(meta?.members || {});
-      if (!incoming.length || incoming.length > 16 || incoming.some(m => !validMember(m))) throw Error('组公钥信息无效');
-      const ids = new Set(Object.keys(this.data.members));
-      for (const m of incoming) {
-        if (this.data.members[m.id] && this.data.members[m.id].key !== m.key) throw Error('设备公钥冲突，请重新配对');
-        ids.add(m.id);
-      }
-      if (ids.size > 16) throw Error('每个组最多支持 16 台设备');
-      if (!Array.isArray(meta.removed) || meta.removed.some(id => !validId(id))) throw Error('组成员信息无效');
-      const removed = [...new Set([...this.data.removed, ...meta.removed])].filter(id => !ids.has(id));
-      if (removed.length > 64) throw Error('组成员变更过多，请创建新组');
-      if (this.service.config.dissolvedGroups?.[this.data.id]) throw Error('当前组已解散');
-      this.checkHistory();
-      for (const m of incoming) if (m.id !== this.own.id) {
-        const signature = sign('sha256', Buffer.from(['lanlink-member-v1', this.data.id, m.id, m.key].join('|')), privateOptions(this.service.config.deviceKey.private)).toString('base64');
-        this.learn({ ...m, certificate: { issuer: this.own.id, signature } }, true);
-      }
-      this.data.removed = removed; for (const id of removed) this.forget(id);
-      this.data.revision = Math.max(Date.now(), this.data.revision + 1); this.refreshBoxes();
-      await saveConfig(this.service.dir, this.service.config); this.publish();
-    });
+  preflight(meta, records) {
+    const check = new Group({ config: structuredClone(this.service.config) });
+    if (records) {
+      check.rememberMigrations(records);
+      check.migration(meta, this.service.config.token);
+    }
+    check.adopt(meta, this.service.config.token);
   }
   migration(meta, token) {
     const revision = Math.max(Date.now(), this.data.revision + 1), result = structuredClone(this.service.config.mergedGroups || {});
@@ -128,7 +190,7 @@ export class Group {
     const key = randomBytes(32), b = { kind: 'lanlink-group-update-v1', group: this.data.id, to: member.id, revision, issuer: this.own.id, chain: this.certificateChain() };
     b.wrapped = publicEncrypt({ ...keyOptions(member.key), oaepHash: 'sha256', padding: constants.RSA_PKCS1_OAEP_PADDING }, key).toString('base64');
     const target = replacement?.meta || this.data;
-    b.body = seal(key, 0, { token: replacement?.token || this.service.config.token, removed: target.removed || [], members: target.members, ...(replacement ? { group: { id: target.id, revision: target.revision, anchors: target.anchors || {} } } : {}) });
+    b.body = seal(key, 0, { token: replacement?.token || this.service.config.token, removed: target.removed || [], members: target.members, ...(replacement ? { group: { id: target.id, revision: target.revision, anchors: Object.fromEntries(Object.entries(target.anchors || {}).filter(([id, m]) => target.members[id]?.key !== m.key)) } } : {}) });
     if (b.body.length > 40000) throw Error('组更新成员信息过多');
     b.signature = sign('sha256', Buffer.from(boxTranscript(b)), privateOptions(this.service.config.deviceKey.private)).toString('base64'); return b;
   }
@@ -150,8 +212,8 @@ export class Group {
     };
     return resolve(box.issuer);
   }
-  checkHistory() { if (JSON.stringify(this.data.history).length > 1500000 || new Set(this.data.history.map(b => b.revision)).size >= 64) throw Error('离线成员更新记录已满，请先让所有设备上线后创建新组'); }
-  refreshBoxes() { this.boxes.clear(); if (this.data.revision > 0) for (const member of Object.values(this.data.members)) if (member.id !== this.own.id && !this.excluded(member.id)) this.boxes.set(member.id, this.makeBox(member)); for (const b of this.boxes.values()) if (!this.data.history.some(x => x.revision === b.revision && x.to === b.to)) this.data.history.push(b); }
+  checkHistory() { compactGroup(this.data); if (JSON.stringify(this.data.history).length > 1500000 || new Set(this.data.history.map(b => b.revision)).size >= 64) throw Error('离线成员更新记录已满，请先让所有设备上线后创建新组'); }
+  refreshBoxes() { this.boxes.clear(); if (this.data.revision > 0) for (const member of Object.values(this.data.members)) if (member.id !== this.own.id && !this.excluded(member.id)) this.boxes.set(member.id, this.makeBox(member)); for (const b of this.boxes.values()) if (!this.data.history.some(x => x.revision === b.revision && x.to === b.to)) this.data.history.push(b); compactGroup(this.data); }
   decodeBox(b) {
     if (!b || b.kind !== 'lanlink-group-update-v1' || b.group !== this.data.id || b.to !== this.own.id || !Number.isSafeInteger(b.revision) || b.revision <= this.data.revision || b.revision > Date.now() + 86400000 || typeof b.body !== 'string' || b.body.length > 40000 || typeof b.wrapped !== 'string' || b.wrapped.length > 500 || typeof b.signature !== 'string' || b.signature.length > 500) throw Error('组更新无效或已处理');
     const issuer = this.resolveIssuer(b); if (!issuer || this.excluded(b.issuer) || !verify('sha256', Buffer.from(boxTranscript(b)), keyOptions(issuer.key), Buffer.from(b.signature, 'base64'))) throw Error('组更新签名无效');
@@ -190,7 +252,7 @@ export class Group {
     await s.groupChanged(); this.publish();
   }
   publish() { for (const p of this.service.peers.values()) if (!this.excluded(p.remote.id)) try { p.send({ type: 'group-members', group: this.data.id, members: this.data.members, history: this.data.history, migrations: this.service.config.mergedGroups }); } catch {} }
-  async merge(message) { if (message.group !== this.data.id || !message.members || Object.keys(message.members).length > 16) return; let changed = this.rememberMigrations(message.migrations); if (Array.isArray(message.history)) for (const b of message.history.slice(0, 1024)) { const issuer = this.data.members[b.issuer]; if (this.data.history.length < 1024 && issuer && validId(b.to) && Number.isSafeInteger(b.revision) && typeof b.signature === 'string' && b.signature.length < 500 && b.group === this.data.id && b.revision <= this.data.revision && typeof b.body === 'string' && b.body.length < 40000 && !this.data.history.some(x => x.to === b.to && x.revision === b.revision)) { try { if (verify('sha256', Buffer.from(boxTranscript(b)), keyOptions(issuer.key), Buffer.from(b.signature, 'base64'))) { this.data.history.push(b); changed = true; } } catch {} } } for (const m of Object.values(message.members)) changed = this.learn(m) || changed; if (changed) { await saveConfig(this.service.dir, this.service.config); this.publish(); } }
+  async merge(message) { if (message.group !== this.data.id || !message.members || Object.keys(message.members).length > 16) return; let changed = this.rememberMigrations(message.migrations); const previous = new Set(this.data.history); if (Array.isArray(message.history)) for (const b of message.history.slice(0, 1024)) { const issuer = this.data.members[b.issuer]; if (this.data.history.length < 1024 && issuer && validId(b.to) && Number.isSafeInteger(b.revision) && typeof b.signature === 'string' && b.signature.length < 500 && b.group === this.data.id && b.revision <= this.data.revision && typeof b.body === 'string' && b.body.length < 40000 && !this.data.history.some(x => x.to === b.to && x.revision === b.revision)) { try { if (verify('sha256', Buffer.from(boxTranscript(b)), keyOptions(issuer.key), Buffer.from(b.signature, 'base64'))) { this.data.history.push(b); } } catch {} } } compactGroup(this.data); changed ||= this.data.history.some(b => !previous.has(b)); for (const m of Object.values(message.members)) changed = this.learn(m) || changed; if (changed) { await saveConfig(this.service.dir, this.service.config); this.publish(); } }
   recoveryQuery() { return { kind: 'lanlink-group-recovery-v1', group: this.data.id, id: this.own.id, revision: this.data.revision }; }
   recoveryResponse(query) {
     if (query?.kind === 'lanlink-group-recovery-v1' && validId(query.id) && Number.isSafeInteger(query.revision) && this.service.config.dissolvedGroups?.[query.group]) return this.service.config.dissolvedGroups[query.group];

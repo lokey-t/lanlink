@@ -17,6 +17,13 @@ test('background readiness is a local check and cannot become a peer grant',()=>
   }
 });
 
+test('Android readiness ignores missing or failed boot verification from older reports',()=>{
+  assert.deepEqual(keepAliveChecks,['enabled','foreground','notification','battery','background','recovery','channel']);
+  for(const checks of [complete,{...complete,boot:false}]){
+    assert.equal(keepAliveState('android',{version:1,ready:false,checks}).status,'保活正常');
+  }
+});
+
 test('Android requires positive evidence for every check and immediately reflects revocations',()=>{
   const state={version:1,checks:{...complete},ready:true};
   for(const key of keepAliveChecks){

@@ -21,6 +21,7 @@ using Forms = System.Windows.Forms;
 
 namespace LanLink.Desktop {
   public sealed class Device {
+    public double LastOnline;
     public string Id, Name, Platform, Transport; public object Access; public bool Online, Local, External, HostOnline; public string HostId = "", HostName = ""; public double Width = 1920, Height = 1080;
   }
   public partial class MainWindow : Window {
@@ -421,7 +422,7 @@ RefreshAudio();RefreshRequests();clipboardQuick.Visibility=Json.Flag(Json.Get(St
         if (sig == signature) {if(!testing)CheckShareInbox();return;} signature = sig;if(settingsPage!=null && settingsPage.Visibility==Visibility.Visible && !settingsDirty && !savingSettings && immediateSettingsPending==0)LoadSettingsDraft();
         devices.Clear(); edges.Clear(); foreach (var item in Json.Map(Json.Get(State, "edges"))) edges[item.Key] = Convert.ToString(item.Value);
         devices.Add(new Device { Id = Json.Text(State, "id"), Name = Json.Text(State, "name"), Platform = "win32", Online = true, Local = true });
-        foreach (var item in Json.Map(Json.Get(State, "knownDevices"))) devices.Add(new Device { Id = item.Key, Name = Json.Text(item.Value, "name"), Platform = Json.Text(item.Value, "platform") });
+        foreach (var item in Json.Map(Json.Get(State, "knownDevices"))) devices.Add(new Device { Id = item.Key, Name = Json.Text(item.Value, "name"), Platform = Json.Text(item.Value, "platform"), LastOnline = Json.Number(item.Value, "lastOnline", 0) });
         foreach (var peer in peerCards) {
           var d = devices.FirstOrDefault(x => x.Id == peer.id);
           if (d == null) { d = new Device { Id = peer.id }; devices.Add(d); }

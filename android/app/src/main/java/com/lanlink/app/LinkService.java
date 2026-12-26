@@ -738,7 +738,8 @@ public class LinkService extends Service implements Wire.Listener {
   private JSONObject identity(JSONObject caps) {
     if (group != null)
       try {
-        caps.put("memberKey", group.own().getString("key"));
+        caps.put("memberKey", group.own().getString("key"))
+            .put("groupId", group.data.getString("id")).put("groupRevision", group.data.getLong("revision"));
       } catch (Exception ignored) {
       }
     return groupLayout.attach(obj("id", deviceId, "name", name, "capabilities", caps));
@@ -778,11 +779,12 @@ public class LinkService extends Service implements Wire.Listener {
     if (label.length() > 60) label = label.substring(0, 60);
     try {
       JSONObject capabilities = p.info.optJSONObject("capabilities");
-      known.put(p.id, obj("name", label, "platform", p.info.optString("platform", "设备"),
+      known.put(p.id, obj("name", label, "lastOnline", p.lastSeen, "platform", p.info.optString("platform", "设备"),
           "capabilities", obj("relativeInput", capabilities != null && capabilities.optBoolean("relativeInput"))));
     } catch (JSONException ignored) {
       return;
     }
+    p.lastRecorded = p.lastSeen;
     prefs.edit().putString("known_devices", known.toString()).apply();
   }
 
@@ -1046,7 +1048,9 @@ public class LinkService extends Service implements Wire.Listener {
     sockets.remove(p);
     boolean removed;
     synchronized (this) {
+      if (p.id != null && peers.get(p.id) == p && knownDevices().has(p.id)) rememberDevice(p);
       removed = p.id != null && peers.remove(p.id, p);
+      if (removed) externals.disconnected(p);
       if (removed) {
         screenViewers.remove(p.id);
         endViewing(p.id);
@@ -1147,6 +1151,7 @@ public class LinkService extends Service implements Wire.Listener {
         rememberDevice(p);
         jobs.execute(()->quic.connect(p));
         JSONObject caps = m.optJSONObject("capabilities");
+        if (group != null) group.acknowledge(p.id, caps);
         if (group != null
             && caps != null
             && caps.has("memberKey")
@@ -1395,7 +1400,8 @@ public class LinkService extends Service implements Wire.Listener {
       VideoHost stream = null;
       try {
         // RTC negotiation may take seconds; never hold the input/screen service monitor here.
-        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1 && a.optInt("audioRouting")!=1, a == null ? 30 : a.optInt("maxFps",30), a == null ? 0 : a.optLong("maxBitrate", 0));
+        stream = new VideoHost(this, p, ticket.h264, a == null ? null : a.optString("rtc", null), a == null ? 0 : a.optLong("quic"), a != null && a.optInt("audio") == 1 && a.optInt("audioRouting")!=1, a == null ? 30 : a.optInt("maxFps",30), a == null ? 0 : a.optLong("maxBitrate", 0),
+            a != null && a.optInt("videoParity") == 1);
         synchronized (this) {
           if (openingVideoHosts.get(p.id) != ticket || peers.get(p.id) != p)
             throw new IOException("CONTROL_ENDED: 屏幕请求已取消或设备连接已改变");
@@ -2070,7 +2076,10 @@ public class LinkService extends Service implements Wire.Listener {
       for (Wire p : peers.values())
         try {
           if (System.currentTimeMillis() - p.lastSeen > 10000) p.close();
-          else p.send(groupLayout.heartbeat(p, "ping"));
+          else {
+            if (p.lastSeen - p.lastRecorded >= 60000 && p.info.has("name")) rememberDevice(p);
+            p.send(groupLayout.heartbeat(p, "ping"));
+          }
         } catch (Exception e) {
           p.close();
         }
@@ -2689,6 +2698,11 @@ public class LinkService extends Service implements Wire.Listener {
     });
   }
 
+  boolean usesSoftwareProjection() {
+    VideoEncoder current = videoEncoder;
+    return current != null && current.software;
+  }
+
   VideoSource startVideoEncoder(VideoEncoder.Output output) throws Exception {
     return onMain(() -> {
       SharedVideoSource existing = sharedVideoSource;
@@ -2707,7 +2721,7 @@ public class LinkService extends Service implements Wire.Listener {
           if (projection == null || display == null) throw new IOException("屏幕共享已结束");
           if (projectionJpegFallback) throw new IOException("当前查看会话正在使用兼容画面共享");
           ProjectionEncoder encoder = new ProjectionEncoder(shared);
-          encoder.switchCadence(30);
+          encoder.start();
           shared.bind(encoder);
         }
         sharedVideoSource = shared;
@@ -2726,39 +2740,102 @@ public class LinkService extends Service implements Wire.Listener {
   private final class ProjectionEncoder implements VideoSource {
     private final SharedVideoSource shared;
     private volatile VideoEncoder current;
-    private volatile Object generation;
+    private final Object delivery = new Object();
+    private Generation active;
+    private boolean preparing;
+    private long lastRecovery = -10000;
     private volatile boolean closed;
     private volatile int rate = 4_000_000;
     private volatile int requested = 30;
-    private int activeFps;
 
     ProjectionEncoder(SharedVideoSource shared) { this.shared = shared; }
 
-    void switchCadence(int fps) throws Exception {
-      final Object nextGeneration = new Object();
-      VideoEncoder next = VideoEncoder.start(screenWidth, screenHeight, fps, new VideoEncoder.Output() {
-        @Override public void frame(VideoWire.Frame frame) { if (!closed && generation == nextGeneration) shared.frame(frame); }
-        @Override public void failed() { if (!closed && generation == nextGeneration) shared.failed(); }
-      });
-      try {
-        if (closed) { next.close(); return; }
-        display.setSurface(next.surface);
-      } catch (Exception error) { next.close(); throw error; }
-      VideoEncoder previous = current;
-      generation = nextGeneration;
-      current = videoEncoder = next;
-      activeFps = fps;
-      next.setBitrate(rate);
+    // Only one codec owns the display. Serialize the handoff with frame
+    // delivery so an old delta cannot follow the new codec's first IDR.
+    private final class Generation implements VideoEncoder.Output {
+      final int fps;
+      volatile boolean failed;
+      Generation(int fps) { this.fps = fps; }
+      public void frame(VideoWire.Frame frame) {
+        synchronized (delivery) {
+          if (!closed && active == this) shared.frame(frame);
+        }
+      }
+      public void failed() {
+        failed = true;
+        main.post(() -> {
+          if (!live() || active != this) return;
+          long now = SystemClock.elapsedRealtime();
+          if (now - lastRecovery < 10000) { shared.failed(); return; }
+          lastRecovery = now;
+          prepare();
+        });
+      }
+    }
+
+    void start() throws Exception {
+      Generation initial = new Generation(30);
+      install(initial, VideoEncoder.start(screenWidth, screenHeight, 30, rate, initial));
+    }
+
+    private void install(Generation generation, VideoEncoder next) throws Exception {
+      VideoEncoder previous;
+      synchronized (delivery) {
+        try {
+          if (closed || generation.failed) throw new IOException("视频编码器已停止");
+          display.setSurface(next.surface);
+        } catch (Exception error) { next.close(); throw error; }
+        previous = current;
+        active = generation;
+        current = videoEncoder = next;
+      }
       if (previous != null) previous.close();
+      next.setBitrate(rate);
+    }
+
+    private boolean live() {
+      return !closed && sharedVideoSource == shared && display != null && !shared.empty();
+    }
+
+    // Prepare off the UI thread while the old codec is still producing frames.
+    // Coalesce requests and discard work after resize, revocation or close.
+    private void prepare() {
+      if (!live() || preparing || (!active.failed && requested == active.fps)) return;
+      int width = screenWidth, height = screenHeight, initialRate = rate;
+      Generation candidate = new Generation(requested);
+      preparing = captureHandler.post(() -> {
+        if (closed) return;
+        try {
+          VideoEncoder next = VideoEncoder.start(width, height, candidate.fps, initialRate, candidate);
+          if (!main.post(() -> {
+            preparing = false;
+            if (!live()) { next.close(); return; }
+            if (candidate.fps != requested && !active.failed) {
+              next.close();
+              prepare();
+              return;
+            }
+            try { install(candidate, next); }
+            catch (Exception error) { unavailable(error); return; }
+            if (candidate.fps != requested) prepare();
+          })) next.close();
+        } catch (Exception error) {
+          main.post(() -> unavailable(error));
+        }
+      });
+      if (!preparing && active.failed) shared.failed();
+    }
+
+    private void unavailable(Exception error) {
+      preparing = false;
+      if (!live()) return;
+      android.util.Log.w("LanLinkVideo", "Encoder replacement unavailable", error);
+      if (active.failed) shared.failed();
     }
 
     @Override public void setFrameRate(int fps) {
       requested = fps;
-      main.post(() -> {
-        if (closed || requested != fps || fps == activeFps || sharedVideoSource != shared || display == null) return;
-        try { switchCadence(fps); }
-        catch (Exception unavailable) { android.util.Log.w("LanLinkVideo", "Frame-rate change unavailable", unavailable); }
-      });
+      main.post(this::prepare);
     }
 
     @Override public void setBitrate(int bitrate) {

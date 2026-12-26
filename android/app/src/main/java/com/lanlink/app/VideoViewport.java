@@ -77,7 +77,68 @@ final class VideoViewport extends FrameLayout {
             : interactive ? "远程画面，可拖动、双指缩放，双击复位" : "远程手机画面");
   }
 
+  private final android.graphics.Path arrow = new android.graphics.Path();
+  private final android.graphics.Paint pointerPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+  private long remotePointer, predictedUntil;
+  private float localX, localY;
+
+  void displayPointer(long packed) {
+    if (packed == 0 && remotePointer == 0) return;
+    remotePointer = packed;
+    if (packed == 0) predictedUntil = 0;
+    if (packed != 0 && android.os.SystemClock.uptimeMillis() >= predictedUntil) {
+      localX = (packed >>> 48) / (float)(((packed >>> 16) & 65535) - 1);
+      localY = ((packed >>> 32) & 65535) / (float)((packed & 65535) - 1);
+    }
+    invalidate();
+  }
+
+  void predict(org.json.JSONObject event) {
+    if (remotePointer == 0) return;
+    String kind = event.optString("kind");
+    if ("relative".equals(kind)) {
+      localX += (float)event.optDouble("dx",0) / (((remotePointer >>> 16) & 65535) - 1);
+      localY += (float)event.optDouble("dy",0) / ((remotePointer & 65535) - 1);
+    } else if (("move".equals(kind) || "click".equals(kind)) && event.has("x") && event.has("y")) {
+      localX = (float)event.optDouble("x",localX);
+      localY = (float)event.optDouble("y",localY);
+    } else return;
+    localX = Math.max(0,Math.min(1,localX));
+    localY = Math.max(0,Math.min(1,localY));
+    predictedUntil = android.os.SystemClock.uptimeMillis() + 65;
+    invalidate();
+  }
+
+  @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+    super.dispatchDraw(canvas);
+    if (remotePointer == 0 || sourceWidth == 0 || image.getVisibility() == VISIBLE) return;
+    float w = sourceWidth * baseScale() * zoom, h = sourceHeight * baseScale() * zoom;
+    float x = (getWidth()-w)/2 + panX, y = (getHeight()-h)/2 + panY;
+    canvas.save();
+    canvas.clipRect(x,y,x+w,y+h);
+    canvas.translate(x + localX*(w-1),y + localY*(h-1));
+    float scale = getResources().getDisplayMetrics().density;
+    canvas.scale(scale,scale);
+    pointerPaint.setColor(android.graphics.Color.BLACK);
+    pointerPaint.setStyle(android.graphics.Paint.Style.STROKE);
+    pointerPaint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+    pointerPaint.setStrokeWidth(2);
+    canvas.drawPath(arrow,pointerPaint);
+    pointerPaint.setColor(android.graphics.Color.WHITE);
+    pointerPaint.setStyle(android.graphics.Paint.Style.FILL);
+    canvas.drawPath(arrow,pointerPaint);
+    canvas.restore();
+  }
+
   void cursor(float x, float y) {
+    // The input channel keeps reporting positions even when ScreenCaptureKit is idle.
+    if (remotePointer != 0 && Float.isFinite(x) && Float.isFinite(y)
+        && x >= 0 && x <= 1 && y >= 0 && y <= 1
+        && android.os.SystemClock.uptimeMillis() >= predictedUntil) {
+      localX = x;
+      localY = y;
+      invalidate();
+    }
     if (!followCursor
         || gestureActive
         || zoom <= 1
@@ -100,6 +161,9 @@ final class VideoViewport extends FrameLayout {
 
   VideoViewport(Context context, TextureView texture, ImageView image, boolean interactive) {
     super(context);
+    arrow.moveTo(0,0); arrow.lineTo(0,16); arrow.lineTo(4,12);
+    arrow.lineTo(7,19); arrow.lineTo(10,18); arrow.lineTo(7,11);
+    arrow.lineTo(13,11); arrow.close();
     this.texture = texture;
     this.image = image;
     this.interactive = interactive;

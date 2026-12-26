@@ -91,6 +91,7 @@ final class RootCapture implements AutoCloseable {
                 try (DataInputStream input =
                     new DataInputStream(new BufferedInputStream(child.getInputStream()))) {
                   if (input.readInt() != RootStream.MAGIC) throw new IOException("屏幕串流协议不匹配");
+                  VideoWire.Pool pool = new VideoWire.Pool();
                   while (!closed) {
                     int length = input.readInt(),
                         width = input.readInt(),
@@ -104,12 +105,16 @@ final class RootCapture implements AutoCloseable {
                         || height > 8192
                         || flags < 0
                         || flags > 1) throw new IOException("无效的编码帧");
-                    byte[] data = new byte[length];
-                    input.readFully(data);
-                    receivedFrame = true;
-                    VideoEncoder.Output target = listener;
-                    if (target != null)
-                      target.frame(new VideoWire.Frame(data, width, height, true, flags == 1));
+                    VideoWire.Frame frame = pool.acquire(length, width, height, flags == 1);
+                    try {
+                      input.readFully(frame.data, 0, length);
+                      frame.time = System.currentTimeMillis();
+                      receivedFrame = true;
+                      VideoEncoder.Output target = listener;
+                      if (target != null) target.frame(frame);
+                    } finally {
+                      frame.release();
+                    }
                   }
                 }
               } catch (Exception error) {
@@ -152,7 +157,7 @@ final class RootCapture implements AutoCloseable {
       public void requestKey() {
         synchronized (RootCapture.this) {
           long now = android.os.SystemClock.elapsedRealtime();
-          if (listener == target && now - syncAt >= 500) {
+          if (listener == target && now - syncAt >= 150) {
             syncAt = now;
             queueKey();
           }

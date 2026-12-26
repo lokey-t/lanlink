@@ -13,14 +13,14 @@ final class KeepAliveProbe {
 
   static String run(Instrumentation test,Activity activity,LinkService service)throws Exception {
     SharedPreferences prefs=service.getSharedPreferences("identity",0);
-    String[] keys={KeepAlive.ENABLED,KeepAlive.BOOT,KeepAlive.RECOVERY,KeepAlive.VERIFIED,KeepAlive.STOPPED};
+    String[] keys={KeepAlive.ENABLED,KeepAlive.LEGACY_BOOT,KeepAlive.RECOVERY,KeepAlive.SHUTDOWN_BOOT,KeepAlive.STOPPED};
     Map<String,?> saved=prefs.getAll();
     KeepAlive k=service.keepAlive;
     try(LoopbackDesktop desktop=new LoopbackDesktop(service)){
       desktop.attach();
       SharedPreferences.Editor reset=prefs.edit();
       for(String key:keys)reset.remove(key);
-      reset.commit();
+      reset.putBoolean(KeepAlive.LEGACY_BOOT,false).commit();
       check(!k.choice(KeepAlive.ENABLED),"disabled before authentication");
       service.onHelperAuthenticated();test.waitForIdleSync();
       check(!k.choice(KeepAlive.ENABLED),"no activation from missing channel");
@@ -28,8 +28,9 @@ final class KeepAliveProbe {
       for(int i=0;i<50&&!k.localChecks().get("recovery");i++)Thread.sleep(50);
       Map<String,Boolean> checks=k.localChecks();
       check(checks.get("recovery") && checks.get("foreground"),"sticky connected-device foreground service "+checks);
-      check(!checks.get("boot") && !checks.get("channel"),"no false boot or connection claim");
+      check(!checks.containsKey("boot") && !checks.get("channel"),"no boot check or false connection claim");
       JSONObject report=service.handle(desktop.peer,"permission-status",Wire.obj());
+      check(!report.getJSONObject("keepAlive").getJSONObject("checks").has("boot"),"no boot check in report");
       check(!report.getJSONObject("permissions").has("keepAlive"),"not a peer switch");
       check(KeepAlive.peerStatus("android",report).equals("保活待完善"),"incomplete status");
       check(KeepAlive.peerStatus("darwin",null).equals("保活已完成"),"Mac exempt");
@@ -42,14 +43,13 @@ final class KeepAliveProbe {
       check(dialog!=null && dialog.isShowing(),"guide visible");
       Map<?,?> toggles=(Map<?,?>)AdbPermissionProbe.field(activity,"keepAliveSwitches");
       Switch master=(Switch)toggles.get(KeepAlive.ENABLED);
-      Switch boot=(Switch)toggles.get(KeepAlive.BOOT);
       Switch recovery=(Switch)toggles.get(KeepAlive.RECOVERY);
-      check(master.isChecked()&&boot.isChecked()&&recovery.isChecked(),"enabled controls");
+      check(toggles.size()==2&&master.isChecked()&&recovery.isChecked(),"only master and recovery controls");
       test.runOnMainSync(()->{
-        boot.performClick(); recovery.performClick(); master.performClick(); k.injected();
-        check(!k.choice(KeepAlive.ENABLED)&&!boot.isEnabled(),"manual refusal preserved");
+        recovery.performClick(); master.performClick(); k.injected();
+        check(!k.choice(KeepAlive.ENABLED)&&!recovery.isEnabled(),"manual refusal preserved");
         master.performClick();
-        check(!k.choice(KeepAlive.BOOT)&&!k.recovery(),"sub-options stay off");
+        check(!k.choice(KeepAlive.LEGACY_BOOT)&&!k.recovery(),"legacy opt-out and recovery choice preserved");
         recovery.performClick();
         check(k.start("stop-control")==Service.START_STICKY,"stop-control keeps service");
         check(k.start("stage-reject")==Service.START_STICKY,"notification action keeps service");

@@ -43,7 +43,7 @@ final class ExternalDevices {
       try {
         result.put(id, obj("name", device.optString("name"), "platform", "bluetooth", "external", true, "host", host,
             "hostName", computer.optString("name", "设备"), "hostOnline", hostOnline,
-            "connected", hostOnline && peer.externalConnected.contains(id)));
+            "lastOnline", device.optLong("lastOnline"), "connected", hostOnline && peer.externalConnected.contains(id)));
       } catch (JSONException ignored) {}
     }
     return result;
@@ -52,6 +52,16 @@ final class ExternalDevices {
     String host = device.optString("hostName");
     if (device.optBoolean("connected")) return Language.t("蓝牙已连接 · ") + host;
     return device.optBoolean("hostOnline") ? Language.t("蓝牙未连接 · ") + host : host + Language.t(" 不在线");
+  }
+
+  synchronized void disconnected(Wire peer) {
+    if (peer.externalConnected.isEmpty()) return;
+    JSONObject saved = saved();
+    for (String id : peer.externalConnected) {
+      JSONObject d = saved.optJSONObject(id);
+      if (d != null && peer.id.equals(d.optString("host"))) try { d.put("lastOnline", peer.lastSeen); } catch (JSONException ignored) {}
+    }
+    prefs().edit().putString("external_devices", saved.toString()).apply();
   }
 
   void receive(Wire peer, JSONArray devices) {
@@ -70,7 +80,9 @@ final class ExternalDevices {
           String host = device.has("host") ? device.optString("host") : peer.id;
           if (host.equals(peer.id)) {
             if (known != null && !peer.id.equals(known.optString("host")) && service.peers.containsKey(known.optString("host"))) continue;
-            next.put(id, obj("name", name, "host", peer.id, "group", group));
+            long last = known == null ? 0 : known.optLong("lastOnline");
+            if (device.optBoolean("connected") || peer.externalConnected.contains(id)) last = System.currentTimeMillis();
+            next.put(id, obj("name", name, "host", peer.id, "group", group, "lastOnline", last));
             if (device.optBoolean("connected")) connected.add(id);
           } else if (ID.matcher(host).matches() && !host.equals(service.deviceId) && known == null && members.has(host) && !service.peers.containsKey(host)) {
             // Another member remembers a device whose computer is offline; that computer corrects it later.

@@ -7,7 +7,7 @@ final class PermissionPolicy {
   static final String[] LEGACY = {"input", "screen", "clipboard"};
   static final String[] REPORT = {"input", "screen", "clipboard", "shutdown", "audio", "microphone"};
 
-  static final String[] KEEP_ALIVE = {"enabled", "foreground", "notification", "battery", "background", "recovery", "boot", "channel"};
+  static final String[] KEEP_ALIVE = {"enabled", "foreground", "notification", "battery", "background", "recovery", "channel"};
   static boolean desktop(String platform) {
     return "win32".equals(platform) || "darwin".equals(platform);
   }

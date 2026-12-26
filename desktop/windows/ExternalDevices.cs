@@ -41,6 +41,7 @@ namespace LanLink.Desktop {
     }
     void ApplyExternal(Device d) {
       var info = ExternalInfo(d.Id);
+      d.LastOnline = Json.Number(info, "lastOnline", 0);
       d.External = true; d.HostId = Json.Text(info, "host"); d.HostName = Json.Text(info, "hostName");
       d.HostOnline = Json.Flag(info, "hostOnline"); d.Online = Json.Flag(info, "online");
     }
@@ -93,7 +94,7 @@ namespace LanLink.Desktop {
         var heading = LText("不在线设备", 22); heading.Margin = new Thickness(0, 0, 0, 8); panel.Children.Add(heading);
         var hint = LText("不在线的设备收纳在这里，重新上线后会自动回到设备列表。", 13, "#65748B"); hint.Margin = new Thickness(0, 0, 0, 16); panel.Children.Add(hint);
         var positions = LayoutCells();
-        var offline = devices.Where(d => !d.Local && !d.Online).OrderBy(d => d.Name).ToList();
+        var offline = devices.Where(d => !d.Local && !d.Online).OrderByDescending(d => d.LastOnline).ThenBy(d => d.Name).ThenBy(d => d.Id).ToList();
         if (offline.Count == 0) { var empty = LText("当前没有不在线的设备", 14, "#65748B"); empty.Margin = new Thickness(0, 12, 0, 20); panel.Children.Add(empty); }
         foreach (var item in offline) {
           var d = item; bool placed = positions.ContainsKey(d.Id);
@@ -102,6 +103,10 @@ namespace LanLink.Desktop {
           var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
           var name = Text(d.Name, 14); name.FontWeight = FontWeights.SemiBold; words.Children.Add(name);
           var state = Text(DeviceType(d) + " · " + (d.External ? ExternalStatus(d) : Locale.T("离线")) + (placed ? Locale.T(" · 已在布局中") : ""), 12, "#65748B"); state.Margin = new Thickness(0, 4, 0, 0); state.TextWrapping = TextWrapping.Wrap; state.TextTrimming = TextTrimming.None; words.Children.Add(state);
+          var when = d.LastOnline > 0 && d.LastOnline < 253402214400000d
+            ? new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(d.LastOnline).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+            : Locale.T("暂无记录");
+          words.Children.Add(Text(Locale.T("上次在线") + " " + when, 12, "#65748B"));
           Grid.SetColumn(words, 1); row.Children.Add(words);
           var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
           if (placed) {

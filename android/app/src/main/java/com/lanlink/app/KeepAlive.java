@@ -17,8 +17,10 @@ import org.json.JSONObject;
 import static com.lanlink.app.Wire.obj;
 
 final class KeepAlive {
-  static final String ENABLED="keep_alive", BOOT="keep_alive_boot", RECOVERY="keep_alive_recovery";
-  static final String STOPPED="keep_alive_stopped", VERIFIED="keep_alive_verified_boot", OPENED="keep_alive_opened";
+  static final String ENABLED="keep_alive", RECOVERY="keep_alive_recovery";
+  // Read only. Keep honoring an explicit opt-out from earlier versions.
+  static final String LEGACY_BOOT="keep_alive_boot";
+  static final String STOPPED="keep_alive_stopped", OPENED="keep_alive_opened";
   static final String SHUTDOWN_BOOT="keep_alive_shutdown_boot";
   static final String OPEN="com.lanlink.app.OPEN", REFRESH="com.lanlink.app.REFRESH_BACKGROUND";
   private final LinkService service;
@@ -32,7 +34,7 @@ final class KeepAlive {
     @Override public void onReceive(Context context,Intent intent) {
       if (!Intent.ACTION_SHUTDOWN.equals(intent.getAction())
           || intent.getBooleanExtra(Intent.EXTRA_SHUTDOWN_USERSPACE_ONLY,false)) return;
-      if (started && KeepAlivePolicy.bootAllowed(choice(ENABLED),choice(BOOT),stopped(),false))
+      if (started && KeepAlivePolicy.bootAllowed(choice(ENABLED),choice(LEGACY_BOOT),stopped(),false))
         prefs.edit().putInt(SHUTDOWN_BOOT,bootCount()).commit();
     }
   };
@@ -53,7 +55,7 @@ final class KeepAlive {
 
   void stop() {
     sticky=false;
-    prefs.edit().putBoolean(STOPPED,true).remove(VERIFIED).remove(SHUTDOWN_BOOT).commit();
+    prefs.edit().putBoolean(STOPPED,true).remove(SHUTDOWN_BOOT).commit();
   }
 
   private int bootCount() {
@@ -65,9 +67,8 @@ final class KeepAlive {
   int start(String action) {
     if (OPEN.equals(action))
       prefs.edit().putBoolean(STOPPED,false).putLong(OPENED,System.currentTimeMillis()).apply();
-    if (!started && Intent.ACTION_BOOT_COMPLETED.equals(action)
-        && KeepAlivePolicy.bootAllowed(choice(ENABLED),choice(BOOT),stopped(),false))
-      prefs.edit().putInt(VERIFIED,bootCount()).remove(SHUTDOWN_BOOT).apply();
+    if (!started && Intent.ACTION_BOOT_COMPLETED.equals(action))
+      prefs.edit().remove(SHUTDOWN_BOOT).apply();
     started=true;
     sticky=recovery();
     return sticky ? LinkService.START_STICKY : LinkService.START_NOT_STICKY;
@@ -78,9 +79,9 @@ final class KeepAlive {
   }
 
   void change(String key, boolean value) {
-    if (!ENABLED.equals(key) && !BOOT.equals(key) && !RECOVERY.equals(key)) throw new IllegalArgumentException();
+    if (!ENABLED.equals(key) && !RECOVERY.equals(key)) throw new IllegalArgumentException();
     SharedPreferences.Editor change=prefs.edit().putBoolean(key,value);
-    if (!value && !RECOVERY.equals(key)) change.remove(VERIFIED).remove(SHUTDOWN_BOOT);
+    if (!value && ENABLED.equals(key)) change.remove(SHUTDOWN_BOOT);
     change.apply();
     // Android remembers the return value of the last start, including notification actions.
     if (started && !stopped() && sticky!=recovery()) {
@@ -105,7 +106,6 @@ final class KeepAlive {
     Map<String,Boolean> result=new LinkedHashMap<>();
     result.put("enabled",choice(ENABLED) && !stopped());
     result.put("recovery",sticky && recovery());
-    result.put("boot",KeepAlivePolicy.bootVerified(choice(BOOT),prefs.getInt(VERIFIED,-1),bootCount()));
     result.put("channel",connected);
     try {
       result.put("foreground",(service.getForegroundServiceType() & ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)!=0);

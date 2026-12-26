@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { commitConfig } from './identity.js';
+import { commitConfig, saveConfig } from './identity.js';
 import { masterSelection } from './master.js';
 import { initializeLayout } from './layout.js';
 import { HidReports, neutralReports } from './hid-report.js';
@@ -52,6 +52,10 @@ export class ExternalDevices {
       const connected = hostOnline && peer.externals?.get(id)?.connected === true;
       const hostName = peer?.info?.name || s.group.data.members[device.host]?.name || s.config.knownDevices?.[device.host]?.name || '设备';
       result.push({ id, name: device.name, host: device.host, hostName, local: false, hostOnline, connected, online: connected });
+    }
+    for (const d of result) {
+      const last = s.config.externalLastOnline?.[d.id];
+      if (last) d.lastOnline = last;
     }
     return result.sort((a, b) => a.id.localeCompare(b.id, 'en'));
   }
@@ -308,6 +312,19 @@ export class ExternalDevices {
   }
   tick() {
     const now = Date.now();
+    const { config, dir } = this.service;
+    const seen = {}, connected = new Set();
+    for (const device of this.list()) {
+      const last = config.externalLastOnline?.[device.id];
+      if (device.online) connected.add(device.id);
+      if ((device.online && (!last || now - last >= 60000)) || (!device.online && this.onlineIds?.has(device.id))) seen[device.id] = now;
+      else if (last) seen[device.id] = last;
+    }
+    this.onlineIds = connected;
+    if (JSON.stringify(seen) !== JSON.stringify(config.externalLastOnline || {})) {
+      config.externalLastOnline = seen;
+      saveConfig(dir, config).catch(e => this.service.log(e.message));
+    }
     for (const relay of [...this.relays.values()]) if (relay.until < now || !this.service.currentPeer(relay.peer)) this.end(relay);
     if (this.pairing?.until < now) this.pairing = null;
     if (this.adding && this.adding.expires < now) { this.adding = null; this.service.emit('change'); }

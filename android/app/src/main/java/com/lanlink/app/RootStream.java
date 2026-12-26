@@ -150,6 +150,7 @@ public final class RootStream {
                     width,
                     height,
                     cadence.get(),
+                    bitrate.get(),
                     new VideoEncoder.Output() {
                       public void frame(VideoWire.Frame frame) {
                         lastFrame.set(android.os.SystemClock.elapsedRealtime());
@@ -157,11 +158,11 @@ public final class RootStream {
                         if (frame.key) keyPending.set(false);
                         try {
                           synchronized (output) {
-                            output.writeInt(frame.data.length);
+                            output.writeInt(frame.length);
                             output.writeInt(frame.width);
                             output.writeInt(frame.height);
                             output.writeInt(frame.key ? 1 : 0);
-                            output.write(frame.data);
+                            output.write(frame.data, frame.offset, frame.length);
                             output.flush();
                           }
                         } catch (IOException failure) {

@@ -17,6 +17,7 @@ namespace LanLink {
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,System.Text.StringBuilder text,int length);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out RECT rect);
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CURSORINFO info);
+  [DllImport("user32.dll")] static extern int ShowCursor(bool show);
   [StructLayout(LayoutKind.Sequential)] struct CURSORINFO {public int size,flags; public IntPtr handle;public POINT point;}
   static IntPtr gameWindow;
   static uint gamePid;
@@ -112,6 +113,64 @@ namespace LanLink {
   const uint InputMarker=0x4c414e4c;
   static bool SyntheticCursor;
   static POINT SyntheticPoint;
+  static bool ReceivingPointer, CursorRaised;
+  static PointerOverlay Overlay;
+
+  // ShowCursor controls this thread's display count. Other windows can still
+  // have a negative count when Windows booted without a mouse.
+  sealed class PointerOverlay : Form {
+   // A system arrow can itself be transparent. Draw a high-contrast arrow
+   // with its tip one pixel inside the window, scaled to the cursor size.
+   static readonly Point[] Arrow={
+    new Point(0,0),new Point(0,20),new Point(5,15),new Point(9,24),
+    new Point(13,22),new Point(9,13),new Point(16,13)
+   };
+   public PointerOverlay() {
+    FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
+    StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
+    ClientSize=SystemInformation.CursorSize;BackColor=TransparencyKey=Color.Magenta;
+   }
+   protected override bool ShowWithoutActivation { get { return true; } }
+   protected override CreateParams CreateParams {
+    get {
+     var p=base.CreateParams;
+     // WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+     p.ExStyle|=0x80000|0x20|0x08000000|0x80;
+     return p;
+    }
+   }
+   protected override void OnPaint(PaintEventArgs e) {
+    e.Graphics.TranslateTransform(1,1);
+    e.Graphics.ScaleTransform(ClientSize.Width/32f,ClientSize.Height/32f);
+    e.Graphics.FillPolygon(Brushes.White,Arrow);
+    e.Graphics.DrawPolygon(Pens.Black,Arrow);
+   }
+   public void Follow(int x,int y) {
+    Location=new Point(x-1,y-1);
+    if(!Visible)Show();
+   }
+  }
+  static void ResetPointer() {
+   if(CursorRaised){ShowCursor(false);CursorRaised=false;}
+   if(Overlay!=null){Overlay.Dispose();Overlay=null;}
+  }
+  static void StopReceivingPointer() { ReceivingPointer=false;ResetPointer(); }
+  static void UpdatePointer(bool mousePresent,bool game,int flags,int x,int y) {
+   if(!ReceivingPointer)return;
+   // Leave deliberate hiding in games and touch/pen suppression alone.
+   const int CursorSuppressed=2;
+   if(mousePresent || game || (flags&CursorSuppressed)!=0){ResetPointer();return;}
+   if(flags!=0){if(Overlay!=null)Overlay.Hide();return;}
+   // Check actual visibility on the next tick before drawing a fallback.
+   if(!CursorRaised){ShowCursor(true);CursorRaised=true;return;}
+   try {
+    if(Overlay==null)Overlay=new PointerOverlay();
+    Overlay.Follow(x,y);
+   } catch(System.ComponentModel.Win32Exception) {
+    // A failed window creation must not interrupt input or the lease timer.
+    StopReceivingPointer();
+   }
+  }
   static readonly HashSet<int> PhysicalModifiers=new HashSet<int>(), LocalModifierUps=new HashSet<int>();
   static int ModifierBit(int vk){return vk==17||vk==162||vk==163?1:vk==18||vk==164||vk==165?2:vk==16||vk==160||vk==161?4:vk==91||vk==92?8:0;}
   static bool DesktopBlocked;
@@ -186,7 +245,10 @@ namespace LanLink {
   static void Send(INPUT input) { if(input.type==0)input.u.mi.extra=new UIntPtr(InputMarker);if(SendInput(1,new INPUT[]{input},Marshal.SizeOf(typeof(INPUT)))!=1) throw new Exception("系统拒绝输入，请检查目标窗口权限"); }
   static void KeyInput(int vk,bool down) { if(vk==0) return; INPUT i=new INPUT(); i.type=1; i.u.ki.vk=(ushort)vk; i.u.ki.flags=down?0u:2u; if(vk>=33&&vk<=46 || vk==163||vk==165||vk==91||vk==92) i.u.ki.flags|=1; Send(i); if(down)Held.Add(vk);else Held.Remove(vk); }
   static void MouseInput(int button,bool down) { INPUT i=new INPUT(); i.u.mi.flags=button==0?(down?2u:4u):button==2?(down?8u:16u):(down?32u:64u); Send(i); if(down)Buttons.Add(button);else Buttons.Remove(button); }
-  static void Release() { WheelPending=0; foreach(int key in new List<int>(Held)) try{KeyInput(key,false);}catch{} foreach(int b in new List<int>(Buttons))try{MouseInput(b,false);}catch{} }
+  static void Release() { StopReceivingPointer();WheelPending=0; foreach(int key in new List<int>(Held)) try{KeyInput(key,false);}catch{} foreach(int b in new List<int>(Buttons))try{MouseInput(b,false);}catch{} }
+  static void CheckInputLease() {
+   if((ReceivingPointer||Held.Count>0||Buttons.Count>0)&&DateTime.UtcNow>InputLease)Release();
+  }
   static double Num(Dictionary<string,object> a,string key,double fallback) { object v;return a.TryGetValue(key,out v)?Convert.ToDouble(v):fallback; }
   static string Str(Dictionary<string,object> a,string key) { object v; return a.TryGetValue(key,out v)?Convert.ToString(v):""; }
   static bool Bool(Dictionary<string,object>a,string key) { object v;return a.TryGetValue(key,out v)&&Convert.ToBoolean(v); }
@@ -201,6 +263,7 @@ namespace LanLink {
     if(capture && (DesktopBlocked || !InputDesktopAvailable()))throw new IOException("CONTROL_ENDED: 系统弹窗正在接管输入，键鼠已返回本机");
     if(capture && !Remote) { if(Raw==null)Raw=new RawWindow();if(!GetCursorPos(out Anchor)||!GetClipCursor(out OriginalClip))throw new IOException("无法准备键鼠跨屏，请确认当前桌面可操作");var point=new RECT{left=Anchor.x,top=Anchor.y,right=Anchor.x+1,bottom=Anchor.y+1};if(!ClipCursor(ref point))throw new IOException("无法固定本机鼠标位置");Clipped=true;AbsoluteMouse.Clear(); }
     else if(!capture) StopCapture();
+    if(capture)StopReceivingPointer();
     Lease=DateTime.UtcNow.AddSeconds(3);Remote=capture;return new {}; }
    if(method=="file-drag-cancel") { if(Remote) { KeyInput(27,true);KeyInput(27,false);MouseInput(0,false); } return new {}; }
    if(method=="heartbeat") {Lease=DateTime.UtcNow.AddSeconds(3);InputLease=DateTime.UtcNow.AddSeconds(3);return new {};}
@@ -218,6 +281,7 @@ namespace LanLink {
     if(kind=="key")KeyInput(Vk(Str(a,"code")),Bool(a,"down"));
     if(kind=="button")MouseInput((int)Num(a,"button",0),Bool(a,"down"));
     if(kind=="wheel")WheelInput((int)Num(a,"delta",0));
+    if(!Remote && !DesktopBlocked && (kind=="move"||kind=="relative"||kind=="button"||kind=="wheel"))ReceivingPointer=true;
     return new {};
    }
    if(method=="text") {string s=Str(a,"text");foreach(char c in s) {INPUT i=new INPUT();i.type=1;i.u.ki.scan=c;i.u.ki.flags=4;Send(i);i.u.ki.flags=6;Send(i);}return new {};}
@@ -270,8 +334,21 @@ namespace LanLink {
     if(DesktopBlocked)WheelPending=0;else try{WheelTick();}catch{WheelPending=0;}
     if(Remote){RECT clip;if(!GetClipCursor(out clip)||clip.left!=Anchor.x||clip.top!=Anchor.y||clip.right!=Anchor.x+1||clip.bottom!=Anchor.y+1){StopCapture();Emit(new{type="input-interrupted",blocked=false,reason="系统已解除鼠标捕获"});}}
     if(Remote&&DateTime.UtcNow>Lease){StopCapture();Emit(new {type="emergency"});}
-    if((Held.Count>0||Buttons.Count>0)&&DateTime.UtcNow>InputLease)Release();
-    if(!Remote && !DesktopBlocked) {POINT p;if(GetCursorPos(out p)){Rectangle r=Screen.PrimaryScreen.Bounds;Output.Post(new {type="cursor",x=p.x-r.Left,y=p.y-r.Top,width=r.Width,height=r.Height,gameActive=ForegroundGame(),synthetic=SyntheticCursor},true);}}
+    CheckInputLease();
+    if(!Remote && !DesktopBlocked) {
+     bool game=ForegroundGame();
+     POINT p;
+     if(GetCursorPos(out p)){
+      if(ReceivingPointer){
+       bool mousePresent=SystemInformation.MousePresent;
+       var info=new CURSORINFO{size=Marshal.SizeOf(typeof(CURSORINFO))};
+       if(mousePresent || game || GetCursorInfo(ref info))UpdatePointer(mousePresent,game,info.flags,p.x,p.y);
+       else ResetPointer();
+      }
+      Rectangle r=Screen.PrimaryScreen.Bounds;
+      Output.Post(new {type="cursor",x=p.x-r.Left,y=p.y-r.Top,width=r.Width,height=r.Height,gameActive=game,synthetic=SyntheticCursor},true);
+     }
+    }
     if(++TickCount%30==0){uint seq=GetClipboardSequenceNumber();if(seq!=ClipboardSequence){ClipboardSequence=seq;Emit(new {type="clipboardChanged"});}}
    };timer.Start();try{Application.Run();}finally{timer.Stop();StopCapture();dispatcher.Dispose();if(Raw!=null){Raw.Dispose();Raw=null;}UnhookWindowsHookEx(MouseHandle);UnhookWindowsHookEx(KeyHandle);}
   }

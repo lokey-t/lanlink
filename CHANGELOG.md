@@ -8,6 +8,18 @@
 This file preserves the original release notes in Chinese, with same-version addenda grouped together.
 Historical entries describe their version at the time. For current behavior, permission defaults, build instructions, and validation scope, use the READMEs and the latest validation reports.
 
+## v0.94.1 测试版 / Beta
+
+- **用手机控制 Windows。** 支持的电脑可通过 DXGI 采集桌面并用 NVENC 编码。Android 在本地先显示鼠标移动，随后用远端坐标校正。硬件路径不可用时仍可使用 FFmpeg。
+- **网络波动后的画面恢复。** Android 向桌面发送 QUIC H.264 画面时，可用校验数据补回单个丢失的分片。Android 查看 Windows 或 Mac 查看远程桌面时，遇到持续卡帧可单独重开视频通道。
+- **配对和后台运行。** 合并设备组时会在保存前再次核对成员，减少配对中断后两边记录不一致的情况。Android 检查增强保活无需重启手机，安装更新前还会检查桌面入口和图标。
+- **升级。** 三端增量包以 v0.94.0 为基线。Android 沿用正式签名，版本码 98。macOS 沿用固定自签名，未经 Apple 公证。
+
+- **Control Windows from Android.** Compatible PCs can capture the desktop with DXGI and encode it with NVENC. Android draws pointer movement locally, then corrects the position using the remote coordinates. FFmpeg remains available as a fallback.
+- **Recover from stalled video.** Android can send parity data to recover one lost fragment when streaming H.264 over QUIC to a desktop. Android viewers of Windows and Mac viewers of remote desktops can reopen just the video channel after a persistent stall.
+- **Pairing and background activity.** Group merges recheck membership before saving to reduce inconsistencies after an interrupted pairing. Android can check background readiness without a reboot and verifies the launcher entry and icon before installing an update.
+- **Upgrades.** All three deltas start from v0.94.0. Android retains the production signing certificate with version code 98. The Mac app remains self-signed and unnotarized.
+
 ## v0.94.0
 
 - **同时查看多台设备。** Windows 和 Mac 可以为每台设备各开一个远程窗口。点击另一个窗口，键鼠就跟过去，其他窗口继续显示画面。Android 仍一次控制一台。

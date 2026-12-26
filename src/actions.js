@@ -183,8 +183,8 @@ export function createActions(service, { nativeVideoSurface = false } = {}) {
     input: a => { if (service.active !== a.id) throw new Error('请先开始控制'); if(service.activeSession?.transport==='bluetooth')throw Error('此会话使用蓝牙键鼠，请使用本机键鼠'); return service.getPeer(a.id).request('input', a.input); },
     text: a => { if (service.active !== a.id) throw new Error('请先开始控制'); if(service.activeSession?.transport==='bluetooth')throw Error('此会话使用蓝牙键鼠，请使用本机键鼠'); return service.getPeer(a.id).request('text', { text: a.text }); },
     screen: a => service.screenFrom(a.id),
-    'stream-open': a => service.openStream(a.id, a.jpegOnly === true, nativeVideoSurface ? a.surface : undefined, nativeVideoSurface && a.audio === true),
-    'stream-next': a => service.videoViewer.next(a.id),
+    'stream-open': a => service.openStream(a.id, a.jpegOnly === true, nativeVideoSurface ? a.surface : undefined, nativeVideoSurface && a.audio === true, nativeVideoSurface ? {metal:a.metal===true,hevc:a.hevc===true,hz:a.hz,localCursor:a.localCursor===true} : undefined),
+    'stream-next': a => service.videoViewer.next(a.id, nativeVideoSurface ? a.decodeUs : undefined),
     'stream-close': a => service.closeStream(a.id),
     'remote-dock': a => service.reserveRemoteDock(a),
     'remote-display': a => {

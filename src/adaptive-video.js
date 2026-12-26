@@ -12,10 +12,30 @@ function transientPressure(report, queued, bitrate) {
     report.stalledMs < 150 && !report.needKey && report.delayMs < 150 &&
     report.rttMs < 180 && queued < Math.min(128 * 1024, bitrate / 8 * .1);
 }
+// A mild outlier may pause a probe. Never carry votes across a stall,
+// heavy pressure, an idle desktop, or a long gap in keepalives.
+class ProbeWindow {
+  votes = [];
+  reset() { this.votes.length = 0; }
+  sample(now, healthy, eligible, count, minimum) {
+    if (!eligible || now - this.last > 2500) this.reset();
+    this.last = now;
+    if (!eligible) return false;
+    this.votes.push(healthy);
+    if (this.votes.length > count) this.votes.shift();
+    return healthy && this.votes.length === count && this.votes.filter(Boolean).length >= minimum;
+  }
+}
+function active(report) {
+  return !report.needKey && !report.recovering && (report.frames === undefined || report.frames >= 12) &&
+    (report.presented === undefined || report.presented >= 6);
+}
 // Fast reduction and slow recovery. A silent/stale receiver is never evidence
 // that the link is healthy; queue limits scale with the current sending budget.
 export class AdaptiveVideo {
   pressure = 0;
+  probe = new ProbeWindow();
+  retryAt = -Infinity;
   constructor(rate = 4000000, now = () => performance.now(), maximum = VIDEO_RATE.legacy) { this.maximum = rateCeiling(maximum); this.rate = boundedRate(rate, this.maximum); this.now = now; this.changedAt = -Infinity; this.good = 0; this.baseRtt = Infinity; }
   // Bytes that may wait in the sender before the link counts as congested.
   backlog() { return Math.max(32768, this.rate / 8 * .2); }
@@ -28,35 +48,54 @@ export class AdaptiveVideo {
     const now = this.now();
     this.pressure = bad ? this.pressure + 1 : 0;
     if (bad) {
+      this.probe.reset();
       this.good = 0;
       if (this.rate <= rttBudget && this.pressure < 2 && transientPressure(report, queued, this.rate)) return false;
       if (now - this.changedAt < 2000) return false;
+      if (now - this.lastProbe <= 3500) this.retryAt = now + 16000;
       return this.set(Math.round(this.rate * .65 / 100000) * 100000);
     }
-    const fresh = age < 1500 && stalled < 1500 && (report.frames === undefined || report.frames > 0);
-    if (fresh && delay < 40 && queued < 16384 && !report.needKey) this.good++; else this.good = 0;
+    const fresh = age < 1500 && stalled < 1500 && active(report);
+    const healthy = fresh && delay < 40 && queued < 16384;
+    if (healthy) this.good++; else this.good = 0;
     // FFmpeg needs a new process for every change. Wait for a longer clean
     // run and merge a small final step (e.g. 12 -> 18 -> 20 Mbps).
     const wide = this.maximum > VIDEO_RATE.legacy;
     const samples = wide ? coldEncoder ? 8 : 4 : 6;
-    if (this.good >= samples && now - this.changedAt >= samples * 1000) {
+    const ready = wide && coldEncoder
+      ? this.probe.sample(now, healthy, fresh && delay <= 75 && queued < 65536, 8, 6)
+      : this.good >= samples;
+    if (ready && now >= this.retryAt && now - this.changedAt >= samples * 1000) {
       this.good = 0;
       const step = Math.round(this.rate * (wide ? 1.5 : 1.15) / 100000) * 100000;
-      return this.set(wide && coldEncoder && step >= rttBudget * .9 ? rttBudget : Math.min(rttBudget, step));
+      const changed = this.set(wide && coldEncoder && step >= rttBudget * .9 ? rttBudget : Math.min(rttBudget, step));
+      if (changed && coldEncoder) this.lastProbe = now;
+      return changed;
     }
     return false;
   }
   // A dropped or blocked frame is congestion whatever the byte count was.
   congested(queued = 0) { return this.feedback({delayMs: 0, rttMs: 0, frames: 0}, Math.max(queued, this.backlog() + 1)); }
-  set(rate) { rate = boundedRate(rate, this.maximum); if (rate === this.rate) return false; this.rate = rate; this.changedAt = this.now(); return true; }
+  set(rate) { rate = boundedRate(rate, this.maximum); if (rate === this.rate) return false; this.probe.reset(); this.rate = rate; this.changedAt = this.now(); return true; }
 }
 export class VideoFeedback {
+  minima = [];
   constructor(now = Date.now, monotonic = now) { this.now = now; this.monotonic = monotonic; this.base = Infinity; this.delay = 0; this.peak = 0; this.rtt = 0; this.sampleAt = null; this.aliveAt = monotonic(); this.frames = 0; }
   receive(frame) {
     const now = this.monotonic(); this.aliveAt = now;
     if (frame.codec === 'ping') return;
-    const transit = this.now() - frame.time; if (!Number.isFinite(transit)) return;
-    if (this.base !== Infinity && Math.abs(transit - this.base) > 10000) { this.base = transit; this.peak = 0; }
+    // Sender wall time and local monotonic time have unrelated origins.
+    // Only their relative change over the last ten seconds is meaningful.
+    const transit = now - frame.time; if (!Number.isFinite(transit)) return;
+    if (this.base !== Infinity && Math.abs(transit - this.base) > 10000) { this.minima.length = 0; this.peak = 0; }
+    const second = Math.floor(now / 1000);
+    if (this.minima.at(-1)?.second !== second) {
+      while (this.minima.length && this.minima[0].second <= second - 10) this.minima.shift();
+      this.minima.push({second, value:transit});
+      this.base = Math.min(...this.minima.map(bucket=>bucket.value));
+    }
+    const current = this.minima.at(-1);
+    current.value = Math.min(current.value, transit);
     this.base = Math.min(this.base, transit); this.delay = Math.max(0, transit - this.base); this.peak = Math.max(this.peak, this.delay); this.sampleAt = now; this.frames++;
   }
   report() {
@@ -68,6 +107,7 @@ export class VideoFeedback {
 
 export class AdaptiveFrameRate {
   pressure = 0;
+  probe = new ProbeWindow();
   constructor(maximum, now = () => performance.now(), initial = 30) {
     this.maximum = maximum === 60 ? 60 : 30;
     this.fps = initial === 60 ? this.maximum : 30;
@@ -81,21 +121,23 @@ export class AdaptiveFrameRate {
     const now = this.now();
     const poor = bitrate < 2_000_000 || this.fps === 60 && bitrate < 3_000_000 || report.rttMs > 120 || report.delayMs > 75 ||
       queued >= 64 * 1024 || report.stalledMs > 1500;
-    const stable = report.frames >= 12 && report.sampleAgeMs < 1500 && report.rttMs > 0 &&
-      report.rttMs <= 45 && report.delayMs <= 22 && queued < 16 * 1024 && !report.needKey;
+    const eligible = active(report) && report.sampleAgeMs < 1500 && report.rttMs > 0 && report.rttMs <= 60;
+    const stable = eligible && report.rttMs <= 45 && report.delayMs < 40 && queued < 16 * 1024;
     let next = this.fps;
     this.pressure = poor ? this.pressure + 1 : 0;
     if (poor) {
+      this.probe.reset();
       this.good = 0;
       if (this.pressure < 2 && transientPressure(report, queued, bitrate)) return false;
       next = this.fps === 60 && bitrate >= 2_000_000 ? 30 : 24;
     } else {
       this.good = stable ? this.good + 1 : 0;
-      if (this.good >= 5 && now - this.changedAt >= 6000)
+      if ((this.probe.sample(now,stable,eligible,8,6) || this.good >= 5) && now - this.changedAt >= 6000)
         next = this.fps === 24 ? 30 : bitrate >= 3_500_000 ? this.maximum : this.fps;
     }
     if (next === this.fps) return false;
     this.fps = next;
+    this.probe.reset();
     this.pressure = 0;
     this.good = 0;
     this.changedAt = now;

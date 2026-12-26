@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import VideoToolbox
 import ServiceManagement
 import Carbon
 
@@ -60,11 +61,12 @@ struct Device: Identifiable, Equatable {
     var id: String; var name: String; var platform: String; var online = false; var local = false; var transport = ""; var access:[String:Any] = [:]
     // A Bluetooth-only device names the group computer that holds its link.
     var external = false; var hostName = ""; var hostOnline = false
+    var lastOnline: Double = 0
     var symbol: String { platform == "bluetooth" ? "dot.radiowaves.left.and.right" : platform == "android" ? "iphone" : "desktopcomputer" }
     static func == (left: Device, right: Device) -> Bool {
         left.id == right.id && left.name == right.name && left.platform == right.platform &&
         left.online == right.online && left.local == right.local && left.transport == right.transport &&
-        left.external == right.external && left.hostName == right.hostName && left.hostOnline == right.hostOnline &&
+        left.lastOnline == right.lastOnline && left.external == right.external && left.hostName == right.hostName && left.hostOnline == right.hostOnline &&
         (left.access as NSDictionary).isEqual(to: right.access)
     }
 }
@@ -165,9 +167,26 @@ struct Device: Identifiable, Equatable {
     private var noticeIsRemote = false
     @Published var remoteNotice = ""
     func showRemoteNotice(_ message: String) {
-        remoteNotice = message
-        notice = message
+        if remoteNotice != message { remoteNotice = message }
+        if notice != message { notice = message }
         noticeIsRemote = true
+    }
+    func updateStreamStatus(_ frame: [String: Any], streaming: Bool) {
+        // @Published sends even when assigning the existing value. Keep the
+        // status panel independent of the picture refresh rate.
+        let codec = streaming ? (frame["codec"] as? String == "hevc" ? "HEVC" :
+            frame["codec"] as? String == "h264" ? "H.264" : "JPEG") : "截图"
+        let bitrate = frame["bitrate"] as? Double ?? 0
+        if remoteCodec != codec { remoteCodec = codec }
+        if remoteBitrate != bitrate { remoteBitrate = bitrate }
+        if frame["audioStatus"] as? String == "permission-required" {
+            showRemoteNotice("请在被控设备授权共享系统声音")
+        } else if streaming {
+            let label = codec == "HEVC" ? "HEVC" : codec == "H.264" ? "H.264 串流" : "兼容串流"
+            showRemoteNotice("\(label) · \(frame["fps"] as? Int ?? 0) fps")
+        } else {
+            showRemoteNotice("截图兼容模式")
+        }
     }
     func clearRemoteNotice() {
         remoteNotice = ""
@@ -484,10 +503,16 @@ struct Device: Identifiable, Equatable {
         guard let p = process, p.isRunning, !serviceRestarting, serviceError.isEmpty else { throw failure("设备服务不可用，请点击“重启设备服务”后重试") }
         sequence += 1; let id = String(sequence)
         var line = try JSONSerialization.data(withJSONObject: ["id": id, "method": method, "args": args]); line.append(10)
+        // stream-next runs once per frame. Retiring the timer on every exit
+        // avoids keeping 130 seconds of completed requests on the main actor.
+        let timeout = Task {
+            do { try await Task.sleep(nanoseconds: 130_000_000_000) } catch { return }
+            pending.removeValue(forKey: id)?.resume(throwing: failure("操作超时"))
+        }
+        defer { timeout.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             do { try input.fileHandleForWriting.write(contentsOf: line) } catch { pending.removeValue(forKey: id)?.resume(throwing: error) }
-            Task { try? await Task.sleep(nanoseconds: 130_000_000_000); if let promise = pending.removeValue(forKey: id) { promise.resume(throwing: failure("操作超时")) } }
         }
     }
     var sharingMicrophone: Bool {
@@ -654,7 +679,7 @@ struct Device: Identifiable, Equatable {
             refreshUpdateOffer()
             let registered = Self.startupRegistered
             if startupEnabled != registered { startupEnabled = registered }
-            for (id, info) in state["knownDevices"] as? [String: [String: Any]] ?? [:] { all.append(Device(id: id, name: info["name"] as? String ?? "已配对设备", platform: info["platform"] as? String ?? "")) }
+            for (id, info) in state["knownDevices"] as? [String: [String: Any]] ?? [:] { all.append(Device(id: id, name: info["name"] as? String ?? "已配对设备", platform: info["platform"] as? String ?? "", lastOnline: info["lastOnline"] as? Double ?? 0)) }
             for info in state["peers"] as? [[String: Any]] ?? [] {
                 guard let id = info["id"] as? String else { continue }; all.removeAll { $0.id == id }
                 all.append(Device(id: id, name: info["name"] as? String ?? "已配对设备", platform: info["platform"] as? String ?? "", online: true, transport: info["transport"] as? String ?? "", access:info["access"] as? [String:Any] ?? [:]))
@@ -667,6 +692,7 @@ struct Device: Identifiable, Equatable {
                     device.local = id == state["id"] as? String; device.online = device.local || member["online"] as? Bool == true
                     if member["external"] as? Bool == true {
                         let info = (state["externalDevices"] as? [[String: Any]] ?? []).first { $0["id"] as? String == id } ?? [:]
+                        device.lastOnline = info["lastOnline"] as? Double ?? 0
                         device.external = true; device.hostName = info["hostName"] as? String ?? ""
                         device.hostOnline = info["hostOnline"] as? Bool == true; device.online = info["online"] as? Bool == true
                     }
@@ -730,6 +756,10 @@ struct Device: Identifiable, Equatable {
             // Decoded pixels arrive through a shared mapping when the video runtime
             // supports it; otherwise each picture is a JPEG inside the reply.
             let surface = RemoteVideoSurface(); var useSurface = surface != nil
+            var useMetal = useSurface && ProcessInfo.processInfo.environment["LANLINK_VIDEO_ENGINE"] == "metal"
+                && VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
+            var decoder: MacVideoDecoder?
+            var decodeUs = 0
             while !Task.isCancelled && remoteID == d.id {
             if let ended = state["controlEnded"] as? [String: Any], ended["id"] as? String == d.id, (ended["at"] as? Double ?? 0) >= remoteOpenedAt { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); break }
             if controlling && Date().timeIntervalSince(acquiredAt)>2 && state["active"] as? String != d.id { controlling=false }
@@ -741,20 +771,69 @@ struct Device: Identifiable, Equatable {
             if Task.isCancelled || remoteID != d.id { break }
             if controlConflict || !remotePrepared || (autoControl && !controlling) { try? await Task.sleep(nanoseconds: 500_000_000); continue }
             do {
-                if !legacy && !streaming { var options: [String: Any] = ["id": d.id, "jpegOnly": jpegOnly, "audio": true]; if useSurface, let surface { options["surface"] = surface.path }; let opened = try await call("stream-open", options); h264Only = opened["h264Only"] as? Bool ?? false; streaming = true }
+                if !legacy && !streaming {
+                    var options: [String: Any] = ["id": d.id, "jpegOnly": jpegOnly, "audio": true]
+                    if useSurface, let surface {
+                        options["surface"] = surface.path
+                        options["localCursor"] = controlling && remotePlatform == "darwin"
+                        if useMetal && !jpegOnly {
+                            options["metal"] = true
+                            options["hevc"] = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+                            let hz = remoteWindow?.screen?.maximumFramesPerSecond ?? 60
+                            options["hz"] = hz >= 120 ? 120 : hz >= 90 ? 90 : 60
+                        }
+                    }
+                    let opened = try await call("stream-open", options)
+                    h264Only = opened["h264Only"] as? Bool ?? false
+                    streaming = true
+                }
                 if Task.isCancelled || remoteID != d.id { _ = try? await call("stream-close", ["id": d.id]); break }
-                let frame = try await call(streaming ? "stream-next" : "screen", ["id": d.id])
+                var request: [String:Any] = ["id":d.id]
+                if decodeUs > 0 { request["decodeUs"] = decodeUs; decodeUs = 0 }
+                let frame = try await call(streaming ? "stream-next" : "screen", request)
                 guard !Task.isCancelled, remoteID == d.id else { break }
                 var received = false
                 if frame["surface"] as? Bool == true, let surface {
                     received = true
                     if frame["unchanged"] as? Bool != true {
-                        guard let picture = surface.image(width: (frame["width"] as? NSNumber)?.intValue ?? 0, height: (frame["height"] as? NSNumber)?.intValue ?? 0) else { throw failure("VIDEO_SURFACE_FAILED: 无法读取共享画面") }
-                        screen = picture
+                        let width = (frame["width"] as? NSNumber)?.intValue ?? 0
+                        let height = (frame["height"] as? NSNumber)?.intValue ?? 0
+                        if let count = frame["encoded"] as? Int {
+                            do {
+                                guard useMetal, let view = remoteSurface else { throw MacVideoError.unavailable }
+                                let worker = decoder ?? MacVideoDecoder()
+                                decoder = worker
+                                let (pixels, us) = try await worker.decode(surface.compressed(count),
+                                    hevc: frame["codec"] as? String == "hevc", key: frame["key"] as? Bool == true,
+                                    width: width, height: height)
+                                guard !Task.isCancelled, remoteID == d.id else { break }
+                                let size = NSSize(width: width, height: height)
+                                if screen?.size != size { screen = NSImage(size: size) }
+                                view.picture = screen
+                                try view.present(pixels)
+                                decodeUs = us
+                            } catch { throw failure("VIDEO_METAL_FAILED: 硬件解码或显示不可用") }
+                        } else {
+                            remoteSurface?.stopMetal()
+                            guard let picture = surface.image(width: width, height: height) else { throw failure("VIDEO_SURFACE_FAILED: 无法读取共享画面") }
+                            screen = picture
+                        }
                     }
-                } else if let text = frame["data"] as? String, let data = Data(base64Encoded: text) { received = true; if frame["unchanged"] as? Bool != true { screen = NSImage(data: data) } }
-                if received { if let pixels=screen?.representations.first { screen?.size=NSSize(width:pixels.pixelsWide,height:pixels.pixelsHigh) }; if remotePhone || remotePC, let picture=screen, !pictureFitted || abs(remoteRatio-picture.size.width/picture.size.height)>0.0001 { let changed=abs(remoteRatio-picture.size.width/picture.size.height)>0.0001;pictureFitted=true;if !remoteGeometryRestored || changed{fitRemote(width: picture.size.width,height: picture.size.height)} }; remoteCodec=streaming ? (frame["codec"] as? String == "h264" ? "H.264":"JPEG"):"截图";remoteBitrate=frame["bitrate"] as? Double ?? 0;showRemoteNotice(streaming ? "\(frame["codec"] as? String == "h264" ? "H.264 串流" : "兼容串流") · \(frame["fps"] as? Int ?? 0) fps" : "截图兼容模式") }
-                if frame["audioStatus"] as? String == "permission-required" {
+                } else if let text = frame["data"] as? String, let data = Data(base64Encoded: text) { received = true; if frame["unchanged"] as? Bool != true { remoteSurface?.stopMetal(); decoder = nil; screen = NSImage(data: data) } }
+                if received {
+                    remoteSurface?.updatePointer(frame)
+                    if let pixels = screen?.representations.first {
+                        screen?.size = NSSize(width: pixels.pixelsWide, height: pixels.pixelsHigh)
+                    }
+                    if remotePhone || remotePC, let picture = screen {
+                        let changed = abs(remoteRatio - picture.size.width / picture.size.height) > 0.0001
+                        if (!pictureFitted && !remoteGeometryRestored) || changed {
+                            fitRemote(width: picture.size.width, height: picture.size.height)
+                        }
+                        pictureFitted = true
+                    }
+                    updateStreamStatus(frame, streaming: streaming)
+                } else if frame["audioStatus"] as? String == "permission-required" {
                     showRemoteNotice("请在被控设备授权共享系统声音")
                 }
                 if legacy { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -762,14 +841,24 @@ struct Device: Identifiable, Equatable {
                 if Task.isCancelled || remoteID != d.id { break }
                 let message = error.localizedDescription
                 if message.hasPrefix("CONTROL_ENDED:") { closeRemote(); showSuccessToast("对方已结束控制", symbol: "info.circle"); break }
+                decoder = nil
+                remoteSurface?.stopMetal()
+                remoteSurface?.updatePointer([:])
+                if useMetal && message.hasPrefix("VIDEO_METAL_FAILED:") {
+                    useMetal = false
+                    if streaming { _ = try? await call("stream-close", ["id": d.id]); streaming = false }
+                    continue
+                }
                 if useSurface && message.hasPrefix("VIDEO_SURFACE_FAILED:") {
                     // Only the picture path changes; control stays as it is.
                     useSurface = false
                     if streaming { _ = try? await call("stream-close", ["id": d.id]); streaming = false }
                     continue
                 }
-                showRemoteNotice(message)
-                controlling=false; if autoControl { remotePrepared=false }; if terminalControlError(message) { controlConflict = true; autoControl = false }
+                if handleStreamFailure(message) {
+                    if streaming { _ = try? await call("stream-close", ["id": d.id]); streaming = false }
+                    continue
+                }
                 if message.hasPrefix("VIDEO_H264_REQUIRED:") || message.contains("Root 投屏需要 H.264") { h264Only=true; jpegOnly=false; legacy=false }
                 else if !h264Only && (message.contains("不支持") || message.contains("接口不存在")) { legacy = true }
                 else if !h264Only && message.contains("解码") { jpegOnly = true }
@@ -778,6 +867,17 @@ struct Device: Identifiable, Equatable {
             }
         } }
     }
+    // A media watchdog timeout says nothing about the input lease. Reopen
+    // only video, leaving control changes to the normal state/input checks.
+    func handleStreamFailure(_ message: String) -> Bool {
+        showRemoteNotice(message)
+        if message.hasPrefix("VIDEO_STALLED:") { return true }
+        controlling = false
+        if autoControl { remotePrepared = false }
+        if terminalControlError(message) { controlConflict = true; autoControl = false }
+        return false
+    }
+
     func fitRemote(width: Double, height: Double) {
         guard width.isFinite, height.isFinite, width > 0, height > 0, let w = remoteWindow,
               let area = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
@@ -973,6 +1073,7 @@ struct Device: Identifiable, Equatable {
         remoteMetrics?.cancel(); remoteMetrics=nil; remoteFrameTimes=[]; remoteFPS=0
         oldWindow?.saveFrame(usingName:"LanLink.Remote."+id)
         resumeRemote=false; autoControl=false; fallbackAccepted=false; controlVersion += 1; controlling=false; remotePrepared=false
+        remoteSurface?.stopMetal()
         remoteSurface?.latestMove=nil; remoteSurface?.held=false; remoteSurface=nil
         oldStream?.cancel(); remoteTask=nil; remoteID=nil; remoteWindow=nil; screen=nil; inputTail=nil
         oldWindow?.orderOut(nil); oldWindow?.close()
@@ -3446,7 +3547,12 @@ struct OfflineDevicesTile: View {
 struct OfflineDevicesView: View {
     @ObservedObject var model: Model
     @Environment(\.dismiss) private var dismiss
-    var offline: [Device] { model.devices.filter { !$0.local && !$0.online } }
+    var offline: [Device] {
+        model.devices.filter { !$0.local && !$0.online }.sorted {
+            if $0.lastOnline != $1.lastOnline { return $0.lastOnline > $1.lastOnline }
+            return ($0.name, $0.id) < ($1.name, $1.id)
+        }
+    }
     func detail(_ device: Device) -> String {
         device.layoutDeviceType + " · " + (device.external ? model.externalStatus(device) : L("离线")) + (model.layoutPositions[device.id] != nil ? L(" · 已在布局中") : "")
     }
@@ -3463,6 +3569,9 @@ struct OfflineDevicesView: View {
                                 .frame(width: 38, height: 38).background(Palette.accentSoft, in: RoundedRectangle(cornerRadius: 10))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(device.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                                Text(L("上次在线") + " " + (device.lastOnline > 0
+                                    ? Date(timeIntervalSince1970: device.lastOnline / 1000).formatted(date: .numeric, time: .shortened)
+                                    : L("暂无记录"))).font(.caption).foregroundStyle(.secondary)
                                 Text(detail(device)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             if model.layoutPositions[device.id] != nil { Button(L("移出布局")) { model.removeLayout(device.id) } }

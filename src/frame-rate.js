@@ -6,37 +6,55 @@ export class FrameRate {
   read(){const now=this.now();while(this.samples.length&&this.samples[0]<=now-1000)this.samples.shift();return this.samples.length;}
 }
 
-// Pipe reads can deliver two 60 Hz pictures together. Leave a little
-// scheduling slack and never hold more than one dependent picture.
+// FFmpeg can deliver several pictures in the first pipe read after a
+// bitrate change. Drain a bounded burst in order, progressively reducing
+// the spacing to catch up. Never discard a reference before another IDR.
 export class FramePacer {
-  constructor(emit, now = () => performance.now()) {
+  constructor(emit, now = () => performance.now(), capacity = 1) {
     this.emit = emit;
     this.now = now;
+    this.capacity = capacity;
+    this.pending = [];
+    this.bytes = 0;
     this.last = -Infinity;
   }
   push(frame) {
     if (this.closed) return;
-    if (this.pending) {
-      clearTimeout(this.timer);
-      // A new IDR supersedes the waiting delta. Otherwise the decoder
-      // still needs that reference, so drain it before scheduling another.
-      if (!frame.key) this.flush();
+    clearTimeout(this.timer);
+    if (frame.key) {
+      this.pending.length = 0;
+      this.bytes = 0;
+    }
+    const size = frame.data?.length || 0;
+    while (this.pending.length && (this.pending.length >= this.capacity || this.bytes + size > 1024 * 1024)) {
+      this.flush();
       if (this.closed) return;
     }
-    this.pending = frame;
-    const wait = Math.floor(15 - (this.now() - this.last));
-    if (frame.key || wait <= 0) this.flush();
-    else this.timer = setTimeout(() => this.flush(), wait);
+    this.pending.push(frame);
+    this.bytes += size;
+    this.schedule();
+  }
+  schedule() {
+    while (!this.closed && this.pending.length) {
+      const spacing = Math.max(7, 15 - (this.pending.length - 1) * 2);
+      const wait = Math.floor(spacing - (this.now() - this.last));
+      if (!this.pending[0].key && wait > 0) {
+        this.timer = setTimeout(() => this.schedule(), wait);
+        return;
+      }
+      this.flush();
+    }
   }
   flush() {
-    const frame = this.pending;
-    this.pending = null;
+    const frame = this.pending.shift();
+    this.bytes -= frame.data?.length || 0;
     this.last = this.now();
     this.emit(frame);
   }
   close() {
     this.closed = true;
     clearTimeout(this.timer);
-    this.pending = null;
+    this.pending.length = 0;
+    this.bytes = 0;
   }
 }

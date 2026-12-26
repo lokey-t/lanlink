@@ -9,7 +9,7 @@ import path from 'node:path';
 const desktopSources = ['LanLink', 'SharedLayout', 'Localization', 'SingleInstance', 'Remote',
   'AdbGuide', 'Staging', 'ConnectionQuality', 'AudioSharing'].map(name => `desktop/macos/${name}.swift`);
 
-test('macOS PC viewer keeps an equal inset and maps every edge and corner', { skip: process.platform !== 'darwin', timeout: 120000 }, async t => {
+test('macOS viewer releases RPC timers, keeps control on video stalls and maps the viewport', { skip: process.platform !== 'darwin', timeout: 125000 }, async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lanlink-viewport-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const probe = path.join(root, 'viewport');
@@ -17,7 +17,29 @@ test('macOS PC viewer keeps an equal inset and maps every edge and corner', { sk
   await run('xcrun', ['swiftc', '-swift-version', '5', '-D', 'LANLINK_MODEL_TEST',
     '-framework', 'AppKit', '-framework', 'SwiftUI', '-framework', 'ServiceManagement',
     ...desktopSources, 'tests/MacViewportProbe.swift', '-o', probe], { timeout: 110000 });
-  assert.match((await run(probe, [], { timeout: 5000 })).stdout, /MAC_VIEWPORT_OK/);
+  assert.match((await run(probe, [], { timeout: 10000 })).stdout, /MAC_VIEWPORT_OK/);
+});
+
+const soakSeconds = Number(process.env.LANLINK_MAC_SOAK_SECONDS ?? 0);
+const paced = Number.isSafeInteger(soakSeconds) && soakSeconds >= 4 && soakSeconds <= 86400;
+const videoTimeout = 25000 + (paced ? soakSeconds * 1500 : 0);
+
+test('macOS synthetic VT to Metal with AVC/HEVC preserves frame colors through IDRs', {
+  skip:process.platform!=='darwin' || process.env.LANLINK_MAC_VIDEO_TESTS!=='1', timeout:155000 + videoTimeout
+},async t=>{
+  assert.ok(soakSeconds === 0 || paced, 'LANLINK_MAC_SOAK_SECONDS must be 0 or 4–86400');
+  const root=await mkdtemp(path.join(os.tmpdir(),'lanlink-video-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const probe=path.join(root,'metal');
+  const run=promisify(execFile);
+  await run('xcrun',['swiftc','-swift-version','5',...(soakSeconds ? ['-O'] : []),'-D','LANLINK_MODEL_TEST',
+    '-framework','AppKit','-framework','SwiftUI','-framework','ServiceManagement',
+    ...desktopSources,'native/macos/StreamVideo.swift','tests/MacVideoProbe.swift','-o',probe],{timeout:150000});
+  const {stdout}=await run(probe,[],{
+    timeout:videoTimeout, env:{...process.env,LANLINK_MAC_SOAK_SECONDS:String(soakSeconds)}
+  });
+  if (soakSeconds) t.diagnostic(stdout.trim());
+  assert.equal(stdout.match(/PASS VT -> Metal/g)?.length,4);
 });
 
 // Requires an interactive macOS WindowServer. Keep ordinary headless/CI runs free

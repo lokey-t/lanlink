@@ -139,7 +139,11 @@ namespace LanLink.Desktop {
       }
       Grid.SetRow(content,1);root.Children.Add(content);
       frame.SizeChanged += delegate { frame.Clip = new RectangleGeometry(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight), window.WindowState == WindowState.Maximized ? 0 : 20, window.WindowState == WindowState.Maximized ? 0 : 20); };
-      window.StateChanged += delegate { frame.Margin = new Thickness(window.WindowState == WindowState.Maximized ? 7 : 0); frame.CornerRadius = new CornerRadius(window.WindowState == WindowState.Maximized ? 0 : 20); };
+      window.StateChanged += delegate {
+        // RemoteWindow reserves the frame margins for its slide-out bars, even after restore.
+        if (!edgeCaption) frame.Margin = new Thickness(window.WindowState == WindowState.Maximized ? 7 : 0);
+        frame.CornerRadius = new CornerRadius(window.WindowState == WindowState.Maximized ? 0 : 20);
+      };
       window.Content = frame; return frame;
     }
   }

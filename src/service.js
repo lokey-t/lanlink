@@ -73,8 +73,9 @@ export class Service extends EventEmitter {
   }
   log(message) { this.logs.unshift({ time: Date.now(), message: String(message).slice(0, 300) }); this.logs.length = Math.min(this.logs.length, runtimeLogLimit); this.emit('change'); }
   trackTask(task) { this.messageTasks.add(task); const done = () => this.messageTasks.delete(task); task.then(done, done); return task; }
-  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,pointerClick:1,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,bulkFast:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, memberKey: this.group.own.key } }; }
+  identity() { return { id: this.config.id, name: this.config.name, platform: process.platform, masterSelection:masterSelection(this),mouseFeel:mouseExchange(this),layout:layoutSelection(this),externals:this.externals.announcement(),capabilities: { ...this.native.capabilities,pointerClick:1,externalDevices:1,gameMode:this.native.capabilities.relativeInput?1:0,qualityProbe:1,qualityBuild,staging:1,quic:this.quic.enabled?1:0,motionV2:this.quic.native?.binaryMotion?2:0,bulk:1,bulkFast:1,rtcVideo:1, controlPrepare: true, bluetoothControl: 1, hidCursorSession: 1, hidSettings: 1, autoHidMaster: ['darwin','win32'].includes(process.platform) ? 1 : 0, autoHidTarget:this.native.capabilities.hidDirectPairing === true ? 1 : 0, dualLink: true, groupId: this.group.data.id, groupRevision: this.group.data.revision, memberKey: this.group.own.key } }; }
   async start() {
+    await this.group.migrateHistory();
     this.updater=new Updater(this);
     await this.updater.loadResult();
     if (this.config.pendingGroupMerge) {
@@ -130,6 +131,11 @@ export class Service extends EventEmitter {
     peer.on('closed', () => {
       this.sockets.delete(peer);
       if (this.peers.get(peer.remote?.id) !== peer) return;
+      const known = this.config.knownDevices?.[peer.remote.id];
+      if (known && peer.lastSeen > (known.lastOnline || 0)) {
+        known.lastOnline = peer.lastSeen;
+        this.trackTask(saveConfig(this.dir, this.config).catch(e => this.log(e.message)));
+      }
       this.peers.delete(peer.remote.id);this.audioSharing.schedule();this.staging.disconnected(peer.remote.id);
       this.screenViewers.delete(peer.remote.id); this.screenTargets.delete(peer.remote.id);
       for (const intent of this.outgoingIntents) if (intent.id === peer.remote.id) intent.cancelled = true;
@@ -190,7 +196,7 @@ export class Service extends EventEmitter {
     catch (e) { if (intent.cancelled) await this.peers.get(id)?.request('screenStop', {}, 1500).catch(() => {}); throw e; }
     finally { this.endOutgoing(intent); }
   }
-  openStream(id, jpegOnly = false, surface, audio = false) { return this.videoViewer.open(id, jpegOnly, surface, audio); }
+  openStream(id, jpegOnly = false, surface, audio = false, viewer) { return this.videoViewer.open(id, jpegOnly, surface, audio, viewer); }
   async closeStream(id) { const hadScreen = this.screenTargets.delete(id); for (const intent of this.outgoingIntents) if (intent.id === id) intent.cancelled = true; await this.videoViewer.close(id); if (hadScreen) await this.peers.get(id)?.request('screenStop', {}, 1500).catch(() => {}); }
   showFallback(id, edge, capture) { this.fallbackNotice = { id, edge, capture }; this.edge.reset(); this.emit('change'); }
   async motionInputs(peer,inputs){
@@ -306,8 +312,8 @@ export class Service extends EventEmitter {
     if (m.type === 'identity') {
       peer.info={name:String(m.name).slice(0,80),platform:String(m.platform).slice(0,30),capabilities:m.capabilities||{}};
       if(this.active===peer.remote.id&&this.activeSession?.transport!=='bluetooth'&&this.needsFallback(peer)&&!this.fallbackAccepted){const edge=this.enteredEdge,capture=this.capture;await this.returnLocal();if(!this.currentPeer(peer))return;this.showFallback(peer.remote.id,edge,capture);}
-      this.config.knownDevices||={};const old=this.config.knownDevices[peer.remote.id],info={name:peer.info.name,platform:peer.info.platform};this.config.knownDevices[peer.remote.id]=info;
-      if(JSON.stringify(old)!==JSON.stringify(info))await saveConfig(this.dir,this.config);
+      this.config.knownDevices||={};const old=this.config.knownDevices[peer.remote.id],info={name:peer.info.name,platform:peer.info.platform};this.config.knownDevices[peer.remote.id]={...info,lastOnline:peer.lastSeen};
+      if(this.group.acknowledge(peer.remote.id,m.capabilities)||old?.name!==info.name||old?.platform!==info.platform||!old.lastOnline)await saveConfig(this.dir,this.config);
       if(!this.currentPeer(peer))return;
       if(this.group.learn({id:peer.remote.id,...info,key:m.capabilities?.memberKey})){await saveConfig(this.dir,this.config);if(!this.currentPeer(peer))return;this.group.publish();}
       if(Array.isArray(m.externals)){await this.externals.receive(peer,m.externals);if(!this.currentPeer(peer))return;}
@@ -1028,6 +1034,15 @@ export class Service extends EventEmitter {
     this.staging.tick().catch(()=>{});
     this.access.poll().catch(()=>{});
     this.externals.tick();
+    let updated = false;
+    for (const [id, peer] of this.peers) {
+      const record = this.config.knownDevices?.[id];
+      if (record && peer.lastSeen - (record.lastOnline || 0) >= 60000) {
+        record.lastOnline = peer.lastSeen;
+        updated = true;
+      }
+    }
+    if (updated) await saveConfig(this.dir, this.config);
     this.clipboardSync.prune();if(this.config.permissions.clipboard)for(const p of this.peers.values())this.clipboardSync.sendInventory(p);
     this.consent.list(); if (this.permissionNotice?.expires <= Date.now()) this.permissionNotice = null;
     if (this.permissionNotice || this.native.capabilities.host === false && Date.now() - (this.hostProbeAt || 0) >= 4000) {

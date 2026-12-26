@@ -3,7 +3,6 @@ package com.lanlink.app;
 import java.io.*;
 import java.net.*;
 import java.util.UUID;
-import java.util.concurrent.*;
 import org.json.JSONObject;
 
 final class VideoHost implements AutoCloseable {
@@ -15,9 +14,9 @@ final class VideoHost implements AutoCloseable {
   final String id = UUID.randomUUID().toString();
   final byte[] secret = VideoWire.random();
   final ServerSocket server;
-  final ArrayBlockingQueue<VideoWire.Frame> frames = new ArrayBlockingQueue<>(8);
+  final VideoFrameQueue frames = new VideoFrameQueue();
   volatile long expires = System.currentTimeMillis() + 10000, sendingAt;
-  volatile boolean closed, needKey = true;
+  volatile boolean closed;
   volatile Socket socket;
   volatile VideoWire wire;
   volatile VideoSource encoder;
@@ -39,16 +38,24 @@ final class VideoHost implements AutoCloseable {
     this(service,peer,h264,offer,channel,audioRequested,30);
   }
   VideoHost(LinkService service, Wire peer, boolean h264,String offer,long channel,boolean audioRequested,int maxFps) throws Exception {
-    this(service,peer,h264,offer,channel,audioRequested,maxFps,0);
+    this(service,peer,h264,offer,channel,audioRequested,maxFps,0,false);
   }
-  VideoHost(LinkService service, Wire peer, boolean h264,String offer,long channel,boolean audioRequested,int maxFps,long maxBitrate) throws Exception {
+  VideoHost(LinkService service, Wire peer, boolean h264,String offer,long channel,boolean audioRequested,int maxFps,long maxBitrate,boolean parity) throws Exception {
     if ((service.rootEnabled() || service.privilegedScreenReady()) && !h264)
       throw new IOException("VIDEO_H264_REQUIRED: ADB / Root 投屏需要 H.264，请升级控制端后重试");
     this.service = service;
     this.peer = peer;
     this.h264Requested = h264;
     server = new ServerSocket(0);
-    if(channel>0){try{rtc=service.quic.video(peer,channel);quicChannel=channel;rtc.keyCallback(()->{needKey=true;if(encoder!=null)encoder.requestKey();});}catch(Exception error){server.close();throw error;}}
+    if(channel>0){
+      try {
+        QuicVideo video=service.quic.video(peer,channel);
+        video.parity=h264 && parity && service.quic.info!=null && service.quic.info.optInt("videoParity")==1;
+        rtc=video;
+        quicChannel=channel;
+        rtc.keyCallback(this::lostReference);
+      } catch(Exception error){server.close();throw error;}
+    }
     else if(offer!=null){try{RtcVideo stream=new RtcVideo(service);rtc=stream;rtcAnswer=stream.answer(offer);}catch(Exception error){if(rtc!=null)rtc.close();server.close();throw error;}}
     this.audioRequested = audioRequested;
     this.maxFps = maxFps == 60 ? 60 : 30;
@@ -69,17 +76,7 @@ final class VideoHost implements AutoCloseable {
                         service.startVideoEncoder(
                             new VideoEncoder.Output() {
                               public void frame(VideoWire.Frame f) {
-                                if (needKey && !f.key) {
-                                  if (encoder != null) encoder.requestKey();
-                                  return;
-                                }
-                                VideoWire.Frame oldest=frames.peek();
-                                if(oldest!=null&&System.currentTimeMillis()-oldest.time>150||frames.remainingCapacity()==0){frames.clear();needKey=true;}
-                                if(needKey&&!f.key){if(encoder!=null)encoder.requestKey();return;}
-                                if (!frames.offer(f)) {
-                                  needKey = true;
-                                  if (encoder != null) encoder.requestKey();
-                                } else needKey = false;
+                                enqueuePicture(f);
                               }
 
                               public void failed() {
@@ -92,6 +89,7 @@ final class VideoHost implements AutoCloseable {
                   }
                 }
                 if (closed && encoder != null) service.stopVideoEncoder(encoder);
+                if (encoder != null && service.usesSoftwareProjection()) adaptive.softwareSource();
                 if (encoder != null && adaptive.wide()) {
                   encoder.setBitrate(adaptive.rate);
                   encoder.setFrameRate(adaptive.fps);
@@ -102,19 +100,30 @@ final class VideoHost implements AutoCloseable {
                   VideoWire.Frame frame =
                       encoder == null
                           ? service.latestVideoFrame()
-                          : frames.poll(100, TimeUnit.MILLISECONDS);
+                          : frames.poll();
                   if (frame == null && System.currentTimeMillis() - sentAt > 1000) {
                     frame = new VideoWire.Frame(new byte[0], 1, 1, false, false);
                     frame.heartbeat = true;
                   }
-                  if(frame!=null&&frame.h264&&System.currentTimeMillis()-frame.time>150){frames.clear();needKey=true;if(encoder!=null)encoder.requestKey();continue;}
-                  if (frame != null) {
+                  if (frame != null) try {
+                    if (closed) break;
+                    if (frame.h264 && System.currentTimeMillis()-frame.time > 150) {
+                      lostReference();
+                      continue;
+                    }
                     sendingAt = System.currentTimeMillis();
-                    if(rtc!=null){if(!rtc.send(frame)){needKey=true;if(adaptive.congested(Math.max(rtc.queued(),128*1024))&&encoder!=null)encoder.setBitrate(adaptive.rate);if(encoder!=null)encoder.requestKey();}}else { wire.send(frame); }
+                    if (rtc == null) wire.send(frame);
+                    else if (!rtc.send(frame)) {
+                      lostReference();
+                      if (adaptive.congested(Math.max(rtc.queued(),128*1024)) && encoder != null)
+                        encoder.setBitrate(adaptive.rate);
+                    }
                     sentAt = System.currentTimeMillis();
+                  } finally {
                     sendingAt = 0;
+                    frame.release();
                   }
-                  if (encoder == null) Thread.sleep(frame==null||frame.heartbeat?50:Math.max(50,Math.min(2000,frame.data.length*8000L/adaptive.rate)));
+                  if (encoder == null) Thread.sleep(frame==null||frame.heartbeat?50:Math.max(50,Math.min(2000,frame.length*8000L/adaptive.rate)));
                 }
               } catch (Exception error) {
                 if (!closed) android.util.Log.w("LanLinkVideoHost", "Video stream stopped", error);
@@ -140,6 +149,21 @@ final class VideoHost implements AutoCloseable {
             },
             "lanlink-video-watch")
         .start();
+  }
+
+  // The codec thread and native admission callbacks can race. Never enqueue
+  // a delta after a failed send until a new independent picture arrives.
+  private void enqueuePicture(VideoWire.Frame frame) {
+    if (closed || frames.offer(frame)) return;
+    VideoSource current = encoder;
+    if (current != null) current.requestKey();
+  }
+
+  private void lostReference() {
+    if (closed) return;
+    frames.reset();
+    VideoSource current = encoder;
+    if (current != null) current.requestKey();
   }
 
   JSONObject info() throws Exception {
@@ -185,12 +209,14 @@ final class VideoHost implements AutoCloseable {
     long queued = Math.max(rtc!=null?rtc.queued():0,sendingAt != 0 && System.currentTimeMillis() - sendingAt > 100 ? 100000 : 0);
     bulkPressure=queued>=65536 || feedback!=null && (feedback.optLong("rttMs")>120 || feedback.optLong("delayMs")>75 || feedback.optLong("stalledMs")>1500);
     if (adaptive.feedback(feedback, queued) && encoder != null) encoder.setBitrate(adaptive.rate);
-    if (encoder != null && adaptive.updateFrameRate(feedback, queued, maxFps)) encoder.setFrameRate(adaptive.fps);
-    return offerAudio(Wire.obj("bitrate", adaptive.rate));
+    int maximum = service.usesSoftwareProjection() ? 30 : maxFps;
+    if (encoder != null && adaptive.updateFrameRate(feedback, queued, maximum)) encoder.setFrameRate(adaptive.fps);
+    return offerAudio(Wire.obj("bitrate", adaptive.rate, "targetFps", adaptive.fps));
   }
 
   public void close() {
     synchronized(this){if (closed) return;closed = true;}
+    frames.close();
     stopAudio();
     if(rtc!=null)rtc.close();
     try {
@@ -205,7 +231,6 @@ final class VideoHost implements AutoCloseable {
       }
     VideoSource old = encoder;
     if (old != null) service.stopVideoEncoder(old);
-    frames.clear();
     service.screenSessionEnded();
   }
 }

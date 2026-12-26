@@ -111,7 +111,7 @@ async function groupFixture(t, count = 4) {
 }
 async function pairInto(client, host) {
   const invite = host.pairing.show();
-  client.pairing.join = (code, _id, dissolve) => exchange({ id: invite.id, host: '127.0.0.1', port: host.pairing.port }, code, client.group.own, client.group.established && !dissolve ? client.group : undefined);
+  client.pairing.join = (code, _id, dissolve) => exchange({ id: invite.id, host: '127.0.0.1', port: host.pairing.port }, code, client.group.own, client.group.established && !dissolve ? client.group : undefined, client.group);
   try { return await createActions(client)('join', { code: invite.code, expectedGroup: client.group.data.id }); } catch (error) { error.message += ' ' + JSON.stringify(host.logs); throw error; }
 }
 async function waitFor(fn) { for (let i = 0; !fn(); i++) { assert(i < 300, 'peer state converged'); await new Promise(r => setTimeout(r, 10)); } }
@@ -147,6 +147,37 @@ test('AB and CD merge through BC; offline D recovers from B after C is gone', as
   for (const s of [a, b, c, d]) { assert.equal(s.group.data.id, survivor); assert.equal(s.config.token, b.config.token); assert.equal(Object.keys(s.group.data.members).length, 4); assert.equal(s.config.dissolvedGroups, undefined); }
   await assert.rejects(d.group.accept(update), /无效/);
   assert.equal((await loadConfig(d.dir)).group.id, survivor);
+});
+
+test('aborted preflight in either direction leaves both groups untouched and permits retry', async t => {
+  const [a, b, c] = await groupFixture(t, 3);
+  await pairInto(b, a);
+  await waitFor(() => a.peers.has(b.config.id));
+  const original = c.group.preflight;
+  const before = structuredClone(a.group.data), remote = structuredClone(c.group.data);
+  c.group.preflight = () => { throw Error('组更新成员信息过多'); };
+  await assert.rejects(pairInto(c, a), /组更新成员信息过多/);
+  await assert.rejects(pairInto(a, c), /组更新成员信息过多/);
+  assert.deepEqual(a.group.data, before);
+  assert.deepEqual(c.group.data, remote);
+  assert.equal((await loadConfig(a.dir)).group.members[c.config.id], undefined);
+  c.group.preflight = original;
+  await pairInto(a, c);
+  assert.equal(c.config.token, a.config.token);
+});
+
+test('retry after the last response was lost reuses the admission and keeps denials', async t => {
+  const [host, client] = await groupFixture(t, 2);
+  const grants = { audio: false, microphone: false, clipboard: true };
+  host.config.deviceGrants[client.config.id] = grants;
+  await host.group.admit(client.group.own);
+  const revision = host.group.data.revision, count = host.group.data.history.length;
+  await pairInto(host, client);
+  await pairInto(client, host);
+  assert.equal(host.group.data.revision, revision);
+  assert.equal(host.group.data.history.length, count);
+  assert.equal(host.config.token, client.config.token);
+  assert.deepEqual((await loadConfig(host.dir)).deviceGrants[client.config.id], grants);
 });
 
 test('new standalone device joins an existing group and grouped peers can pair again without dissolution', async t => {

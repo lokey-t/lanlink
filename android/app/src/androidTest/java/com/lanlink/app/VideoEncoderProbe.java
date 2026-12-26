@@ -13,7 +13,7 @@ final class VideoEncoderProbe {
             240,
             new VideoEncoder.Output() {
               public void frame(VideoWire.Frame frame) {
-                frames.offer(frame);
+                if (!frames.offer(frame.retain())) frame.release();
               }
 
               public void failed() {}
@@ -72,7 +72,7 @@ final class VideoEncoderProbe {
         VideoWire.Frame frame = frames.poll(35, TimeUnit.MILLISECONDS);
         if (frame != null) {
           encoded++;
-          player.render(frame);
+          try { player.render(frame); } finally { frame.release(); }
         }
       }
       Thread.sleep(200);
@@ -90,6 +90,9 @@ final class VideoEncoderProbe {
       if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
       EGL14.eglTerminate(display);
       encoder.close();
+      encoder.worker.join(2000);
+      VideoWire.Frame pending;
+      while ((pending = frames.poll()) != null) pending.release();
     }
   }
 }

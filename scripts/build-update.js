@@ -41,6 +41,10 @@ async function inspectApks(spec) {
   const badging = execFileSync(path.join(dir, 'aapt'+suffix), ['dump','badging',file], {encoding:'utf8'});
   const info = /^package: name='com\.lanlink\.app' versionCode='(\d+)' versionName='([^']+)'/m.exec(badging);
   if (info?.[2] !== expectedVersion) throw Error('Unexpected Android package or version in ' + file);
+  if (file === spec.current && (!/^launchable-activity: name='com\.lanlink\.app\.MainActivity'/m.test(badging) ||
+      !/^application: .*icon='[^']+'/m.test(badging))) {
+   throw Error('Android update must retain the LanLink launcher activity and app icon');
+  }
   const minSdk = Number(/^sdkVersion:'(\d+)'/m.exec(badging)?.[1]);
   if (!minSdk) throw Error('Cannot read Android minSdk for ' + file);
   const abiLine = /^native-code: (.+)$/m.exec(badging)?.[1] ?? '';

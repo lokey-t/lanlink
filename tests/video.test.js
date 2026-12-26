@@ -6,8 +6,10 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { packFrame, unpackFrame, connectVideo, serverHandshake } from '../src/video-wire.js';
 import { AnnexBParser, JpegParser } from '../src/video-codec.js';
-import { VideoHost, VideoViewer, readMacFrames } from '../src/video.js';
-import { AdaptiveFrameRate, AdaptiveVideo, VIDEO_RATE, rateCeiling, startRate } from '../src/adaptive-video.js';
+import { MacDecodeFeed } from '../src/mac-decoder.js';
+import { QuicVideo } from '../src/quic.js';
+import { VideoHost, VideoViewer, readMacFrames, macCaptureCommands } from '../src/video.js';
+import { AdaptiveFrameRate, AdaptiveVideo, VideoFeedback, VIDEO_RATE, rateCeiling, startRate } from '../src/adaptive-video.js';
 import { encoderArgs } from '../src/video-codec.js';
 import { FramePacer } from '../src/frame-rate.js';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -32,6 +34,64 @@ test('adaptive frame rate upgrades a stable active stream, drops on congestion, 
   assert.equal(fast.fps, 24);
 });
 
+test('an hour of clock drift does not become congestion; a real burst still registers', () => {
+  let time = 0;
+  const feedback = new VideoFeedback(() => time);
+  for (let i = 0; i < 3600; i++) {
+    time += 1000;
+    feedback.receive({time:time - Math.floor(time / 20000)});
+    assert.ok(feedback.report().delayMs <= 2);
+  }
+  time += 1000;
+  feedback.receive({time:time - 180 - 170});
+  assert.ok(feedback.report().delayMs >= 170);
+});
+
+test('Windows adaptive recovery tolerates recurring mild peaks but never probes on lone keyframes', () => {
+  for (const frames of [1,20]) {
+    let now = 0;
+    const rate = new AdaptiveVideo(500000, () => now, 20_000_000);
+    const cadence = new AdaptiveFrameRate(60, () => now);
+    for (let i = 0; i < 120; i++) {
+      now += 1000;
+      const report = {delayMs:i%7===2 ? 45 : 25,rttMs:8,sampleAgeMs:50,stalledMs:50,frames};
+      rate.feedback(report,0,true);
+      cadence.feedback(report,rate.rate);
+      if (i === 29 && frames > 1) assert.ok(rate.rate > 500000);
+    }
+    assert.equal(rate.rate,frames===1 ? 500000 : 20_000_000);
+    assert.equal(cadence.fps,frames===1 ? 24 : 60);
+  }
+});
+
+test('healthy reception cannot hide a blocked display, a broken chain or a failed rate probe', () => {
+  let now = 0;
+  const rate = new AdaptiveVideo(4_000_000, () => now, 20_000_000);
+  const cadence = new AdaptiveFrameRate(60, () => now);
+  function poll(extra={}) {
+    now += 1000;
+    const report = {delayMs:8,rttMs:10,frames:30,presented:28,sampleAgeMs:30,stalledMs:30,...extra};
+    rate.feedback(report,0,true);
+    cadence.feedback(report,rate.rate);
+  }
+  for (const problem of [{presented:1},{recovering:true},{needKey:true}]) {
+    for (let i=0;i<20;i++) poll(problem);
+    assert.equal(rate.rate,4_000_000);
+    assert.equal(cadence.fps,30);
+  }
+  for (let i=0;i<8;i++) poll();
+  assert.equal(rate.rate,6_000_000);
+  assert.equal(cadence.fps,60);
+  poll({delayMs:180});
+  poll({delayMs:180});
+  const reduced=rate.rate;
+  assert.ok(reduced < 6_000_000);
+  for (let i=0;i<15;i++) poll();
+  assert.equal(rate.rate,reduced);
+  poll();
+  assert.ok(rate.rate>reduced);
+});
+
 test('60 Hz pacing preserves references, prioritizes IDR and cancels deferred output', t => {
   t.mock.timers.enable({apis:['setTimeout','Date'],now:100});
   const sent = [], pacer = new FramePacer(frame => sent.push(frame.id), Date.now);
@@ -51,6 +111,23 @@ test('60 Hz pacing preserves references, prioritizes IDR and cancels deferred ou
   pacer.close();
   t.mock.timers.tick(100);
   assert.deepEqual(sent,[1,2,3,5,6]);
+});
+
+test('Windows QUIC spaces an eight-frame FFmpeg startup burst without breaking references', t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:100});
+  const sent = [], pacer = new FramePacer(frame=>sent.push(frame.id), Date.now, 10);
+  for (let i=0;i<8;i++) pacer.push({id:i,key:i===0,data:Buffer.alloc(40000)});
+  assert.deepEqual(sent,[0]);
+  for (let i=0;i<100;i++) t.mock.timers.tick(1);
+  assert.deepEqual(sent,[0,1,2,3,4,5,6,7]);
+  pacer.push({id:8,key:true});
+  pacer.push({id:9});
+  pacer.push({id:10});
+  pacer.push({id:11,key:true});
+  t.mock.timers.tick(100);
+  assert.deepEqual(sent.slice(8),[8,11]);
+  assert.equal(pacer.bytes,0);
+  pacer.close();
 });
 
 test('phone delay peaks do not cycle FFmpeg, sustained pressure and actual drops still reduce load', async t => {
@@ -197,6 +274,172 @@ function fakeHost() {
   return { host, peer, service, allow() { allowed = true; }, deny() { allowed = false; }, emit(f = fixture) { emit(f); }, get closed() { return closed; } };
 }
 
+test('QUIC timing is bounded, cursor is negotiated and revocation prevents an IDR retransmission',async t=>{
+  const f=fakeHost();
+  f.allow();
+  f.peer.quicConn=42;
+  const transport={conn:42,queued:0,send:()=>true,close(){}};
+  f.service.quic={info:{videoRepair:1},video:()=>transport};
+  const source=f.service.options.videoSource;
+  let capture;
+  f.service.options.videoSource=(...args)=>{capture=args.at(-1);return source(...args);};
+  t.after(()=>f.host.closeAll());
+  const old=await f.host.open(f.peer,{quic:1,h264:true});
+  assert.equal(capture.localCursor,false);
+  assert.equal(capture.adaptiveIdle,false);
+  assert.equal(transport.repair,false);
+  f.host.stop(f.peer,old.id);
+  const {id}=await f.host.open(f.peer,{quic:2,h264:true,localCursor:1,adaptiveIdle:1,videoRepair:1});
+  assert.ok(capture.localCursor && capture.adaptiveIdle && transport.repair);
+  for(const n of [80,30,50])f.emit({...fixture,codec:'h264',timing:{presentUs:10,encodeUs:n}});
+  assert.ok(transport.allowRepair());
+  f.host.keep(f.peer,id,{frames:3,decodeP95Us:300});
+  const stats=f.host.sessions.get(id).stats.history[0];
+  assert.deepEqual([stats.encodeP50Us,stats.encodeP95Us,stats.decodeP95Us,stats.repairRequests],[50,80,300,1]);
+  f.deny();
+  assert.equal(transport.allowRepair(),false);
+  assert.equal(f.host.sessions.size,0);
+  f.allow();
+  assert.equal(transport.allowRepair(),false);
+});
+
+test('QUIC repairs a local reference loss at the bitrate floor after drain, not after revocation', async t => {
+  const f = fakeHost(), sent = [];
+  f.allow();
+  f.peer.quicConn = 1;
+  const transport = {queued:0,send:frame=>{sent.push(frame);return true;},close(){}};
+  f.service.quic = {video:()=>transport};
+  t.after(()=>f.host.closeAll());
+  const {id} = await f.host.open(f.peer,{quic:1,h264:true,maxFps:60,maxBitrate:20_000_000,resumeBitrate:500000});
+  const s = f.host.sessions.get(id);
+  assert.equal(s.sourceRate,500000);
+  assert.equal(s.adaptive.maximum,20_000_000);
+  const key = {...fixture,codec:'h264'}, delta = {...key,key:false};
+  f.emit(key);
+  await sleep(20);
+  s.keyAt=0;
+  transport.queued=40000;
+  f.emit(delta);
+  await sleep(275);
+  transport.queued=0;
+  f.emit(delta);
+  await Promise.resolve();
+  assert.equal(s.generation,2);
+  assert.deepEqual(sent,[key]);
+  f.emit(key);
+  await sleep(20);
+  f.emit(delta);
+  assert.deepEqual(sent,[key,key,delta]);
+  f.host.keep(f.peer,id,{frames:3,submitted:2,decoded:1,presented:1,extra:'discard'});
+  const sample=s.stats.history[0];
+  assert.equal(sample.encoded,5);
+  assert.equal(sample.blocked,1);
+  assert.equal(sample.waiting,1);
+  assert.equal(sample.admitted,3);
+  assert.equal(sample.presented,1);
+  assert.ok(!('extra' in sample));
+  for (let i=0;i<120;i++) f.host.keep(f.peer,id,{frames:0});
+  assert.equal(s.stats.history.length,120);
+  assert.equal(s.stats.history[0].encoded,0);
+  f.deny();
+  f.emit(delta);
+  await sleep(25); // permission must also be rechecked on a paced send
+  assert.equal(f.host.sessions.size,0);
+  transport.onSendDrop();
+  assert.equal(s.generation,2);
+});
+
+test('QUIC NVENC changes rate and cadence in place, sheds work before admission and repairs references', async t => {
+  const f = fakeHost(), sent = [], changes = [], skips = [];
+  f.allow();
+  f.peer.quicConn=1;
+  const transport={queued:0,send:frame=>{sent.push(frame);return true;},close(){}};
+  f.service.quic={video:()=>transport};
+  let emit;
+  f.service.options.videoSource=(_native,h264,output,_failure,options)=>{
+    assert.ok(h264 && options.rustCapture);
+    emit=output;
+    return {close(){},skip(count){skips.push(count);return true;},
+      reconfigure(...args){changes.push(args);return true;}};
+  };
+  t.after(()=>f.host.closeAll());
+  const {id}=await f.host.open(f.peer,{quic:1,h264:true,maxFps:60,maxBitrate:20_000_000});
+  const s=f.host.sessions.get(id), key={...fixture,codec:'h264'}, delta={...key,key:false};
+  emit(key);
+  transport.onVideoPressure();
+  s.adaptive.set(500_000); s.cadence.fps=24; s.updateSource(false);
+  transport.queued=20_000;
+  emit(delta);
+  transport.queued=40_000;
+  emit(delta);
+  transport.queued=0;
+  emit(delta);
+  assert.deepEqual(skips,[1,1,3]);
+  assert.deepEqual(changes,[[500_000,24,false],[500_000,24,true]]);
+  assert.deepEqual(sent,[key,delta]);
+  emit(key);
+  // Rejection of the IDR itself must not create an IDR-only feedback loop.
+  transport.onSendDrop('expiredNative');
+  assert.equal(changes.length,2);
+  emit(key);
+  s.adaptive.set(20_000_000); s.cadence.fps=60; s.updateSource(false);
+  assert.deepEqual(changes.at(-1),[20_000_000,60,false]);
+  transport.onSendDrop('expiredNative');
+  assert.equal(s.stats.interval.drops.expiredNative,2);
+  s.keyAt=0;
+  f.host.keep(f.peer,id,{needKey:true});
+  assert.deepEqual(changes.at(-1),[20_000_000,60,true]);
+  emit(delta); emit(key); emit(delta);
+  assert.deepEqual(sent,[key,delta,key,key,key,delta]);
+  assert.equal(s.generation,1);
+  f.deny(); emit(key);
+  assert.equal(f.host.sessions.size,0);
+  transport.onSendDrop('expiredNative');
+  transport.onVideoPressure();
+  assert.equal(skips.length,3);
+  assert.equal(changes.length,4);
+});
+
+test('a failed native capture falls back once to H.264 on the same QUIC session', async t=>{
+  const f=fakeHost(), sources=[];
+  f.allow();
+  f.peer.quicConn=1;
+  f.service.quic={video:()=>({queued:0,send:()=>true,close(){}})};
+  f.service.options.videoSource=(_native,h264,emit,fail,options)=>{
+    const source={h264,emit,fail,rust:options.rustCapture,close(){this.closed=true;}};
+    sources.push(source); return source;
+  };
+  t.after(()=>f.host.closeAll());
+  const {id}=await f.host.open(f.peer,{quic:1,h264:true});
+  const error=Object.assign(Error('driver unavailable'),{nativeCapture:true});
+  sources[0].fail(error); sources[0].fail(error);
+  await Promise.resolve();
+  assert.deepEqual(sources.map(s=>[s.h264,s.rust]),[[true,true],[true,false]]);
+  assert.ok(sources[0].closed && f.host.sessions.has(id));
+  sources[1].emit({...fixture,codec:'h264'});
+  assert.equal(f.host.sessions.get(id).coldEncoder,true);
+});
+
+test('a brief QUIC burst at each poll does not pin bitrate; continuous backlog still blocks probing', async t => {
+  for (const drains of [false,true]) {
+    const f = fakeHost();
+    f.allow();
+    f.peer.quicConn=1;
+    f.service.quic = {video:()=>({queued:20480,send:()=>true,close(){}})};
+    const {id} = await f.host.open(f.peer,{quic:1,h264:true,maxFps:60,maxBitrate:20_000_000,resumeBitrate:500000});
+    t.after(()=>f.host.closeAll());
+    const s=f.host.sessions.get(id);
+    s.adaptive.changedAt=-Infinity;
+    for (let i=0;i<8;i++) {
+      if (drains) s.rtc.queued=0;
+      f.emit({...fixture,codec:'h264'});
+      s.rtc.queued=20480;
+      f.host.keep(f.peer,id,{frames:20,presented:19,rttMs:10,delayMs:5,sampleAgeMs:20,stalledMs:20});
+    }
+    assert.equal(s.sourceRate,drains ? 800000 : 500000);
+  }
+});
+
 test('video host requires approval, rejects foreign keep/stop, and closes on revocation', async t => {
   const f = fakeHost(); t.after(() => f.host.closeAll());
   await assert.rejects(f.host.open(f.peer), /CONSENT/); assert.equal(f.host.sessions.size, 0);
@@ -214,6 +457,39 @@ test('viewer consumes latest frame without a history queue and stopping releases
   for (let i = 0; i < 20; i++) f.emit({ ...fixture, data: Buffer.from('frame-' + i) });
   await sleep(50); const latest = await viewer.next('target'); assert.equal(Buffer.from(latest.data, 'base64').toString(), 'frame-19');
   const pending = viewer.next('target'); const rejection = assert.rejects(pending, /关闭/); await viewer.close('target'); await rejection; assert.equal(f.closed, 1); assert.equal(f.host.sessions.size, 0);
+});
+
+test('QUIC parity is requested only for Android AVC with a capable native receiver', async () => {
+  const original = process.env.LANLINK_FFMPEG;
+  // No frames are supplied. Use an existing path to exercise the AVC offer.
+  process.env.LANLINK_FFMPEG = process.execPath;
+  try {
+    for (const [platform, videoParity, jpegOnly, expected] of [
+      ['android', 1, false, 1], ['android', undefined, false, undefined],
+      ['android', 1, true, undefined], ['win32', 1, false, undefined]
+    ]) {
+      let offer;
+      const peer = { info: { platform }, quicConn: 1, async request(method, args) {
+        if (method === 'videoOpen') {
+          offer = args;
+          return { id: 'stream', quic: args.quic };
+        }
+        return {};
+      } };
+      const quic = { info: { videoParity }, video: () => ({
+        manager: {}, next: () => new Promise(() => {}), close() {}
+      }) };
+      const viewer = new VideoViewer({ getPeer: () => peer, quic });
+      try {
+        await viewer.open('target', jpegOnly);
+        assert.ok(offer.quic);
+        assert.equal(offer.videoParity, expected);
+      } finally { await viewer.closeAll(); }
+    }
+  } finally {
+    if (original === undefined) delete process.env.LANLINK_FFMPEG;
+    else process.env.LANLINK_FFMPEG = original;
+  }
 });
 
 test('media lease expiry stops capture and stale negotiation cannot remain open', async t => {
@@ -323,6 +599,137 @@ test('Mac capture requires a complete IDR, monitors output after startup and sto
   controller.abort();
   cancelled.destroy();
   await done;
+});
+
+test('Mac pipe accepts fragmented versioned HEVC, cursor, timing and static refresh without changing AVC v1', async () => {
+  const input = new PassThrough(), abort = new AbortController();
+  const packet = Buffer.alloc(25);
+  packet.writeUInt32BE(21);
+  packet[4]=0x8f;
+  packet.writeUInt16BE(1920,5); packet.writeUInt16BE(1080,7);
+  packet.writeUInt32BE(110,9); packet.writeUInt32BE(1200,13);
+  packet.writeUInt16BE(27,17); packet.writeUInt16BE(94,19);
+  packet[21]=90; packet.set([1,2,3],22);
+  const frames=[];
+  const done = readMacFrames(input,abort.signal,(...args)=>{
+    frames.push(args);
+    if(frames.length===2)abort.abort();
+  },'mac');
+  input.write(Buffer.from([0,0,0,2,1,99]));
+  for (const b of packet) input.write(Buffer.from([b]));
+  await done;
+  assert.deepEqual(frames[0],[Buffer.from([99]),true]);
+  assert.deepEqual(frames[1],[Buffer.from([1,2,3]),true,1920,1080,
+    {presentUs:110,encodeUs:1200,cached:true,fps:90},{x:27,y:94},true]);
+});
+
+test('Mac TCP and QUIC separate pointer and HEVC metadata from compressed samples', async () => {
+  const key=randomBytes(32);
+  const frame={...fixture,codec:'h264',macFrames:true,hevc:true,cached:true,
+    cursor:{x:120,y:90,sw:640,sh:480}};
+  assert.deepEqual(unpackFrame(key,1,packFrame(key,1,frame).subarray(4)),frame);
+  const old={...fixture,codec:'h264'};
+  assert.deepEqual(unpackFrame(key,2,packFrame(key,2,old).subarray(4)),old);
+  const video=new QuicVideo({videos:new Map()},{},1,1);
+  const b=Buffer.alloc(24);
+  b.set([2,1,2,128,1,224,29,3]);
+  b.writeBigUInt64BE(100n,8);
+  [120,90,640,480].forEach((n,i)=>b.writeUInt16BE(n,16+i*2));
+  video.receive({sequence:1,data:Buffer.concat([b,frame.data])});
+  assert.deepEqual(await video.next(),frame);
+  video.close();
+});
+
+test('Mac direct decoder preserves references and asks for an IDR on backlog or stale data', () => {
+  let requests=0,now=0;
+  const feed=new MacDecodeFeed(()=>requests++,()=>now);
+  const delta={...fixture,codec:'h264',key:false}, key={...delta,key:true};
+  feed.push(delta);assert.equal(requests,1);
+  feed.push(key);feed.push(delta);
+  assert.equal(feed.shift(),key);assert.equal(feed.shift(),delta);
+  for(let i=0;i<9;i++)feed.push(delta);
+  assert.equal(feed.queue.frames.length,0);
+  assert.equal(requests,2);
+  feed.push(key);now=151;
+  assert.equal(feed.shift(),null);assert.equal(requests,3);
+  feed.push(key);assert.equal(feed.shift(),key);
+  feed.decoded(1800);feed.decoded(1500);
+  assert.deepEqual(feed.report(),{decoded:2,decodeP95Us:1800});
+  assert.deepEqual(feed.report(),{});
+});
+
+test('Mac live 60 -> 30 -> 60 after two pressure reports leaves capture running, same IDR and skip path',async t=>{
+  const f=fakeHost(), commands=[];
+  let emit;
+  f.allow();
+  f.service.native.capabilities={width:1920,height:1080};
+  f.service.options.videoSource=(_n,_h,send)=>{
+    emit=send;
+    return {close(){}, command:()=>true,...macCaptureCommands(words=>{commands.push(words);return true;},60,0)};
+  };
+  t.after(()=>f.host.closeAll());
+  const info=await f.host.open(f.peer,{h264:true,maxFps:60,maxBitrate:30e6});
+  const client=await connectVideo('127.0.0.1',info);
+  t.after(()=>client.socket.destroy());
+  const s=f.host.sessions.get(info.id);
+  const picture={...fixture,codec:'h264'};
+  emit({...picture,timing:{presentUs:70,encodeUs:1400}});
+  assert.deepEqual(await client.next(),picture);
+  let ms=100000;
+  s.cadence.now=s.adaptive.now=()=>ms;
+  for(const delayMs of [95,95,10,10,10,10,10,10]){
+    ms+=1000;
+    f.host.keep(f.peer,info.id,{rttMs:12,delayMs,stalledMs:16,sampleAgeMs:16,frames:s.sourceFps,needKey:false});
+  }
+  assert.equal(s.generation,1);
+  assert.equal(s.sourceFps,60);
+  assert.deepEqual(commands.flat().filter(n=>n>=0x80000000),[0x8000001e,0x8000003c]);
+  assert.equal(s.stats.history[0].encodeP95Us,1400);
+  s.source.skip(10);
+  s.updateSource(true);
+  assert.deepEqual(commands.slice(-2),[[0x81000003],[18e6,0]]);
+  assert.equal(s.generation,1);
+  const fast=macCaptureCommands(words=>{commands.push(words);return true;},60,120);
+  fast.changeMac(12e6,60,false);
+  fast.changeMac(10e6,60,false);
+  assert.deepEqual(commands.slice(-2),[[12e6,0x80000078],[10e6,0x8000003c]]);
+});
+
+test('Mac retries a missing forced IDR without restarting capture or flooding the encoder', async t => {
+  const f = fakeHost(), commands = [];
+  f.allow();
+  const source = f.service.options.videoSource;
+  f.service.options.videoSource = (...args) => ({
+    ...source(...args), command: () => true,
+    ...macCaptureCommands(words => { commands.push(words); return true; }, 60, 0)
+  });
+  t.after(() => f.host.closeAll());
+  const info = await f.host.open(f.peer, {h264:true, maxFps:60, maxBitrate:30e6});
+  const client = await connectVideo('127.0.0.1', info);
+  t.after(() => client.socket.destroy());
+  const key = {...fixture, codec:'h264'};
+  f.emit(key);
+  assert.deepEqual(await client.next(), key);
+  const session = f.host.sessions.get(info.id);
+  const request = () => f.host.keep(f.peer, info.id, {needKey:true});
+  session.keyAt = 0;
+  request();
+  request();
+  assert.deepEqual(commands, [[12e6, 0]]);
+  // The bridge accepted the word, but VT never produced the corresponding IDR.
+  f.emit({...fixture, codec:'h264', key:false});
+  session.adaptive.set(8e6);
+  request();
+  assert.deepEqual(commands, [[12e6, 0], [8e6]], 'allow a rate change while waiting for the IDR');
+  session.keyAt = Date.now() - 980;
+  request();
+  request();
+  assert.deepEqual(commands, [[12e6, 0], [8e6], [8e6, 0]]);
+  assert.equal(session.generation, 1);
+  assert.equal(session.stats.interval.waiting, 1);
+  f.emit(key);
+  assert.deepEqual(await client.next(), key);
+  assert.equal(session.requestedKey, false);
 });
 
 test('VideoToolbox keeps a 1920-wide source running across 16 Mbps and requests a replacement IDR after TCP drains', async t => {

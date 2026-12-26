@@ -3,9 +3,11 @@ package com.lanlink.app;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -586,9 +588,18 @@ public final class AppUpdater {
     return fallback;
   }
 
+  static boolean hasMainActivity(PackageInfo candidate) {
+    if (candidate.applicationInfo == null || !candidate.applicationInfo.enabled ||
+        candidate.applicationInfo.icon == 0 || candidate.activities == null) return false;
+    for (ActivityInfo info : candidate.activities) {
+      if (MainActivity.class.getName().equals(info.name) && info.enabled && info.exported) return true;
+    }
+    return false;
+  }
+
   private PackageInfo validateApk(File file, String expectedVersion) throws Exception {
     PackageInfo candidate = app.getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(),
-        PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_ACTIVITIES);
     PackageInfo current = installed();
     if (candidate == null || candidate.signingInfo == null || !current.packageName.equals(candidate.packageName))
       throw new IncompatibleApk("更新包无效");
@@ -598,6 +609,7 @@ public final class AppUpdater {
       throw new IncompatibleApk("此更新与当前版本或设备不兼容");
     if (!compatibleSigners(current.signingInfo, candidate.signingInfo))
       throw new SigningMismatch();
+    if (!hasMainActivity(candidate)) throw new IncompatibleApk("更新包缺少可用的主界面或图标，已取消安装");
     return candidate;
   }
 
@@ -679,6 +691,26 @@ public final class AppUpdater {
 
   public static final class InstallResultReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent result) { get(context).installResult(result); }
+  }
+
+  // Self-replacement can kill the installer process before its session callback.
+  // Ask launchers to refresh the same component without ever disabling it or
+  // overriding a disabled component. Leave the manifest default in effect.
+  public static final class ReplacedReceiver extends BroadcastReceiver {
+    @Override public void onReceive(Context context, Intent intent) {
+      if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
+      PackageManager pm = context.getPackageManager();
+      ComponentName main = new ComponentName(context, MainActivity.class);
+      try {
+        if (pm.getComponentEnabledSetting(main) != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) return;
+        ActivityInfo info = pm.getActivityInfo(main, 0);
+        if (!info.enabled || !info.exported || !info.applicationInfo.enabled) return;
+        pm.setComponentEnabledSetting(main, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
+        pm.setComponentEnabledSetting(main, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP);
+      } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+        Log.w(TAG, "Unable to refresh launcher after replacement", e);
+      }
+    }
   }
 
   private void installResult(Intent result) {

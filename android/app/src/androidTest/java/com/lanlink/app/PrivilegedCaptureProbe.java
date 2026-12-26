@@ -14,7 +14,7 @@ final class PrivilegedCaptureProbe {
       AtomicBoolean key = new AtomicBoolean(), failed = new AtomicBoolean();
       VideoSource source = service.startVideoEncoder(new VideoEncoder.Output() {
         public void frame(VideoWire.Frame frame) {
-          if (!frame.h264 || frame.width < 100 || frame.height < 100 || frame.data.length == 0)
+          if (!frame.h264 || frame.width < 100 || frame.height < 100 || frame.length == 0)
             failed.set(true);
           if (frame.key) key.set(true);
           frames.countDown();

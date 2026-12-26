@@ -32,8 +32,20 @@ function seqBytes(seq) { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(se
 export function packFrame(key, seq, frame) {
   if (!Buffer.isBuffer(frame.data) || frame.data.length > MAX_VIDEO - 64 || !['jpeg', 'h264', 'ping', 'pcm'].includes(frame.codec) || frame.codec === 'pcm' && frame.data.length !== PCM_PACKET_BYTES || frame.width < 1 || frame.height < 1 || frame.width > 4096 || frame.height > 4096 || frame.width * frame.height > 8388608) throw Error('媒体帧无效');
   const header = Buffer.alloc(14); header[0] = frame.codec === 'pcm' ? 4 : frame.codec === 'ping' ? 3 : frame.codec === 'h264' ? 2 : 1; header[1] = frame.key ? 1 : 0; header.writeUInt16BE(frame.width, 2); header.writeUInt16BE(frame.height, 4); header.writeBigUInt64BE(BigInt(Math.floor(frame.time ?? Date.now())), 6);
+  // Extension flags are emitted only to viewers that negotiated macFrames.
+  let data = frame.data;
+  if (frame.codec === 'h264' && frame.macFrames) {
+    header[1] |= 16 | (frame.cached ? 8 : 0) | (frame.hevc ? 4 : 0);
+    if (frame.cursor) {
+      header[1] |= 2;
+      const pos = Buffer.alloc(4);
+      pos.writeUInt16BE(frame.cursor.x);
+      pos.writeUInt16BE(frame.cursor.y, 2);
+      data = Buffer.concat([pos,data]);
+    }
+  }
   const sequence = seqBytes(seq), c = createCipheriv('aes-256-gcm', key, nonce(seq)); c.setAAD(Buffer.concat([Buffer.from('lanlink-video-v1'), sequence]));
-  const body = Buffer.concat([sequence, c.update(Buffer.concat([header, frame.data])), c.final(), c.getAuthTag()]);
+  const body = Buffer.concat([sequence, c.update(Buffer.concat([header, data])), c.final(), c.getAuthTag()]);
   const size = Buffer.alloc(4); size.writeUInt32BE(body.length); return Buffer.concat([size, body]);
 }
 export function unpackFrame(key, seq, body) {
@@ -42,6 +54,19 @@ export function unpackFrame(key, seq, body) {
   const plain = Buffer.concat([c.update(body.subarray(8, -16)), c.final()]);
   const frame = { codec: plain[0] === 4 ? 'pcm' : plain[0] === 3 ? 'ping' : plain[0] === 2 ? 'h264' : plain[0] === 1 ? 'jpeg' : '', key: plain[1] === 1, width: plain.readUInt16BE(2), height: plain.readUInt16BE(4), time: Number(plain.readBigUInt64BE(6)), data: plain.subarray(14) };
   if (!frame.codec || frame.codec === 'pcm' && frame.data.length !== PCM_PACKET_BYTES || frame.width < 1 || frame.height < 1 || frame.width > 4096 || frame.height > 4096 || frame.width * frame.height > 8388608) throw Error('媒体尺寸无效');
+  if (frame.codec === 'h264' && (plain[1] & 16)) {
+    frame.key = !!(plain[1] & 1);
+    frame.macFrames = true;
+    frame.cached = !!(plain[1] & 8);
+    frame.hevc = !!(plain[1] & 4);
+    if (plain[1] & 2) {
+      if (frame.data.length <= 4) throw Error('Mac 光标数据不完整');
+      const x = frame.data.readUInt16BE(0), y = frame.data.readUInt16BE(2);
+      if (x >= frame.width || y >= frame.height) throw Error('Mac 光标位置无效');
+      frame.cursor = {x,y,sw:frame.width,sh:frame.height};
+      frame.data = frame.data.subarray(4);
+    }
+  }
   return frame;
 }
 export async function serverHandshake(socket, secret, retainReader=false) {

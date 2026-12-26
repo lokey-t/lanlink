@@ -30,7 +30,14 @@ final class VideoCodecProbe {
     if (closes.get() != 1) throw new AssertionError("A failed keepalive must still disconnect video");
   }
 
+  // Headless emulator probe, no app install, capture or paired device required.
+  public static void main(String[] args) throws Exception {
+    quicRecovery();
+    System.out.println("PASS: QUIC reordering, cursor metadata, key recovery and cadence");
+  }
+
   static void quicRecovery() throws Exception {
+    windowsRecovery();
     QuicVideo alternating = new QuicVideo(null, 1, 4);
     for(int i=0;i<6;i++){
       if(alternating.stalled(60,60,false) || alternating.stalled(12,12,false))
@@ -43,6 +50,21 @@ final class VideoCodecProbe {
       if(alternating.stalled(12,12,false)!=(i==2))
         throw new AssertionError("Alternating reference loss should recover over TCP");
     }
+    QuicVideo ordered = new QuicVideo(null,1,17);
+    for (int seq : new int[]{1,3,2,4}) {
+      byte[] data=java.nio.ByteBuffer.allocate(25).put((byte)2).put((byte)(seq==1?1:0))
+          .putShort((short)320).putShort((short)240).putShort((short)0x503).putLong(0)
+          .putShort((short)20).putShort((short)65).putShort((short)1920).putShort((short)1080)
+          .put((byte)seq).array();
+      ordered.receive(Wire.obj("sequence",seq,"bytes",data));
+    }
+    if(ordered.reordered!=1 || ordered.frames.size()!=4 || ordered.needsKey())throw new AssertionError("reordering");
+    for(int i=1;i<=4;i++) {
+      VideoWire.Frame frame=ordered.next();
+      if(!frame.hevc || frame.pointer==0 || frame.length!=1 || frame.data[frame.offset]!=i)
+        throw new AssertionError("video extension or frame order");
+    }
+    ordered.close();
     QuicVideo startup = new QuicVideo(null, 1, 3);
     byte[] delta=java.nio.ByteBuffer.allocate(17).put((byte)2).put((byte)0)
         .putShort((short)320).putShort((short)240).array();
@@ -61,6 +83,8 @@ final class VideoCodecProbe {
       if(!stream.next().key)throw new AssertionError("key missing");
       packet[1]=0;
       stream.receive(Wire.obj("sequence",i*3+2,"data",QuicManager.encode(packet)));
+      if(stream.needsKey()||!stream.frames.isEmpty())throw new AssertionError("gap did not wait");
+      stream.expireGap(i*3+2);
       if(!stream.needsKey()||!stream.frames.isEmpty())throw new AssertionError("gap accepted");
       if(stream.stalled(1,1,stream.needsKey())!=(i==1))throw new AssertionError("lost chain recovery");
     }
@@ -73,6 +97,101 @@ final class VideoCodecProbe {
       throw new AssertionError("Idle Mac refresh changed route");
     if(stream.stalled(1,1,true)||!stream.stalled(1,1,true))
       throw new AssertionError("Mac loss did not recover");
+  }
+
+  private static void windowsRecovery() {
+    WindowsVideoRecovery sparse = new WindowsVideoRecovery(0,0,0);
+    WindowsVideoRecovery decode = new WindowsVideoRecovery(0,0,0);
+    WindowsVideoRecovery quiet = new WindowsVideoRecovery(0,0,0);
+    for (int i=1; i<=6; i++) {
+      int rare = (i+1)/2;
+      WindowsVideoRecovery.Action expected = i==3 ? WindowsVideoRecovery.Action.KEY :
+          i==6 ? WindowsVideoRecovery.Action.REOPEN : WindowsVideoRecovery.Action.NONE;
+      if (sparse.poll(i*1000,rare,rare,rare) != expected)
+        throw new AssertionError("Alternating 1/0 did not repair at "+i);
+      if (decode.poll(i*1000,i*30,rare,rare) != (i==3 ? WindowsVideoRecovery.Action.DECODER : expected))
+        throw new AssertionError("Sparse decoder output at "+i);
+    }
+    if (quiet.poll(1500,0,0,0) != WindowsVideoRecovery.Action.KEY ||
+        quiet.poll(2500,25,24,23) != WindowsVideoRecovery.Action.NONE ||
+        quiet.poll(5000,90,88,85) != WindowsVideoRecovery.Action.NONE)
+      throw new AssertionError("Heartbeat recovery must cancel reopening after progress");
+    AdaptiveVideo.Feedback feedback = new AdaptiveVideo.Feedback();
+    VideoWire.Frame frame = new VideoWire.Frame(new byte[1],320,240,true,true);
+    for (int i=1; i<=3600; i++) {
+      frame.queuedAt = 1000L*i;
+      frame.time = 1700000000000L + frame.queuedAt - i/20;
+      feedback.receive(frame);
+      if (feedback.report().optLong("delayMs") > 2) throw new AssertionError("Accumulating clock drift");
+    }
+  }
+
+  // Use the real Wire -> QuicManager -> VideoPlayer path. The isolated peer
+  // has no TCP connection, so a media fallback cannot accidentally pass.
+  private static String soak(Instrumentation test, Activity activity, Bundle args,
+                             TextureView view, ImageView image, TextView status) throws Exception {
+    LinkService running = LinkService.instance;
+    LinkService isolated = new LinkService();
+    isolated.token = running.token;
+    isolated.group = running.group;
+    QuicManager manager = isolated.quic;
+    Wire peer = new Wire(new Socket(),Wire.obj(),Wire.parseToken(isolated.token),AuxIsolationProbe.IDLE);
+    peer.connected=true;
+    peer.id=java.util.UUID.randomUUID().toString();
+    peer.info=Wire.obj("platform","win32","capabilities",Wire.obj("quic",1));
+    isolated.peers.put(peer.id,peer);
+    VideoPlayer[] player = new VideoPlayer[1];
+    try {
+      manager.nativeEngine = new QuicNative(new java.io.File(activity.getCacheDir(),"recovery-probe"));
+      manager.enabled = true;
+      manager.nativeEngine.listener = manager.nativeListener;
+      long conn = manager.nativeEngine.call("connect",Wire.obj("address","10.0.2.2:"+args.getString("videoPort"),
+          "owner",java.util.UUID.randomUUID().toString(),"ticket",args.getString("videoKey"),
+          "fingerprint",args.getString("fingerprint"),"timeout",5000)).getLong("conn");
+      manager.bind(peer,conn);
+      test.runOnMainSync(() -> {
+        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        player[0] = new VideoPlayer(peer,view,image,status);
+        player[0].start();
+      });
+      VideoPlayer p = player[0];
+      String last = null;
+      int channels = 0, stalls = 0, longest = 0, lowAfterRepair = 0;
+      long before = 0;
+      int seconds = Integer.parseInt(args.getString("videoSeconds"));
+      for (int i=1;i<=seconds;i++) {
+        Thread.sleep(1000);
+        String current = p.session;
+        if (current!=null && !current.equals(last)) { last=current; channels++; }
+        long frames = p.renderedFrames;
+        long count = frames-before;
+        before=frames;
+        stalls = count<=1 ? stalls+1 : 0;
+        longest = Math.max(stalls,longest);
+        if (channels>=2 && count<=1) lowAfterRepair++;
+        String failure = p.closed ? "player closed" : p.connection!=null ? "unexpected TCP" :
+            peer.quicConn!=conn ? "QUIC connection changed" : stalls>12 ? "display stalled" : null;
+        if (failure!=null)
+          throw new AssertionError(failure+" at "+i+"s, displayed="+frames+" codec="+p.codecLabel+
+              " stalls="+stalls+" starts="+p.decoderStarts+" inputTimeouts="+p.inputTimeouts+
+              " submitted="+p.submittedFrames+" decoded="+p.decodedFrames+" channels="+channels);
+        if (i%30==0 || count<=1)
+          android.util.Log.i("LanLinkSoak","seconds="+i+" displayed="+frames+" fps="+count+" target="+p.bitrate+" channels="+channels);
+      }
+      if (channels < 2 || before < seconds*10L || stalls>0 || !(p.rtc instanceof QuicVideo))
+        throw new AssertionError("Expected channel replacement and sustained playback, channels="+channels+" displayed="+before);
+      return "PASS: "+seconds+"s, QUIC channels="+channels+", displayed="+before+
+          ", longest <=1 fps run="+longest+"s, low after repair="+lowAfterRepair+
+          ", starts="+p.decoderStarts+", inputTimeouts="+p.inputTimeouts+", final target="+p.bitrate;
+    } finally {
+      if (player[0]!=null) {
+        player[0].close();
+        for (int i=0;i<50 && player[0].session!=null;i++) Thread.sleep(20);
+      }
+      isolated.peers.remove(peer.id);
+      manager.close();
+      peer.close();
+    }
   }
 
   static String run(Instrumentation test, Activity activity, Bundle args) throws Exception {
@@ -95,6 +214,7 @@ final class VideoCodecProbe {
         });
     long end = System.currentTimeMillis() + 5000;
     while (!view[0].isAvailable() && System.currentTimeMillis() < end) Thread.sleep(30);
+    if (args.containsKey("videoSeconds")) return soak(test,activity,args,view[0],image[0],status[0]);
     test.runOnMainSync(() -> {
       Wire peer = new Wire(new Socket(), Wire.obj(), new byte[32], null);
       player[0] = new VideoPlayer(peer, view[0], image[0], status[0]);

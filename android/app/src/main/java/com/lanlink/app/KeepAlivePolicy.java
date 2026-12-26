@@ -20,10 +20,6 @@ final class KeepAlivePolicy {
     return currentBoot>0 && observedBoot==currentBoot-1;
   }
 
-  static boolean bootVerified(boolean requested, int observedBoot, int currentBoot) {
-    return requested && currentBoot >= 0 && observedBoot == currentBoot;
-  }
-
   static String status(String platform, Map<String,?> checks) {
     if (PermissionPolicy.desktop(platform)) return "保活已完成";
     if (!"android".equals(platform) || checks == null) return "保活状态未知";

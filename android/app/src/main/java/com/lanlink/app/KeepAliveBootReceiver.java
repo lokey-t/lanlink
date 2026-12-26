@@ -29,12 +29,11 @@ public final class KeepAliveBootReceiver extends BroadcastReceiver {
     try {
       int boot=Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
       if (!KeepAlivePolicy.previousShutdown(prefs.getInt(KeepAlive.SHUTDOWN_BOOT,-1),boot)) return;
-      if (!KeepAlivePolicy.bootAllowed(true, prefs.getBoolean(KeepAlive.BOOT, true),
+      if (!KeepAlivePolicy.bootAllowed(true, prefs.getBoolean(KeepAlive.LEGACY_BOOT, true),
           prefs.getBoolean(KeepAlive.STOPPED, false), userExit(context, prefs.getLong(KeepAlive.OPENED, 0)))) return;
       context.startForegroundService(new Intent(context, LinkService.class).setAction(Intent.ACTION_BOOT_COMPLETED));
     } catch (RuntimeException restricted) {
-      // Some manufacturers restrict startup. Leave verification pending and do not retry.
-      prefs.edit().remove(KeepAlive.VERIFIED).apply();
+      // Some manufacturers restrict startup. Wait for the user to reopen the app.
     }
   }
 }

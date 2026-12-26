@@ -26,6 +26,7 @@ public final class Wire implements AutoCloseable {
   volatile JSONObject peerLayoutVersion;
   /** Bluetooth devices this computer currently reports as connected to its own radio. */
   volatile java.util.Set<String> externalConnected = java.util.Collections.emptySet();
+  volatile long lastRecorded;
   public volatile long lastSeen = System.currentTimeMillis();
   public volatile boolean connected;
   public volatile String failure;

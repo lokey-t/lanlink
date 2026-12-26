@@ -241,6 +241,11 @@ public final class PermissionFlowTest extends Instrumentation {
         finish(Activity.RESULT_OK, result);
         return;
       }
+      if (options != null && options.containsKey("videoBuffers")) {
+        result.putString("stream", VideoBufferProbe.loopback(activity) + "\n");
+        finish(Activity.RESULT_OK, result);
+        return;
+      }
       if (options != null && options.containsKey("videoPort")) {
         result.putString("stream", VideoCodecProbe.run(this, activity, options) + "\n");
         finish(Activity.RESULT_OK, result);

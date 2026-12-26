@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoHost, VideoViewer, captureVideo } from '../src/video.js';
+import { VideoHost, VideoViewer, captureVideo, syntheticRustCapture } from '../src/video.js';
 
 test('owned codec workers stop even when SIGTERM is ignored; repeated close shares completion', { timeout: 5000 }, async t => {
   const child = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});process.stdin.resume();setInterval(()=>{},100);process.stdout.write('ready');"], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -24,6 +24,100 @@ test('owned codec workers stop even when SIGTERM is ignored; repeated close shar
 });
 
 const ffmpeg = process.env.LANLINK_FFMPEG || path.resolve('.tools/video-macos-dist/bin/ffmpeg');
+test('DXVA worker shares bounded D3D9 textures with a second device without a BGRA readback', {
+  skip: process.platform!=='win32' || process.env.LANLINK_DIRECT_TEST!=='1', timeout:12000
+},async t=>{
+  const koffi=createRequire(import.meta.url)('koffi');
+  const api=koffi.load(process.env.LANLINK_TEST_CORE || path.resolve('native/core/target/release/lanlink_core.dll'));
+  const open=api.func('void *ll_surface_open(void *, void *, uint32_t, uint32_t)');
+  const shared=api.func('void *ll_surface_shared(void *,uint32_t)');
+  const close=api.func('void ll_surface_close(void *)');
+  const hwnd=koffi.load('user32.dll').func('void *GetDesktopWindow()')();
+  const pixels=Buffer.alloc(1920*1080*4);
+  const adapter=open(hwnd,pixels,1920,1080);
+  assert.ok(adapter);
+  t.after(()=>close(adapter));
+  const done=Promise.withResolvers(), held=[], seen=new Set();
+  let received=0;
+  const decoder=createDecoder(ffmpeg,frame=>{
+    assert.ok(frame.texture && shared(adapter,frame.texture));
+    assert.ok(!held.some(f=>f.texture===frame.texture));
+    seen.add(frame.texture);
+    held.push(frame);
+    if(held.length>2)held.shift().release();
+    if(++received===45)done.resolve();
+  },done.reject,{width:1920,height:1080,direct:true,borrow:true});
+  t.after(()=>decoder.close());
+  assert.ok(decoder.direct);
+  const source=syntheticRustCapture(1920,1080,frame=>decoder.push(frame),done.reject,
+      {targetFps:60,bitrate:12_000_000});
+  t.after(()=>source.close());
+  await done.promise;
+  assert.ok(seen.size>=3 && seen.size<=4);
+  assert.ok(!pixels.some(x=>x));
+});
+
+test('Rust NVENC HEVC at 120 and 90 Hz reports encode timing and decodable IDRs', {
+  skip: process.platform!=='win32' || process.env.LANLINK_NVENC_TEST!=='1' || !existsSync(ffmpeg), timeout:15000,
+},async t=>{
+  for(const fastHz of [120,90]){
+    const frames=[], done=Promise.withResolvers();
+    const worker=syntheticRustCapture(1920,1080,frame=>{
+      frames.push(frame);
+      if(frames.length===8)worker.skip(2);
+      if(frames.length===18)worker.reconfigure(12_000_000,60,true);
+      if(frames.length===40)done.resolve();
+    },done.reject,{bitrate:12_000_000,targetFps:60,fastHz,hevc:true});
+    t.after(()=>worker.close());
+    await done.promise;
+    await worker.close();
+    assert.ok(frames.every(f=>f.hevc && f.captureFps===fastHz && f.timing.encodeUs>0));
+    assert.ok(frames[0].key && frames.slice(18).some(f=>f.key));
+    const result=spawnSync(ffmpeg,['-loglevel','error','-xerror','-f','hevc','-i','pipe:0','-f','framecrc','pipe:1'],
+      {input:Buffer.concat(frames.map(f=>f.data)),windowsHide:true,timeout:3500});
+    assert.equal(result.status,0,String(result.stderr));
+    assert.equal(String(result.stdout).match(/^0,/gm)?.length,frames.length);
+  }
+});
+
+test('Rust NVENC skips before encoding, resizes online and supplies decodable recovery IDRs', {
+  skip: process.platform!=='win32' || process.env.LANLINK_NVENC_TEST!=='1', timeout:15000,
+}, async t=>{
+  const pictures=[], times=[], done=Promise.withResolvers();
+  const worker=syntheticRustCapture(2560,1440,frame=>{
+    pictures.push(frame);
+    times.push(performance.now());
+    switch (pictures.length) {
+      case 12: worker.skip(3); break;
+      case 24: worker.reconfigure(500_000,24,false); break;
+      case 45: worker.reconfigure(20_000_000,60,false); break;
+      case 60: worker.reconfigure(20_000_000,60,true); break;
+      case 72: done.resolve(); break;
+    }
+  },done.reject,{maxSide:2560,bitrate:12_000_000,targetFps:60});
+  t.after(()=>worker.close());
+  await done.promise;
+  await worker.close();
+  const gap=Math.max(...times.slice(12,16).map((at,i)=>at-times[11+i]));
+  assert.ok(gap>=45 && gap<300,`unexpected three-frame skip ${gap}ms`);
+  assert.ok(times[44]-times[25]>800,'low bitrate must reduce capture cadence');
+  assert.ok(times[71]-times[48]<600,'60 fps must recover');
+  const changes=pictures.filter((p,i)=>p.width!==pictures[i-1]?.width);
+  assert.deepEqual(changes.map(p=>[p.width,p.height,p.key]),
+    [[1920,1080,true],[640,360,true],[2560,1440,true]]);
+  assert.ok(pictures.slice(60,63).some(frame=>frame.key),'missing requested IDR');
+  for(const [index,frame] of pictures.entries()) {
+    if (!frame.key) continue;
+    const end=pictures.findIndex((p,i)=>i>index && p.key);
+    const gop=pictures.slice(index,end<0?undefined:end);
+    const decoded=spawnSync(ffmpeg,['-loglevel','error','-xerror','-f','h264','-i','pipe:0','-f','framecrc','pipe:1'],
+      {input:Buffer.concat(gop.map(p=>p.data)),windowsHide:true,timeout:4000});
+    assert.equal(decoded.status,0,String(decoded.stderr));
+    assert.ok(String(decoded.stdout).includes(`${frame.width}x${frame.height}`));
+    assert.equal(String(decoded.stdout).split('\n').filter(line=>/^0,/.test(line)).length,gop.length);
+  }
+});
+
 test('length-delimited AVC emits every picture without waiting for the next AUD', {
   skip: !existsSync(ffmpeg), timeout: 5000,
 }, t => {

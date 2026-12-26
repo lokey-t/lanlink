@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 export async function buildInfo(root){
-  const inputs=['package.json','package-lock.json','src','desktop','scripts','native/macos','native/windows','native/quic/src','native/quic/Cargo.toml','native/quic/Cargo.lock','android/app/build.gradle','android/build.gradle','android/settings.gradle','android/gradle.properties','android/app/src/main','android/gradle','vendor','assets/icons'];
+  const inputs=['package.json','package-lock.json','src','desktop','scripts','native/macos','native/windows','native/core/build.rs','native/quic/src','native/quic/Cargo.toml','native/quic/Cargo.lock','android/app/build.gradle','android/build.gradle','android/settings.gradle','android/gradle.properties','android/app/src/main','android/gradle','vendor','assets/icons'];
   inputs.push(...['Cargo.toml','Cargo.lock','mic.h','src','macos','windows'].map(name=>'native/virtual-mic/'+name));
   for(const crate of ['audio-engine','core']){
     inputs.push(...['Cargo.toml','Cargo.lock','src'].map(name=>'native/'+crate+'/'+name));

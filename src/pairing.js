@@ -8,6 +8,12 @@ import { parseToken } from './identity.js';
 
 export const PAIR_PORT = 45833, CODE_LIFETIME = 60000;
 const LEASE = 15000;
+const pairingFailure = /^(?:组|设备公钥|每个组|当前组|该组|离线成员|对方版本|配对超时|配对数据|配对连接|尝试过于频繁|成员证明)/;
+function validateProposal(group, member) {
+  if (!group || !/^[a-f0-9]{24}$/.test(group.id) || !Number.isSafeInteger(group.revision) ||
+      !group.members || Object.keys(group.members).length > 16 || group.members[member.id]?.key !== member.key)
+    throw Error('组公钥信息无效');
+}
 const validId = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
 export function broadcasts() {
   const result = new Set(['255.255.255.255', '127.0.0.1']);
@@ -21,12 +27,20 @@ export function broadcasts() {
 // Bounded newline channel. Each socket only handles one ephemeral handshake.
 function channel(socket, onMessage, onError = () => {}) {
   let buffer = ''; socket.setEncoding('utf8'); socket.setNoDelay(true);
-  const timer = setTimeout(() => socket.destroy(), 6000);
+  let processing = Promise.resolve();
+  const timer = setTimeout(() => socket.destroy(Error('配对超时，请重试')), 12000);
   socket.on('error', () => {}); socket.on('close', () => clearTimeout(timer));
   socket.on('data', data => {
     try {
       buffer += data; if (buffer.length > 8000000) throw new Error('Oversize');
-      let i; while ((i = buffer.indexOf('\n')) >= 0 && !socket.destroyed) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 1); Promise.resolve(onMessage(JSON.parse(raw))).catch(error => { onError(error); socket.destroy(); }); }
+      let i; while ((i = buffer.indexOf('\n')) >= 0 && !socket.destroyed) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 1); const message = JSON.parse(raw);
+        processing = processing.then(() => {
+          if (!socket.destroyed && !socket.writableEnded) return onMessage(message);
+        }).catch(error => {
+          onError(error);
+          if (!socket.destroyed && !socket.writableEnded && pairingFailure.test(error.message)) socket.end(JSON.stringify({ error: error.message }) + '\n');
+          else socket.destroy();
+        }); }
     } catch { socket.destroy(); }
   });
   return value => socket.write(JSON.stringify(value) + '\n');
@@ -63,14 +77,32 @@ export class Pairing {
   accept(socket) {
     if (!this.current() || this.sockets.size >= 8) { socket.destroy(); return; }
     this.sockets.add(socket); socket.on('close', () => this.sockets.delete(socket));
+    let staged, preview, prepared = false;
     let session, invite, reverse = false, pendingGroup, pendingRevision, applying = false;
     const send = channel(socket, async m => {
       if (applying) { socket.destroy(); return; }
+      if (staged) {
+        const ready = unseal(session.key, 6, m.body);
+        if (m.kind !== 'ready' || ready.id !== staged.group.id || ready.revision !== staged.group.revision) throw Error('配对握手失败');
+        applying = true;
+        await pendingGroup.enqueue(staged.commit);
+        send({ kind: 'joined', proof: session.serverProof, body: seal(session.key, 0, { token: this.service.config.token, port: this.service.port, group: pendingGroup.export() }) });
+        socket.end(); return;
+      }
       if (pendingGroup) {
+        if (prepared && !preview) {
+          if (m.kind !== 'prepare') throw Error('配对握手失败');
+          const plan = unseal(session.key, 5, m.body);
+          preview = plan.group;
+          for (const member of Object.values(pendingGroup.data.members)) validateProposal(preview, member);
+          pendingGroup.preflight(preview, plan.migrations || {});
+          send({ kind: 'ready', body: seal(session.key, 6, { id: preview.id, revision: preview.revision }) });
+          return;
+        }
         if (m.kind !== 'merge') throw Error('配对握手失败');
         applying = true;
         const result = unseal(session.key, 3, m.body), group = this.service.group;
-        if (group !== pendingGroup || group.data.revision !== pendingRevision) throw Error('组已发生变化，请重新配对');
+        if ((preview && (result.group.id !== preview.id || result.group.revision !== preview.revision)) || group !== pendingGroup || group.data.revision !== pendingRevision) throw Error('组已发生变化，请重新配对');
         if (Object.values(group.data.members).some(member => result.group?.members?.[member.id]?.key !== member.key)) throw Error('组公钥信息无效');
         // Keep only this authenticated exchange alive while the group transition revokes invitations.
         this.sockets.delete(socket);
@@ -87,9 +119,10 @@ export class Pairing {
         if (this.attempts.length >= 10) { send({ error: '尝试过于频繁，请稍后重试' }); socket.end(); return; }
         this.attempts.push(this.now()); invite = this.invite;
         session = serverStart(invite.code, invite.salt, invite.id, m.A);
+        prepared = m.prepare === true && !!this.service.group?.prepareAdmission;
         reverse = m.retainGroup === true && m.group !== this.service.group?.data.id;
         if (reverse && !this.service.group) { send({ error: '对方版本不支持保留原组，请升级或让新设备输入原组配对码' }); socket.end(); return; }
-        send({ kind: 'challenge', id: invite.id, salt: invite.salt, B: session.B, retainGroup: reverse || m.group === this.service.group?.data.id }); return;
+        send({ kind: 'challenge', id: invite.id, salt: invite.salt, B: session.B, prepare: prepared, retainGroup: reverse || m.group === this.service.group?.data.id }); return;
       }
       if (invite !== this.invite || m.kind !== 'proof' || !equal(m.proof, session.clientProof)) { socket.destroy(); return; }
       // Consume this code before releasing the encrypted account credential.
@@ -97,6 +130,13 @@ export class Pairing {
       if (reverse) {
         pendingGroup = this.service.group; pendingRevision = pendingGroup.data.revision;
         send({ kind: 'joined', proof: session.serverProof, body: seal(session.key, 0, { token: this.service.config.token, port: this.service.port, reverse: true, member: pendingGroup.own, group: pendingGroup.export() }) }); return;
+      }
+      if (prepared && m.member) {
+        const member = unseal(session.key, 1, m.member);
+        pendingGroup = this.service.group;
+        staged = pendingGroup.prepareAdmission({ members: { [member.id]: member }, removed: [] });
+        send({ kind: 'prepare', proof: session.serverProof, body: seal(session.key, 5, { group: staged.group }) });
+        return;
       }
       if (m.member && this.service.group) await this.service.group.admit(unseal(session.key, 1, m.member));
       send({ kind: 'joined', proof: session.serverProof, body: seal(session.key, 0, { token: this.service.config.token, port: this.service.port, group: this.service.group?.export() }) }); socket.end();
@@ -113,10 +153,10 @@ export class Pairing {
       if (!candidates.length) throw new Error('未找到待配对设备，请在同一局域网的另一台设备打开“添加设备”');
       // All matching account responses must agree; never pick an arbitrary code collision.
       const retain = this.service.group?.established && !dissolveCurrentGroup ? this.service.group : undefined;
-      const results = await Promise.allSettled(candidates.map(o => exchange(o, code, this.service.group?.own, retain)));
+      const results = await Promise.allSettled(candidates.map(o => exchange(o, code, this.service.group?.own, retain, this.service.group)));
       const successes = results.filter(r => r.status === 'fulfilled').map(r => r.value);
       if (!successes.length) {
-        const unsupported = results.find(r => r.status === 'rejected' && /原组|每个组|离线成员/.test(r.reason.message));
+        const unsupported = results.find(r => r.status === 'rejected' && pairingFailure.test(r.reason.message));
         throw unsupported?.reason || new Error('配对码错误、已过期或尝试过于频繁，请查看对方最新配对码');
       }
       if (new Set(successes.map(s => s.token)).size !== 1) throw new Error('配对码冲突，请刷新后重试或扫描二维码');
@@ -141,14 +181,24 @@ export async function discover(targetId, destinations = broadcasts(), port = PAI
     });
   });
 }
-export function exchange(offer, code, member, retainGroup) {
+export function exchange(offer, code, member, retainGroup, localGroup = retainGroup) {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host: offer.host, port: offer.port }); const client = clientStart(); let keys, done = false;
     const fail = error => { if (!done) { done = true; reject(error instanceof Error ? error : new Error('配对未完成')); } };
     socket.on('error', fail); socket.on('close', fail);
-    let merging;
+    let merging, staged, prepared, preview;
+    const sendMerge = async () => {
+      await retainGroup.enqueue(staged.commit);
+      merging.group = retainGroup.export();
+      send({ kind: 'merge', body: seal(keys.key, 3, { token: merging.token, group: merging.group, migrations: retainGroup.service.config.mergedGroups }) });
+    };
     const send = channel(socket, async m => { try {
       if (m.error) throw Error(m.error);
+      if (staged && !merging.group) {
+        const ready = unseal(keys.key, 6, m.body);
+        if (m.kind !== 'ready' || ready.id !== staged.group.id || ready.revision !== staged.group.revision) throw Error('配对握手失败');
+        await sendMerge(); return;
+      }
       if (merging) {
         const ack = unseal(keys.key, 4, m.body);
         if (m.kind !== 'merged' || ack.group !== retainGroup.data.id) throw Error('配对握手失败');
@@ -159,20 +209,31 @@ export function exchange(offer, code, member, retainGroup) {
       if (!keys) {
         if (m.kind !== 'challenge' || m.id !== offer.id) throw new Error('握手失败');
         if (retainGroup && m.retainGroup !== true) throw Error('对方版本不支持保留原组，请升级或让新设备输入原组配对码');
+        prepared = m.prepare === true && !!localGroup;
         keys = clientFinish(client, code, m); send({ kind: 'proof', proof: keys.clientProof, member: member ? seal(keys.key, 1, member) : undefined }); return;
+      }
+      if (prepared && !preview && m.kind === 'prepare' && equal(m.proof, keys.serverProof)) {
+        preview = unseal(keys.key, 5, m.body).group;
+        validateProposal(preview, member);
+        localGroup.preflight(preview);
+        send({ kind: 'ready', body: seal(keys.key, 6, { id: preview.id, revision: preview.revision }) });
+        return;
       }
       if (m.kind !== 'joined' || !equal(m.proof, keys.serverProof) || typeof m.body !== 'string') throw new Error('握手失败');
       const result = unseal(keys.key, 0, m.body); parseToken(result.token);
       if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535) throw new Error('端口无效');
+      if (preview && (result.group.id !== preview.id || result.group.revision !== preview.revision)) throw Error('组已发生变化，请重新配对');
       if (result.reverse) {
         if (!retainGroup || retainGroup.service.group !== retainGroup) throw Error('组已发生变化，请重新配对');
-        await retainGroup.admitGroup(result.group);
-        merging = { token: retainGroup.service.config.token, group: retainGroup.export(), port: result.port };
-        send({ kind: 'merge', body: seal(keys.key, 3, { token: merging.token, group: merging.group, migrations: retainGroup.service.config.mergedGroups }) }); return;
+        staged = retainGroup.prepareAdmission(result.group);
+        merging = { token: retainGroup.service.config.token, port: result.port };
+        if (prepared) send({ kind: 'prepare', body: seal(keys.key, 5, { group: staged.group, migrations: retainGroup.service.config.mergedGroups || {} }) });
+        else await sendMerge();
+        return;
       }
       done = true; resolve({ ...result, host: offer.host }); socket.end();
     } catch (error) { fail(error); reject(error); socket.destroy(); }
     });
-    socket.once('connect', () => send({ kind: 'hello', id: offer.id, A: client.A, ...(retainGroup ? { retainGroup: true, group: retainGroup.data.id } : {}) }));
+    socket.once('connect', () => send({ kind: 'hello', id: offer.id, A: client.A, prepare: !!localGroup && !!member, ...(retainGroup ? { retainGroup: true, group: retainGroup.data.id } : {}) }));
   });
 }

@@ -146,7 +146,7 @@ final class AdbInputProbe {
                           try (VideoWire video = VideoWire.connect("127.0.0.1", route)) {
                             VideoWire.Frame frame = video.next();
                             if (m.getJSONObject("args").optBoolean("realVideo")) {
-                              android.graphics.Bitmap picture = android.graphics.BitmapFactory.decodeByteArray(frame.data, 0, frame.data.length);
+                              android.graphics.Bitmap picture = android.graphics.BitmapFactory.decodeByteArray(frame.data, frame.offset, frame.length);
                               if (picture == null || picture.getWidth() < 100 || picture.getHeight() < 100) throw new AssertionError("Real Mac screen could not be decoded on Android");
                               picture.recycle();
                             } else if (frame.width != 20 || frame.height != 10) throw new AssertionError("Reverse video dimensions");

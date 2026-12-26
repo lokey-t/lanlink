@@ -18,7 +18,15 @@ final class QuicManager implements AutoCloseable {
   final ScheduledExecutorService clock=Executors.newSingleThreadScheduledExecutor();
   static final Set<String> NOTIFY=new HashSet<>(Arrays.asList("clipboard","clipboard-record","clipboard-inventory","cursor","group-members","group-dissolved","group-removed","control-ended","master-selection","layout-update","edge-glow"));
   QuicManager(LinkService service){this.service=service;}
-  void start(){if(!QuicNative.available)return;try{nativeEngine=new QuicNative(new File(service.getFilesDir(),"quic"));info=nativeEngine.ready.get(3,TimeUnit.SECONDS);nativeEngine.listener=new QuicNative.Listener(){public void event(JSONObject e){QuicManager.this.event(e);}public void motion(long conn,byte[] bytes){QuicManager.this.motion(conn,bytes);}};enabled=true;clock.scheduleWithFixedDelay(()->{for(Wire p:service.peers.values())service.jobs.execute(()->{if(p.quicConn!=0){try{request(p,"linkPing",Wire.obj(),2500);}catch(Exception error){if(!QuicNative.isBusy(error))drop(p);}}else connect(p);});},1,4,TimeUnit.SECONDS);}catch(Exception error){if(nativeEngine!=null)nativeEngine.close();}}
+  final QuicNative.Listener nativeListener = new QuicNative.Listener() {
+      public void event(JSONObject e){QuicManager.this.event(e);}
+      public void motion(long conn,byte[] bytes){QuicManager.this.motion(conn,bytes);}
+      public void video(long conn, long channel, long seq, byte[] batch, int offset, int length) {
+        QuicVideo stream = videos.get(conn + ":" + channel);
+        if (stream != null) stream.receive(seq, batch, offset, length);
+      }
+  };
+  void start(){if(!QuicNative.available)return;try{nativeEngine=new QuicNative(new File(service.getFilesDir(),"quic"));info=nativeEngine.ready.get(3,TimeUnit.SECONDS);nativeEngine.listener=nativeListener;enabled=true;clock.scheduleWithFixedDelay(()->{for(Wire p:service.peers.values())service.jobs.execute(()->{if(p.quicConn!=0){try{request(p,"linkPing",Wire.obj(),2500);}catch(Exception error){if(!QuicNative.isBusy(error))drop(p);}}else connect(p);});},1,4,TimeUnit.SECONDS);}catch(Exception error){if(nativeEngine!=null)nativeEngine.close();}}
   boolean valid(Wire p){return enabled&&p.connected&&service.peers.get(p.id)==p&&p.matchesGroupToken(service.token)&&service.group!=null&&!service.group.excluded(p.id);}
   static String encode(byte[] b){return Base64.getEncoder().encodeToString(b);}
   static byte[] decode(JSONObject e)throws Exception{return Base64.getDecoder().decode(e.getString("data"));}
@@ -50,7 +58,8 @@ final class QuicManager implements AutoCloseable {
     if(type.equals("connected")){Wire offered=offers.get(e.optString("owner"));if(offered!=null)bind(offered,conn);return;}
     if(type.equals("closed")){if(p!=null)drop(p);return;}
     if(type.equals("video")){QuicVideo video=videos.get(conn+":"+e.optLong("channel"));if(video!=null)video.receive(e);return;}
-    if(type.equals("stats")){QuicMotion.Pacing pacing=motionRates.get(conn);if(pacing!=null&&e.has("queued"))pacing.feedback(null,e.optLong("queued"));for(QuicVideo video:videos.values())if(video.conn==conn)video.queued=e.optLong("queued");return;}
+    if(type.equals("videoExpired")){QuicVideo video=videos.get(conn+":"+e.optLong("channel"));if(video!=null)video.sendFailed();return;}
+    if(type.equals("stats")){QuicMotion.Pacing pacing=motionRates.get(conn);if(pacing!=null&&e.has("queued"))pacing.feedback(null,e.optLong("queued"));for(QuicVideo video:videos.values())if(video.conn==conn)video.observeQueue(e.optLong("queued"));return;}
     if(p==null||!valid(p)||p.quicConn!=conn)return;
     if(type.equals("datagram")){try{JSONObject motion=new JSONObject(new String(decode(e),java.nio.charset.StandardCharsets.UTF_8));if(motion.has("qualityPing")){replyQualityDatagram(conn,motion.optString("qualityPing"));return;}enqueueMotion(p,conn,motion);}catch(Exception ignored){}return;}
     if(type.equals("request")){try{

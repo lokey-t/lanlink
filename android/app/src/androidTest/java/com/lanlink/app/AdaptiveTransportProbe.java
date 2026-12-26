@@ -40,9 +40,97 @@ final class AdaptiveTransportProbe {
     check(adaptive.rate==500000,"stale reports cannot raise bitrate");
     for(int i=0;i<180;i++){clock[0]+=1000;adaptive.feedback(Wire.obj("delayMs",0,"rttMs",10,"frames",30),0);}
     check(adaptive.rate==8000000,"healthy link gradually recovers within upper bound");
+    videoRecovery();
     motionPacing();
     InputHeartbeatProbe.run();
     return "PASS: short/long mouse loss, stale click, reordered queue, per-viewer bitrate, 4-24ms adaptive mouse pacing and independent encrypted TCP/USB heartbeats";
+  }
+
+  static void videoRecovery() throws Exception {
+    long[] now = {10000};
+    AdaptiveVideo a = new AdaptiveVideo(() -> now[0]);
+    a.configure(AdaptiveVideo.MAX_RATE, 60);
+    JSONObject sample = Wire.obj("frames",30,"sampleAgeMs",10,"stalledMs",10,"delayMs",95,"rttMs",15);
+    check(!a.updateFrameRate(sample,0,60) && a.fps==60, "one transient peak");
+    now[0]+=1000;
+    check(a.updateFrameRate(sample,0,60) && a.fps==30, "sustained pressure");
+    now[0]+=1000;
+    check(a.updateFrameRate(sample,0,60) && a.fps==24, "persistent pressure reaches floor");
+    for(int i=0;i<18;i++){
+      now[0]+=1000;
+      sample.put("delayMs",10).put("recovering",i%4==3);
+      a.updateFrameRate(sample,0,60);
+      check(a.fps==24,"no probing through reference loss");
+    }
+    sample.put("recovering",false);
+    for(int i=0;i<18;i++){
+      now[0]+=1000;
+      sample.put("delayMs",i%4==1?48:25);
+      a.updateFrameRate(sample,0,60);
+    }
+    check(a.fps==60,"six healthy samples in eight restore both steps");
+    check(a.updateFrameRate(sample.put("delayMs",200),0,60) && a.fps==30,"immediate severe reduction");
+    for(int i=0;i<15;i++){
+      now[0]+=1000;
+      a.updateFrameRate(sample.put("delayMs",10),20000,60);
+    }
+    check(a.fps==30,"persistently queued data prevents frame rate increase");
+    AdaptiveVideo slow = new AdaptiveVideo(() -> now[0]);
+    slow.configure(AdaptiveVideo.MAX_RATE,60);
+    slow.softwareSource();
+    check(slow.fps==30 && slow.rate==AdaptiveVideo.LEGACY_RATE,"software source starts conservatively");
+    for(int i=0;i<30;i++){
+      now[0]+=1000;
+      slow.feedback(sample,0);
+      slow.updateFrameRate(sample,0,30);
+    }
+    check(slow.fps==30 && slow.rate==12000000,"leave headroom for large pictures");
+    sample.put("delayMs",110).put("frames",16);
+    for(int i=0;i<2;i++){
+      now[0]+=1000;
+      check(!slow.updateFrameRate(sample,0,30),"brief software pressure keeps codec");
+    }
+    now[0]+=1000;
+    check(slow.updateFrameRate(sample,0,30) && slow.fps==24,"sustained pressure reduces cadence");
+    sample.put("delayMs",10);
+    for(int i=0;i<10;i++){
+      now[0]+=1000;
+      check(!slow.updateFrameRate(sample,0,30),"overloaded source must not probe faster cadence");
+    }
+    sample.put("frames",24);
+    for(int i=0;i<6;i++){
+      now[0]+=1000;
+      slow.updateFrameRate(sample,0,30);
+    }
+    check(slow.fps==30,"software cadence resumes after load subsides");
+    now[0]+=1000;
+    check(slow.updateFrameRate(sample.put("delayMs",210),0,30) && slow.fps==24,"severe software congestion");
+    sample.put("rttMs",48).put("delayMs",52);
+    for(int i=0;i<12;i++){
+      now[0]+=1000;
+      check(!slow.updateFrameRate(sample.put("frames",20),0,30),"jitter needs full cadence");
+    }
+    // End the previous sample window before checking the eighth-sample boundary.
+    now[0]+=3000;
+    for(int i=0;i<8;i++){
+      now[0]+=1000;
+      check(!slow.updateFrameRate(sample.put("frames",24).put("needKey",i==7),0,30),
+          "no early vote or recovery through loss");
+    }
+    sample.put("needKey",false);
+    for(int i=0;i<8;i++){
+      now[0]+=1000;
+      check(slow.updateFrameRate(sample.put("delayMs",i%4==1?68:52),0,30)==(i==7),
+          "six of eight full cadence samples recover through moderate jitter");
+    }
+    check(slow.fps==30,"recover 24 to 30 under jitter");
+    sample.put("delayMs",10).put("rttMs",15);
+    for(int i=0;i<30;i++){
+      now[0]+=1000;
+      a.feedback(sample.put("frames",60),0);
+      a.updateFrameRate(sample,0,60);
+    }
+    check(a.rate==AdaptiveVideo.MAX_RATE && a.fps==60,"fast hardware retains negotiated ceiling");
   }
 
   static void motionPacing() {

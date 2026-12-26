@@ -1,8 +1,59 @@
 import AppKit
+import Combine
 
 @main enum MacViewportProbe {
-    @MainActor static func main() {
+    // Echo request IDs over the usual pipes without launching the service.
+    // A completed stream-next must not retain its owner until the 130 s timeout.
+    @MainActor static func exerciseRequests() async throws -> Model {
+        let model = Model(), echo = Process()
+        echo.executableURL = URL(fileURLWithPath: "/bin/cat")
+        echo.standardInput = model.input
+        echo.standardOutput = model.output
+        model.output.fileHandleForReading.readabilityHandler = { [weak model] handle in
+            let bytes = handle.availableData
+            if !bytes.isEmpty { Task { @MainActor in model?.consume(bytes) } }
+        }
+        try echo.run()
+        model.process = echo
+        defer {
+            model.output.fileHandleForReading.readabilityHandler = nil
+            try? model.input.fileHandleForWriting.close()
+            if echo.isRunning { echo.terminate() }
+        }
+        for _ in 0..<512 { _ = try await model.call("stream-next", ["id":"probe"]) }
+        precondition(model.pending.isEmpty)
+        return model
+    }
+
+    @MainActor static func main() async throws {
+        weak var completed: Model?
+        do {
+            let echo = try await exerciseRequests()
+            completed = echo
+        }
+        for _ in 0..<50 where completed != nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        precondition(completed == nil, "completed RPC timers retained the model")
         let model = Model()
+        var frame: [String: Any] = ["codec":"h264", "fps":60, "bitrate":12_000_000.0]
+        model.updateStreamStatus(frame, streaming: true)
+        precondition(model.remoteCodec == "H.264" && model.remoteBitrate == 12_000_000)
+        var publishes = 0
+        let observer = model.objectWillChange.sink { publishes += 1 }
+        for _ in 0..<1000 { model.updateStreamStatus(frame, streaming: true) }
+        precondition(publishes == 0)
+        frame["audioStatus"] = "permission-required"
+        model.updateStreamStatus(frame, streaming: true)
+        let changed = publishes
+        for _ in 0..<1000 { model.updateStreamStatus(frame, streaming: true) }
+        precondition(changed > 0 && publishes == changed && model.remoteNotice.contains("授权"))
+        observer.cancel()
+        model.remotePrepared = true
+        model.controlling = true
+        model.autoControl = true
+        precondition(model.handleStreamFailure("VIDEO_STALLED: probe"))
+        precondition(model.remotePrepared && model.controlling && model.autoControl)
+        precondition(!model.handleStreamFailure("CONSENT_DENIED: probe"))
+        precondition(!model.remotePrepared && !model.controlling && !model.autoControl && model.controlConflict)
         model.remotePlatform = "win32"
         precondition(model.remotePC && !model.remotePhone && model.remoteFooterHeight == 0)
         let surface = InputSurface(frame: .zero)

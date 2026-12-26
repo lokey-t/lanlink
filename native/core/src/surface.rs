@@ -14,6 +14,8 @@ pub struct Surface {
     source: IDirect3DSurface9,
     target: IDirect3DSurface9,
     device: IDirect3DDevice9Ex,
+    shared: Vec<(u32, IDirect3DSurface9)>,
+    size: (u32,u32),
 }
 
 unsafe fn create(hwnd: HWND, pixels: *mut c_void, w: u32, h: u32) -> Option<Surface> {
@@ -73,6 +75,8 @@ unsafe fn create(hwnd: HWND, pixels: *mut c_void, w: u32, h: u32) -> Option<Surf
     Some(Surface {
         source,
         target: dest?,
+        shared: Vec::new(),
+        size: (w,h),
         device,
     })
 }
@@ -117,6 +121,29 @@ pub unsafe extern "C" fn ll_surface_upload(surface: *mut Surface) -> *mut c_void
         return ptr::null_mut();
     }
     s.target.as_raw()
+}
+
+/// # Safety
+/// The caller holds D3DImage.Lock and a live local decoder slot. D3D9 shared
+/// handles are opaque 32-bit tokens, never addresses supplied by a peer.
+#[no_mangle]
+pub unsafe extern "C" fn ll_surface_shared(surface: *mut Surface, token: u32) -> *mut c_void {
+    let Some(s) = surface.as_mut() else { return ptr::null_mut() };
+    if token == 0 { return ptr::null_mut(); }
+    if let Some((_, texture)) = s.shared.iter().find(|(id,_)| *id==token) {
+        return texture.as_raw();
+    }
+    let mut handle=HANDLE(token as usize as *mut c_void);
+    let mut texture=None;
+    if s.device.CreateTexture(s.size.0,s.size.1,1,D3DUSAGE_RENDERTARGET as u32,
+        D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&mut texture,&mut handle).is_err() {
+        return ptr::null_mut();
+    }
+    let Some(view)=texture.and_then(|t|t.GetSurfaceLevel(0).ok()) else { return ptr::null_mut() };
+    let address=view.as_raw();
+    if s.shared.len()>=4 {s.shared.remove(0);}
+    s.shared.push((token,view));
+    address
 }
 
 /// # Safety

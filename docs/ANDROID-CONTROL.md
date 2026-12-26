@@ -27,15 +27,15 @@ Shizuku 授权不要求电脑在线，但手机重启后需要先重新启动 Sh
 
 ## 后台中断与 USB 插入提醒
 
-安卓端在下次启动时核对上次服务运行记录。若上次在后台连接同组设备时异常结束，会提示检查省电白名单和自启动；已知的崩溃、内存不足、主动停止、应用更新及手机重启不会被误报成省电清理。Android 11 及以上优先读取系统进程退出记录，旧系统或缺少记录时明确显示原因未知。
+安卓端在下次启动时核对上次服务运行记录。若上次在后台连接同组设备时异常结束，会提示检查省电白名单和后台运行限制。已知的崩溃、内存不足、主动停止、应用更新及手机重启不会被误报成省电清理。Android 11 及以上优先读取系统进程退出记录，旧系统或缺少记录时明确显示原因未知。
 
-引导按小米 / Redmi / POCO、华为 / 荣耀、OPPO / realme / 一加、vivo / iQOO、三星及其他机型显示设置步骤。设置页新增「后台运行与自启动」，可随时重新打开。厂商设置入口不可用时回退到应用信息或系统设置；应用会读取省电白名单和系统后台限制状态，自启动开关需用户在系统设置中确认。每次异常退出自动提醒一次，这些设置不能保证系统永不停止应用。
+引导按小米 / Redmi / POCO、华为 / 荣耀、OPPO / realme / 一加、vivo / iQOO、三星及其他机型显示设置步骤。可随时打开「设置 → 增强保活」查看通知、电池和后台运行状态，无需重启验证。每次异常退出自动提醒一次，这些设置不能保证系统永不停止应用。
 
 Mac、Windows 主控端在安卓连接中断时弹窗说明原因尚待确认；手机重连后，按上次运行的会话标识核对退出记录并更新说明。仅检测到后台限制时会说明“可能有关”，不会直接认定是省电杀进程；同一进程恢复网络连接会撤下待确认提示，主动切组和退出不会触发此提示。
 
 电脑每隔约 10 秒检查 ADB 调试连接，包括 USB 和已连接的无线 ADB。核验为同组手机、手机已允许系统调试且应用输入权限允许时，电脑会自动配置并启动 ADB 助手，保存经过验证的恢复绑定；确认助手已就绪后，Windows 和 macOS 弹出“设备已授权，已经可以正常使用”。同一次连接不会重复弹窗，也不会自动发起键鼠控制。配置失败或仍需手机确认时保留原有引导，失败不会显示成功通知。已撤销的应用授权不会自动恢复，需先在手机上允许；允许后会自动继续配置。首次连接且系统 USB 调试尚未允许的未知手机无法读取组身份，需先在手机允许系统调试，再核验身份。软件不会根据同型号或仅连接一台手机来猜测组归属。
 
-系统参考：[进程退出记录](https://developer.android.com/reference/android/app/ApplicationExitInfo)、[后台限制状态](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())、[省电白名单状态](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String))。厂商自启动页面仍需在对应 ROM 上验证。
+系统参考：[进程退出记录](https://developer.android.com/reference/android/app/ApplicationExitInfo)、[后台限制状态](https://developer.android.com/reference/android/app/ActivityManager#isBackgroundRestricted())、[省电白名单状态](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String))。
 
 ## 文字与触控板
 

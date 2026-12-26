@@ -17,7 +17,14 @@ final class QuicNative implements AutoCloseable {
   static native byte[] waitMedia(long handle);
   static native int video(long handle,long id,long conn,long channel,byte[] data);
   static native int motion(long handle,long conn,byte[] data);
-  interface Listener {void event(JSONObject event);default void motion(long conn,byte[] bytes){}}
+  interface Listener {
+    void event(JSONObject event);
+    default void motion(long conn, byte[] bytes) {}
+    default void video(long conn, long channel, long seq, byte[] batch, int offset, int length) {
+      event(Wire.obj("event", "video", "conn", conn, "channel", channel, "sequence", seq,
+          "bytes", Arrays.copyOfRange(batch, offset, offset + length)));
+    }
+  }
   static final class Pending extends CompletableFuture<JSONObject>{
     final String op;final long conn;final boolean urgent;
     Pending(String op,JSONObject args){this.op=op;conn=args.optLong("conn");urgent=op.equals("request")?args.optInt("priority",127)==0:!op.equals("video");}
@@ -67,8 +74,9 @@ final class QuicNative implements AutoCloseable {
           if(kind==2){
             if(size<32 || size>4*1024*1024+16)throw new java.io.IOException("QUIC video size");
             long conn=b.getLong(),channel=b.getInt()&0xffffffffL,seq=b.getInt()&0xffffffffL;
-            byte[] data=new byte[size-16];b.get(data);
-            deliver(Wire.obj("event","video","conn",conn,"channel",channel,"sequence",seq,"bytes",data));
+            Listener callback = listener;
+            if (callback != null) callback.video(conn, channel, seq, bytes, b.position(), size - 16);
+            b.position(b.position() + size - 16);
           }else if(kind==1 && size==112){
             long conn=b.getLong();byte[] motion=new byte[104];b.get(motion);
             Listener callback=listener;if(callback!=null)callback.motion(conn,motion);

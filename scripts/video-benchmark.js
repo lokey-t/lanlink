@@ -15,6 +15,7 @@ const times=k.func('int GetProcessTimes(void *,void *,void *,void *,void *)');
 const close=k.func('int CloseHandle(void *)');
 const mapping=k.func('void *CreateFileMappingW(intptr_t,void *,uint32_t,uint32_t,uint32_t,str16)');
 const cpu=h=>{
+  if(!h)return 0;
   const b=Buffer.alloc(32);
   if(!times(h,b,b.subarray(8),b.subarray(16),b.subarray(24))) throw Error('GetProcessTimes');
   return Number(b.readBigUInt64LE(16)+b.readBigUInt64LE(24))/1e4;
@@ -50,19 +51,26 @@ async function replay(frames,mode,reference){
   const delays=[],copies=[],sent=[];
   const decoder=createDecoder(exe,data=>{
     const t=performance.now();
-    surface.write(data);
-    let sample=0;
-    for(let j=0;j<64;j++) sample=((sample<<5)|(sample>>>27))^data.readUInt32LE(Math.floor((data.length/4-1)*j/63)*4);
-    if(mode==='legacy')reference[read]=sample;
-    else if(reference[read]!==sample)throw Error('pixel sample mismatch at '+read);
+    if(mode==='direct'){
+      // Ready means the worker has fenced its GPU blit. No CPU readback in this mode.
+      if(!data.texture)throw Error('Missing shared texture');
+      data.release();
+    }else{
+      surface.write(data);
+      let sample=0;
+      for(let j=0;j<64;j++) sample=((sample<<5)|(sample>>>27))^data.readUInt32LE(Math.floor((data.length/4-1)*j/63)*4);
+      if(mode==='legacy'||reference[read]===undefined)reference[read]=sample;
+      else if(reference[read]!==sample)throw Error('pixel sample mismatch at '+read);
+    }
     const end=performance.now();
-    if(read>=warmup){delays.push(end-sent[read]);copies.push(end-t);bytes+=data.length;}
+    if(read>=warmup){delays.push(end-sent[read]);copies.push(end-t);bytes+=data.length||0;}
     read++;
-    if(read===warmup){ff=open(4096,0,decoder.codecPid);rust=decoder.native?open(4096,0,decoder.pid):null;begin=end;n0=cpu(self);f0=cpu(ff);r0=rust?cpu(rust):0;}
+    if(read===warmup){ff=mode==='direct'?null:open(4096,0,decoder.codecPid);rust=decoder.native?open(4096,0,decoder.pid):null;begin=end;n0=cpu(self);f0=cpu(ff);r0=rust?cpu(rust):0;}
     if(read===frames.length)done={width,height,mode,frames:delays.length,fps:round(count*1000/(end-begin)),totalCpuMs:round((cpu(self)-n0+cpu(ff)-f0+(rust?cpu(rust)-r0:0))/count),rustCpuMs:round((rust?cpu(rust)-r0:0)/count),nodeCpuMsPerFrame:round((cpu(self)-n0)/count),ffmpegCpuMsPerFrame:round((cpu(ff)-f0)/count),outputMiBsAt60:round(bytes/count*60/2**20),finalStepMeanMs:round(copies.reduce((a,b)=>a+b,0)/count),p50Ms:quant(delays,.5),p95Ms:quant(delays,.95)};
-  },e=>failure=e,{width,height,borrow:mode!=='legacy',hardware:mode==='gpu'});
+  },e=>failure=e,{width,height,borrow:mode!=='legacy',hardware:mode==='gpu',direct:mode==='direct'});
 
   try{
+    if(mode==='direct'&&!decoder.direct)throw Error('Build the DXVA worker first');
     if(mode!=='legacy'&&!decoder.native)throw Error('Build native/core first');
     for(const f of frames){
       if(failure)throw failure;
@@ -80,6 +88,13 @@ async function replay(frames,mode,reference){
 }
 for(const [w,h] of quick?[[640,360]]:[[1920,1080],[2560,1440]]){
   const frames=sample(w,h);
-  const modes=['legacy','rust',...(process.argv.includes('--gpu')?['gpu']:[])],reference=[];
-  for(const mode of quick?modes:[...modes,...modes.reverse()])await replay(frames,mode,reference);
+  const modes=process.argv.includes('--compare-direct') ? ['rust','direct'] : ['legacy','rust',...(process.argv.includes('--gpu')?['gpu']:[]),...(process.argv.includes('--direct')?['direct']:[])],reference=[];
+  for(const mode of quick?modes:[...modes,...modes.reverse()]){
+    try { await replay(frames,mode,reference); }
+    catch(error){
+      if(!process.argv.includes('--compare-direct'))throw error;
+      console.log(JSON.stringify({width:w,height:h,mode,error:error.message}));
+      process.exitCode=1;
+    }
+  }
 }

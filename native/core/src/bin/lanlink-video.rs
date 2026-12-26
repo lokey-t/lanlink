@@ -20,6 +20,19 @@ fn main() -> std::io::Result<()> {
     use windows_sys::Win32::System::{JobObjects::*, Memory::*, Pipes::CreatePipe, Threading::*};
     let mut args = env::args().skip(1);
     let id = args.next().unwrap_or_default();
+    if id == "--direct" {
+        let id = args.next().unwrap_or_default();
+        let w = args.next().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0);
+        let h = args.next().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0);
+        if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_hexdigit()) ||
+            !(2..=4096).contains(&w) || !(2..=4096).contains(&h) || w*h>8388608 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        extern "C" { fn ll_direct(id:*const i8,w:u32,h:u32)->i32; }
+        let name=std::ffi::CString::new(id).unwrap();
+        let code=unsafe { ll_direct(name.as_ptr(),w,h) };
+        return if code==0 { Ok(()) } else { Err(io::Error::other(format!("DXVA failure {code}"))) };
+    }
     let n = args
         .next()
         .and_then(|s| s.parse::<usize>().ok())

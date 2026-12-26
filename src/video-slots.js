@@ -21,6 +21,46 @@ function win32() {
   };
 }
 
+// The decoder writes an index and a shared D3D9Ex handle. No CPU pixel mapping.
+export function textureSlots(emit) {
+  if (process.platform!=='win32') return;
+  const exe=process.env.LANLINK_TEST_VIDEO || worker.find(path=>existsSync(path));
+  if (!exe) return;
+  const id=randomBytes(16).toString('hex'), k=win32(), slots=[], pending=new Set();
+  let closed=false, offset=0;
+  const record=Buffer.alloc(8);
+  function close(){
+    if(closed)return;
+    closed=true;
+    for(const slot of slots)k.close(slot);
+  }
+  try{
+    for(let i=0;i<4;i++){
+      const slot=k.semaphore(null,1,1,'Local\\LanLinkDecode-'+id+'-'+i);
+      if(!slot)throw Error('GPU semaphore unavailable');
+      slots.push(slot);
+    }
+    return {id,exe,close,push(chunk){
+      for(const byte of chunk){
+        if(closed)return;
+        record[offset++]=byte;
+        if(offset!==8)continue;
+        offset=0;
+        const index=record.readUInt32LE(),texture=record.readUInt32LE(4);
+        if(index>=4 || !texture || pending.has(index))throw Error('Invalid GPU slot');
+        pending.add(index);
+        let released=false;
+        emit({texture,release(){
+          if(released || closed)return;
+          released=true;
+          pending.delete(index);
+          k.release(slots[index],1,null);
+        }});
+      }
+    }};
+  }catch{close();}
+}
+
 // This is a private staging area, never the window's persistent mapping.
 // A borrowed view is valid until the next notification or close. The viewer
 // synchronously copies only the frame actually requested by the window.

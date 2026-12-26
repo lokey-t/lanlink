@@ -183,6 +183,97 @@ test('an asynchronous QUIC drop suppresses dependent frames even during restart 
   assert.deepEqual(sent,[key,key,delta]);
 });
 
+test('QUIC reorders a single late delta without waiting on normal traffic and closes pending gaps',async()=>{
+  const video=new QuicVideo({videos:new Map()},{},1,1);
+  let requests=0;
+  video.onNeedKey=()=>requests++;
+  const send=(sequence,key=false)=>{
+    const data=Buffer.alloc(17);
+    data[0]=2;data[1]=+key;data[16]=sequence;
+    data.writeUInt16BE(320,2);data.writeUInt16BE(240,4);
+    video.receive({sequence,data});
+  };
+  send(1,true);send(3);send(3);send(2);send(4);
+  assert.deepEqual([1,2,3,4].map(()=>video.queue.shift().data[0]),[1,2,3,4]);
+  assert.equal(video.reordered,1);
+  assert.equal(requests,0);
+  send(6);send(7,true);
+  assert.equal(video.queue.shift().data[0],7);
+  send(9);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(requests,1);
+  assert.equal(video.gapTimeouts,1);
+  send(8);send(10);
+  assert.equal(video.queue.shift(),null);
+  send(11,true);send(13);video.close();
+  assert.equal(video.held,null);
+  assert.equal(requests,1);
+});
+
+test('QUIC attaches negotiated metadata and permits one bounded repair only on a live lease',async()=>{
+  const calls=[];
+  const native={binaryVideo:true,async call(op,args){calls.push([op,args]);return {sequence:4,queued:0};}};
+  const v=new QuicVideo({videos:new Map(),native},{},1,2);
+  const frame={codec:'h264',width:320,height:240,key:true,data:Buffer.from([99])};
+  v.send(frame);await Promise.resolve();
+  assert.equal(calls[0][1].data.length,17);
+  assert.equal(calls[0][1].data.readUInt16BE(6),0);
+  v.repair=true;
+  v.send({...frame,cursor:{x:300,y:32,sw:1920,sh:1080},hevc:true});await Promise.resolve();
+  const bytes=calls[1][1].data;
+  assert.equal(bytes.readUInt16BE(6),0x503);
+  assert.deepEqual([16,18,20,22].map(i=>bytes.readUInt16BE(i)),[300,32,1920,1080]);
+  assert.equal(bytes[24],99);
+  v.allowRepair=()=>true;
+  const missing={sequence:4,indices:[0,2]};
+  v.repairKey({...missing,sequence:3});
+  v.repairKey({...missing,indices:[0,1,2,3,4]});
+  v.repairKey(missing);v.repairKey(missing);
+  assert.deepEqual(calls.map(c=>c[0]),['video','video','repair']);
+  v.allowRepair=()=>false;
+  v.send(frame);await Promise.resolve();v.repairKey(missing);
+  assert.equal(calls.length,4);
+  v.close();
+});
+
+test('QUIC only skips ahead on rising age across multiple samples',()=>{
+  const v=new QuicVideo({videos:new Map()},{},1,2), skips=[];
+  v.onVideoPressure=count=>skips.push(count);
+  for(const oldestMs of [30,0,12,22,20,68,0])v.observeQueue({queued:16384,oldestMs});
+  assert.deepEqual(skips,[1,3]);
+  v.close();
+});
+
+test('Android QUIC retries a missing key promptly without decoding broken deltas or flooding requests', t=>{
+  let now=10000;
+  t.mock.method(Date,'now',()=>now);
+  for(const platform of ['android','darwin']){
+    const video=new QuicVideo({videos:new Map()},{info:{platform}},1,3);
+    let requests=0;
+    video.onNeedKey=()=>requests++;
+    const deliver=(sequence,key=false)=>{
+      const data=Buffer.alloc(17);
+      data[0]=2;data[1]=Number(key);
+      data.writeUInt16BE(320,2);data.writeUInt16BE(240,4);
+      video.receive({sequence,data});
+    };
+    deliver(0,true);
+    assert.ok(video.queue.shift().key);
+    deliver(2);
+    assert.equal(requests,0);
+    video.expireGap();
+    now+=100;deliver(3);
+    assert.equal(requests,1);
+    now+=100;deliver(4);
+    assert.equal(requests,platform==='android'?2:1);
+    assert.equal(video.queue.frames.length,0);
+    deliver(5,true);deliver(6);
+    assert.equal(video.queue.frames.length,2);
+    assert.equal(video.assembler.needKey,false);
+    video.close();
+  }
+});
+
 test('QUIC distinguishes quiet desktops from repeated loss even when IDRs clear needKey',()=>{
   const video=new QuicVideo({videos:new Map()}, {},1,1);
   const packet=Buffer.alloc(17);
@@ -223,6 +314,42 @@ test('native capture updates rate and requests IDR in place, with cold recovery 
   emit(key);
   session.adaptive.set(500000);host.keep(peer,id,{});
   assert.equal(session.generation,3);
+});
+
+test('binary QUIC sends the original payload and a separate header and classifies native congestion',async()=>{
+  const seen=[],drops=[];
+  const native={binaryVideo:true,enqueueVideoParts(){},async call(op,args){
+    seen.push(args);
+    if (seen.length===2) throw Error('video congested');
+    return {queued:args.data.length+16};
+  }};
+  const video=new QuicVideo({videos:new Map(),native},{},1,3);
+  video.onSendDrop=reason=>drops.push(reason);
+  const data=Buffer.alloc(800,1);
+  video.send({codec:'h264',key:true,width:1920,height:1080,data,time:1234});
+  video.send({codec:'h264',key:false,width:1920,height:1080,data,time:1235});
+  assert.equal(video.queued,816);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(seen[0].data,data);
+  assert.equal(seen[0].header.toString('hex'),'020107800438000000000000000004d2');
+  assert.equal(video.queued,0);
+  assert.deepEqual(drops,['congestedNative']);
+  video.close();
+});
+
+test('a previous partially sent picture signals pressure before the two-frame queue rejects',async()=>{
+  const bytes=[8192,12000,16000];
+  const native={binaryVideo:true,async call(_,args){return {queued:args.data.length+bytes.shift()};}};
+  const video=new QuicVideo({videos:new Map(),native},{},1,3);
+  let pressure=0;
+  video.onVideoPressure=()=>pressure++;
+  const send=()=>video.send({codec:'h264',key:false,width:1920,height:1080,data:Buffer.alloc(40000)});
+  send(); await Promise.resolve();
+  assert.equal(pressure,0);
+  send(); await Promise.resolve();
+  assert.equal(pressure,1);
+  send(); video.close(); await Promise.resolve();
+  assert.equal(pressure,1);
 });
 
 test('a burst of video frames is admitted in order without counting the latest IDR as backlog',async()=>{

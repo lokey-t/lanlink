@@ -17,6 +17,9 @@ export class QuicNative extends EventEmitter {
       this.enqueueVideo=this.lib.func('int ll_quic_video(void *, uint64_t, uint64_t, uint32_t, const uint8_t *, size_t)');
       this.waitPacket=this.lib.func('void *ll_quic_wait_media(void *)');
       this.binaryVideo=true;
+      try {
+        this.enqueueVideoParts=this.lib.func('int ll_quic_video_parts(void *, uint64_t, uint64_t, uint32_t, const uint8_t *, const uint8_t *, size_t)');
+      } catch { this.enqueueVideoParts=null; }
     }catch{ /* Older library retains the existing JSON video path. */ }
     this.handle=this.begin(host,dir);if(!this.handle)throw Error('QUIC 网络初始化失败');this.pending=new Map();this.sequence=0;this.closed=false;
     const ready=new Promise((resolve,reject)=>{this.once('ready',resolve);this.once('error',reject);});if(this.binaryMotion)this.drainPackets();else{this.timer=setInterval(()=>this.drain(),4);this.timer.unref();this.drain();}this.info=await ready;return this.info;
@@ -67,7 +70,9 @@ export class QuicNative extends EventEmitter {
       this.pending.set(id,{resolve,reject,timer,op,conn:args.conn,urgent});
       try {
         const status=op==='video' && this.binaryVideo && Buffer.isBuffer(args.data)
-          ? this.enqueueVideo(this.handle,Number(id),args.conn,args.channel,args.data,args.data.length)
+          ? this.enqueueVideoParts && Buffer.isBuffer(args.header) && args.header.length===16
+            ? this.enqueueVideoParts(this.handle,Number(id),args.conn,args.channel,args.header,args.data,args.data.length)
+            : this.enqueueVideo(this.handle,Number(id),args.conn,args.channel,args.data,args.data.length)
           : this.command(this.handle,JSON.stringify({id,op,...args,timeout}));
         if(status!==0)throw busy();
       } catch(error){clearTimeout(timer);this.pending.delete(id);reject(error);}

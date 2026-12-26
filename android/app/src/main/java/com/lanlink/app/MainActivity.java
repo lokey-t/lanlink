@@ -1985,7 +1985,7 @@ public class MainActivity extends Activity {
     ArrayList<Wire> peers = new ArrayList<>();
     if (service != null) peers.addAll(service.peers.values());
     peers.sort(Comparator.comparing(p -> p.info.optString("name", "")));
-    JSONObject known = service == null ? new JSONObject() : service.knownDevices();
+    JSONObject known = service == null ? new JSONObject() : service.authorizationDevices();
     JSONObject externals = service == null ? new JSONObject() : service.externals.list();
     // Offline members and disconnected Bluetooth devices are shelved behind one trailing entry.
     ArrayList<String> offline = new ArrayList<>();
@@ -1997,7 +1997,13 @@ public class MainActivity extends Activity {
       String id = it.next();
       if (!externals.optJSONObject(id).optBoolean("connected")) offline.add(id);
     }
-    Collections.sort(offline);
+    offline.sort((a, b) -> {
+      JSONObject left = externals.has(a) ? externals.optJSONObject(a) : known.optJSONObject(a);
+      JSONObject right = externals.has(b) ? externals.optJSONObject(b) : known.optJSONObject(b);
+      int order = Long.compare(right.optLong("lastOnline"), left.optLong("lastOnline"));
+      if (order == 0) order = left.optString("name").compareToIgnoreCase(right.optString("name"));
+      return order != 0 ? order : a.compareTo(b);
+    });
     if (selected.equals("offline") ? offline.isEmpty() : !selected.equals("local")
         && !known.has(selected) && !externals.has(selected)
         && (service == null || !service.peers.containsKey(selected))) selected = "local";
@@ -2384,6 +2390,10 @@ public class MainActivity extends Activity {
       String name = device.optString("name", Language.t("已配对设备"));
       String state = external != null ? Language.t("蓝牙设备") + " · " + ExternalDevices.status(external)
           : platformName(device.optString("platform")) + " · " + Language.t("离线");
+      long last = device.optLong("lastOnline");
+      state += "\n" + Language.t("上次在线") + " " + (last > 0
+          ? new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(last))
+          : Language.t("暂无记录"));
       View row = ui.item(external != null ? "bluetooth" : platformIcon(device.optString("platform")), name, state,
           Language.t(external != null ? "移除" : "移出"), () -> { if (external != null) removeExternal(id, name); else removeDevice(id); });
       row.setContentDescription(name + "，" + state);
@@ -3775,8 +3785,6 @@ public class MainActivity extends Activity {
         case "battery": label="省电白名单"; break;
         case "background": label="后台运行无限制"; break;
         case "recovery": label="异常退出自动恢复"; break;
-        case "boot": label=!ready && s.keepAlive.choice(KeepAlive.ENABLED) && s.keepAlive.choice(KeepAlive.BOOT)
-            ? "开机自动启动（待重启验证）" : "开机自动启动"; break;
         case "channel": label=ready?"授权通道已连接":"等待授权通道连接"; break;
         default: continue;
       }
@@ -3790,7 +3798,7 @@ public class MainActivity extends Activity {
     LinkService service = LinkService.instance;
     if (recovery == null && service != null && service.backgroundRecovery != null)
       recovery = service.backgroundRecovery.pendingGuide();
-    LinearLayout box = sheet(Language.t("后台运行与自启动"));
+    LinearLayout box = sheet(Language.t("增强保活"));
     Dialog dialog = (Dialog) box.getTag();
     backgroundGuide = dialog;
     dialog.setCanceledOnTouchOutside(false);
@@ -3801,16 +3809,15 @@ public class MainActivity extends Activity {
     if (recovery != null) {
       String message;
       switch (recovery.optString("reason")) {
-        case "restricted": message = "LanLink 上次在后台停止，当时系统限制了后台运行。请按下方说明将电池设为「不受限制」，并允许自启动。"; break;
-        case "low-memory": message = "系统因内存不足停止了后台运行的 LanLink。你可以在下方检查电池限制和自启动设置。"; break;
-        default: message = "LanLink 上次在后台意外停止，系统未提供明确原因。请按下方说明检查电池限制和自启动设置。";
+        case "restricted": message = "上次 LanLink 停止时，系统限制了后台运行。请按下方说明将电池使用设为「不受限制」。"; break;
+        case "low-memory": message = "系统因内存不足停止了后台运行的 LanLink。你可以在下方检查电池和后台运行限制。"; break;
+        default: message = "LanLink 上次在后台意外停止，系统未提供明确原因。请按下方说明检查电池和后台运行限制。";
       }
       box.addView(ui.text(Language.t(message), 14, Ui.INK));
       ui.gap(box, 14);
     }
     if (service!=null && service.keepAlive!=null) {
       keepAliveSwitch(box,KeepAlive.ENABLED,Language.t("增强保活"));
-      keepAliveSwitch(box,KeepAlive.BOOT,Language.t("开机自动启动"));
       keepAliveSwitch(box,KeepAlive.RECOVERY,Language.t("异常退出自动恢复"));
       syncKeepAlive(service);
       box.addView(ui.text(Language.t("系统回收后尝试恢复协作服务。主动停止后不会自动重启，也不会恢复控制或录屏会话。"),12,Ui.MUTED));
@@ -3833,11 +3840,7 @@ public class MainActivity extends Activity {
       if (!BackgroundRecovery.openBatterySettings(this)) toast(Language.t("无法打开系统设置，请手动进入 LanLink 应用信息进行设置"));
     }));
     ui.gap(box, 10);
-    box.addView(ui.button(Language.t("设置自启动与后台运行"), false, () -> {
-      if (!BackgroundRecovery.openStartupSettings(this)) toast(Language.t("无法打开系统设置，请手动进入 LanLink 应用信息进行设置"));
-    }));
-    ui.gap(box, 10);
-    box.addView(ui.text(Language.t("若打开的是应用信息页，请按上方机型说明进入电池或自启动选项。设置后返回即可；这些设置无法保证系统永不清理后台。"), 12, Ui.MUTED));
+    box.addView(ui.text(Language.t("设置后返回即可。系统仍可能停止后台应用。"), 12, Ui.MUTED));
     ui.gap(box, 14);
     box.addView(ui.button(Language.t("完成 / 稍后设置"), false, dialog::dismiss));
     if (recovery != null && service != null && service.backgroundRecovery != null)
@@ -4036,11 +4039,20 @@ public class MainActivity extends Activity {
             return true;
           });
     ui.gap(box, 12);
+    java.util.function.Consumer<JSONObject> previewPointer = event -> {
+      if (phone) return;
+      main.post(() -> {
+        LinkService service = LinkService.instance;
+        if (viewer == session && alive && !player.closed && service != null && p.id.equals(service.active))
+          videoBox.predict(event);
+      });
+    };
     final TouchpadView touchpad =
         new TouchpadView(
             this,
             event -> {
               LinkService service = link();
+              previewPointer.accept(event);
               service.remoteInput(p.id, event);
             },
             error ->
@@ -4189,6 +4201,7 @@ public class MainActivity extends Activity {
         keyboard, touchpad, remoteCapabilities != null && remoteCapabilities.optBoolean("relativeInput"),
         event -> {
           LinkService service = link();
+          previewPointer.accept(event);
           try { service.remoteInput(p.id, event); }
           catch (Exception error) {
             // A failed button release must also end the lease, even under temporary queue pressure.
@@ -4241,6 +4254,7 @@ public class MainActivity extends Activity {
             public void run() {
               if (viewer != session || !alive) return;
               LinkService service = LinkService.instance;
+              if (service == null || !p.id.equals(service.active)) videoBox.displayPointer(0);
               if (service != null
                   && p.id.equals(service.active)
                   && p.id.equals(service.cursorPeer)) {

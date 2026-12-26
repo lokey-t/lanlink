@@ -47,7 +47,18 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
     if (!data.has("anchors")) data.put("anchors", obj());
     cacheRemoved();
     data.getJSONObject("members").put(service.deviceId, own());
+    if (compact(null) && saved != null && !prefs.contains("group_before_compaction")
+        && !prefs.edit().putString("group_before_compaction", saved).commit())
+      throw new IOException("组备份保存失败");
     save();
+  }
+
+  private GroupKeys(GroupKeys source) throws Exception {
+    service = source.service;
+    prefs = source.prefs;
+    keys = source.keys;
+    data = new JSONObject(source.data.toString());
+    cacheRemoved();
   }
 
   public synchronized boolean established() {
@@ -74,6 +85,46 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
   }
 
   public synchronized void admitGroup(JSONObject meta) throws Exception {
+    prepare(meta, false).commit();
+  }
+
+  public synchronized Pairing.Admission prepare(JSONObject value, boolean single) throws Exception {
+    JSONObject meta = single ? obj("members", obj(value.getString("id"), value), "removed", new JSONArray(),
+        "id", data.getString("id"), "revision", data.getLong("revision")) : value;
+    GroupKeys draft = new GroupKeys(this);
+    String original = data.toString();
+    boolean changed = draft.addMembers(meta);
+    return new Pairing.Admission() {
+      public JSONObject group() { return draft.data; }
+      public void commit() throws Exception {
+        synchronized (GroupKeys.this) {
+          if (!original.equals(data.toString()) || isDissolved()) throw new IOException("组已发生变化，请重新配对");
+          if (!changed) return;
+          draft.save();
+          data = draft.data;
+          cacheRemoved();
+          for (String id : revoked) service.forgetDevice(id);
+          publish();
+        }
+      }
+    };
+  }
+
+  public synchronized void preflight(JSONObject meta, JSONObject records) throws Exception {
+    validateMeta(meta);
+    if (dissolvedGroups().has(meta.getString("id"))) throw new IOException("该组已经解散，请生成新的组邀请");
+    if (records != null) {
+      validateMigrations(records);
+      JSONObject combined = migration(meta, service.token);
+      for (Iterator<String> it = records.keys(); it.hasNext();) {
+        String id = it.next();
+        if (!combined.has(id)) combined.put(id, records.get(id));
+      }
+      validateMigrations(combined);
+    }
+  }
+
+  private boolean addMembers(JSONObject meta) throws Exception {
     validateMeta(meta);
     JSONObject incoming = meta.getJSONObject("members"), current = data.getJSONObject("members");
     Set<String> ids = new HashSet<>();
@@ -93,17 +144,19 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
     }
     if (removed.size() > 64) throw new IOException("组成员变更过多，请创建新组");
     if (isDissolved()) throw new IOException("当前组已经解散");
-    checkHistory();
+    if (ids.size() == current.length() && new JSONArray(removed).toString().equals(data.getJSONArray("removed").toString())) return false;
     for (Iterator<String> it = incoming.keys(); it.hasNext();) {
-      String id = it.next(); if (id.equals(service.deviceId)) continue;
+      String id = it.next(); if (current.has(id)) continue;
       JSONObject member = new JSONObject(incoming.getJSONObject(id).toString());
       Signature cert = Signature.getInstance("SHA256withRSA"); cert.initSign(keys.getPrivate());
       cert.update(bytes("lanlink-member-v1|" + data.getString("id") + "|" + id + "|" + member.getString("key")));
       member.put("certificate", obj("issuer", service.deviceId, "signature", b64(cert.sign()))); learn(member, true);
     }
     data.put("removed", new JSONArray(removed)); cacheRemoved();
-    for (String id : removed) service.forgetDevice(id);
-    data.put("revision", Math.max(System.currentTimeMillis(), data.getLong("revision") + 1)); refresh(); save(); publish();
+    data.put("revision", Math.max(System.currentTimeMillis(), data.getLong("revision") + 1));
+    refresh();
+    checkHistory();
+    return true;
   }
 
   public JSONObject migrations() throws Exception { return new JSONObject(prefs.getString("merged_groups", "{}")); }
@@ -365,7 +418,7 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
     if (cert == null && prior != null) cert = prior.optJSONObject("certificate");
     if (cert != null && cert.toString().length() < 1000) clean.put("certificate", cert);
     members.put(id, clean);
-    data.getJSONObject("anchors").put(id, clean);
+    data.getJSONObject("anchors").remove(id);
     if (explicit) {
       JSONArray list = new JSONArray(), old = data.getJSONArray("removed");
       for (int i = 0; i < old.length(); i++)
@@ -385,25 +438,44 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
   }
 
   public synchronized void admit(JSONObject m) throws Exception {
-    if (dissolvedGroups().has(data.getString("id"))) throw new IOException("当前组已解散");
-    checkHistory();
-    Signature cert = Signature.getInstance("SHA256withRSA");
-    cert.initSign(keys.getPrivate());
-    cert.update(
-        bytes(
-            "lanlink-member-v1|"
-                + data.getString("id")
-                + "|"
-                + m.getString("id")
-                + "|"
-                + m.getString("key")));
-    m = new JSONObject(m.toString());
-    m.put("certificate", obj("issuer", service.deviceId, "signature", b64(cert.sign())));
-    learn(m, true);
-    data.put("revision", Math.max(System.currentTimeMillis(), data.getLong("revision") + 1));
-    refresh();
-    save();
-    publish();
+    prepare(m, true).commit();
+  }
+
+  // Match compactGroup in src/group.js. Each envelope contains a full snapshot.
+  private boolean compact(String confirmed) throws Exception {
+    JSONObject anchors = data.getJSONObject("anchors"), members = data.getJSONObject("members");
+    int oldSize = anchors.length();
+    for (Iterator<String> it = anchors.keys(); it.hasNext();) {
+      String id = it.next();
+      if (members.has(id) && members.getJSONObject(id).optString("key").equals(anchors.getJSONObject(id).optString("key"))) it.remove();
+    }
+    JSONArray history = data.getJSONArray("history");
+    List<JSONObject> ordered = new ArrayList<>();
+    for (int i = 0; i < history.length(); i++) ordered.add(history.getJSONObject(i));
+    ordered.sort(Comparator.comparingLong(b -> b.optLong("revision")));
+    Map<String, JSONObject> latest = new HashMap<>();
+    Set<JSONObject> keep = new HashSet<>();
+    for (JSONObject b : ordered) {
+      String id = b.optString("to");
+      if (excluded(id) && !members.has(id)) continue;
+      JSONObject prior = latest.put(id, b);
+      if (prior != null && (id.equals(confirmed) ||
+          (prior.optString("issuer").equals(b.optString("issuer")) && prior.optString("chain").equals(b.optString("chain")))))
+        keep.remove(prior);
+      keep.add(b);
+    }
+    if (keep.size() == history.length()) return oldSize != anchors.length();
+    JSONArray result = new JSONArray();
+    for (int i = 0; i < history.length(); i++) if (keep.contains(history.get(i))) result.put(history.get(i));
+    data.put("history", result);
+    return true;
+  }
+
+  synchronized void acknowledge(String id, JSONObject caps) throws Exception {
+    JSONObject member = data.getJSONObject("members").optJSONObject(id);
+    if (caps != null && member != null && data.getString("id").equals(caps.optString("groupId"))
+        && data.getLong("revision") == caps.optLong("groupRevision", -1)
+        && member.getString("key").equals(caps.optString("memberKey")) && compact(id)) save();
   }
 
   static void validateMeta(JSONObject meta) throws Exception {
@@ -577,6 +649,7 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
       }
       if (!exists) history.put(box(members.getJSONObject(id)));
     }
+    compact(null);
   }
 
   synchronized void accept(JSONObject b) throws Exception {
@@ -640,6 +713,7 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
     for (Iterator<String> it = members.keys(); it.hasNext(); )
       changed = learn(members.getJSONObject(it.next()), false) || changed;
     JSONArray incoming = m.optJSONArray("history"), history = data.getJSONArray("history");
+    int oldCount = history.length();
     for (int i = 0; incoming != null && i < Math.min(1024, incoming.length()); i++) {
       JSONObject b = incoming.getJSONObject(i),
           issuer = data.getJSONObject("members").optJSONObject(b.optString("issuer"));
@@ -655,8 +729,14 @@ final class GroupKeys implements AutoCloseable, Pairing.Members {
       }
       if (!exists && history.length() < 1024 && verifies(b, issuer)) {
         history.put(b);
-        changed = true;
       }
+    }
+    if (oldCount != history.length()) {
+      compact(null);
+      Set<JSONObject> kept = new HashSet<>();
+      JSONArray current = data.getJSONArray("history");
+      for (int i = 0; i < current.length(); i++) kept.add(current.getJSONObject(i));
+      for (int i = oldCount; i < history.length(); i++) if (kept.contains(history.get(i))) changed = true;
     }
     if (changed) {
       save();

@@ -13,36 +13,32 @@
 
 无需注册账号，日常协作不依赖云端服务或互联网。设备通过临时数字码或二维码加入同一组，再以加密直连传输数据。桌面采用原生窗口，运行环境随软件包提供。
 
-## v0.94.0 有什么新变化
+## v0.94.1 测试版
 
-- **同时查看多台设备。** Windows 和 Mac 可以为每台设备各开一个远程窗口。点击另一个窗口，键鼠就跟过去，其他窗口继续显示画面。Android 仍一次控制一台。
-- **把声音送到正在用的设备。** 在「音频共享」里把手机的输出拖到电脑，就能用电脑的耳机听手机音乐。日常使用和远程桌面分别记住播放位置，结束远控后自动恢复日常设置。
-- **用电脑操作手机。** 修正跨屏进入 Android 时的指针跳动，减少移动积压和突然加速。使用电脑键盘时收起软键盘，手指点回手机输入框时恢复。升级后请重启手机端输入助手。
-- **给没有安装 LanLink 的设备用上键鼠。** 在「添加设备 → 其他设备」中，通过支持蓝牙键鼠的 Windows 或 Mac 连接平板等设备。蓝牙设备只接收键鼠。游戏模式识别到游戏时会暂停边缘切换，减少误切屏。
-- **查找文字和文件。** 剪贴板和暂存文件都用对话气泡区分收发方向。修复了断线后文件一直排队、收件方已收完但发送方仍显示传输中的问题。
+- **用手机控制 Windows。** 支持的电脑可通过 DXGI 采集桌面并用 NVENC 编码。Android 在本地先显示鼠标移动，随后用远端坐标校正。硬件路径不可用时仍可使用 FFmpeg。
+- **网络波动后的画面恢复。** Android 向桌面发送 QUIC H.264 画面时，可用校验数据补回单个丢失的分片。Android 查看 Windows 或 Mac 查看远程桌面时，遇到持续卡帧可单独重开视频通道。
+- **配对和后台运行。** 合并设备组时会在保存前再次核对成员，减少配对中断后两边记录不一致的情况。Android 检查增强保活无需重启手机，安装更新前还会检查桌面入口和图标。
 
-[完整更新说明](RELEASE_NOTES.md) · [历史版本](CHANGELOG.md) · [验证范围](#validation)
+[完整更新说明](RELEASE_NOTES.md) · [更新记录](CHANGELOG.md) · [更新机制](docs/updates.md)
 
 <a id="downloads"></a>
-## v0.94.0 下载与更新
+## v0.94.1 测试版下载与更新
 
-**首次使用蓝牙设备前，请先升级同组客户端。** 旧版无法识别包含蓝牙设备的布局。
+在「设置 → 更新通道」选择「测试版」，再手动检查更新。正式版通道仍提供 [v0.94.0](https://github.com/lokey-t/lanlink/releases/tag/v0.94.0)。切回正式版不会自动降级。
 
 | 设备 / 安装方式 | GitHub 下载 | Gitee 发行页 |
 | --- | --- | --- |
-| Windows 10/11 x64 · 便携版 | [LanLink-0.94.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| Windows 10/11 x64 · 安装版 | [LanLink-0.94.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64-setup.exe) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.dmg) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| Android 10+ · 正式签名 | [LanLink-0.94.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-android.apk) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Windows 10/11 x64 · 便携版 | [LanLink-0.94.1-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-windows-x64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| Windows 10/11 x64 · 安装版 | [LanLink-0.94.1-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-windows-x64-setup.exe) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.1-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-macos-arm64.dmg) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.1-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-macos-arm64.zip) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| Android 10+ · 正式签名 | [LanLink-0.94.1-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-android.apk) | [发行页](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
 
-- **Windows x64** 可直接解压便携版，或使用安装版创建快捷方式并注册卸载入口。
-- **macOS 14+（Apple Silicon）** 请把 DMG 中的 LanLink 拖入「应用程序」。从 v0.93.0 的临时签名切换到固定自签名后，首次启动可能需要重新授予辅助功能、输入监控和屏幕录制权限。应用未经 Apple 公证，系统可能阻止打开。
-- **Android 10+** 沿用 v0.93.0 的正式签名，版本码从 96 升至 97。请在系统安装器中确认更新。签名不同的测试包无法直接覆盖。
+Windows x64、macOS arm64 和 Android 各有从 v0.94.0 升级的独立增量包。跨版本升级或增量校验失败时，客户端会下载对应的全量包。
 
-Windows x64、macOS arm64 和 Android 各有基于 v0.93.0 修复重发包的独立增量更新。跨版本升级或基础文件不匹配、补丁校验失败时，客户端会下载对应平台的全量包。
-
-默认检查正式版，可在设置中切换测试版、关闭自动检查或手动检查。详见[更新说明](docs/updates.md)。
+- **Windows 10/11 x64** 可解压便携 ZIP 或使用安装程序。两个版本的可执行文件均未签名。
+- **macOS 14+（Apple Silicon）** 沿用固定自签名，未经 Apple 公证。如果旧客户端无法验证签名，请用 DMG 手动覆盖「应用程序」中的 LanLink，保留用户数据，并检查辅助功能、输入监控和屏幕录制权限。
+- **Android 10+** 沿用 v0.94.0 的正式签名，版本码从 97 升至 98。请在系统安装器中确认更新。
 
 Android 的「设置 → 关于」集中提供版本信息、更新设置和日志导出。支持预测式返回的系统可在设置子页面预览上一级页面。
 
@@ -186,7 +182,7 @@ npm run build:core
 npm start
 ```
 
-输出：`dist/LanLink-0.94.0-windows-x64/` 与同名 `.zip`。`-VideoRuntime` 可省略，但缺少 FFmpeg 时桌面仅有 JPEG 兼容路径，无法查看只提供 H.264 的手机画面。打包脚本要求先完成 QUIC 原生库构建。
+输出：`dist/LanLink-0.94.1-windows-x64/` 与同名 `.zip`。`-VideoRuntime` 可省略，但缺少 FFmpeg 时桌面仅有 JPEG 兼容路径，无法查看只提供 H.264 的手机画面。打包脚本要求先完成 QUIC 原生库构建。
 
 </details>
 
@@ -203,7 +199,7 @@ npm start
 
 脚本编译 Swift 界面、系统桥接与 Rust QUIC 库，默认从固定版本源码构建并捆绑 FFmpeg。也可通过 `LANLINK_FFMPEG_DIST` 指定已有视频运行时目录，须含 `bin/ffmpeg` 和 `LICENSE.txt`。
 
-Apple Silicon 输出：`dist/LanLink-0.94.0-macos-arm64/LanLink.app` 与 `dist/LanLink-0.94.0-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。默认使用固定自签名，未公证。首次打包前在 Mac 上执行一次 `sh scripts/setup-macos-signing.sh`，并[备份证书和私钥](docs/updates.md#mac-signing)。
+Apple Silicon 输出：`dist/LanLink-0.94.1-macos-arm64/LanLink.app` 与 `dist/LanLink-0.94.1-macos-arm64.zip`。Intel 路径使用 `macos-x64`，仍待验证。默认使用固定自签名，未公证。首次打包前在 Mac 上执行一次 `sh scripts/setup-macos-signing.sh`，并[备份证书和私钥](docs/updates.md#mac-signing)。
 
 </details>
 
@@ -404,7 +400,7 @@ lanlink/
 | 找不到设备或配对失败 | 确保两端在线且邀请窗口打开，使用当前数字码；检查防火墙、广播与网络隔离。可手动连接已知地址，但仍须通过身份认证。 |
 | 手机重启后不能控制 | 重新连接已信任的调试电脑恢复助手，或在已 Root 手机恢复 Root 助手；电脑保存的记录不能替代 Android 当前系统授权。 |
 | 手机助手已就绪，换电脑仍需要 USB 吗？ | 同组电脑可通过加密连接复用已就绪助手。为新电脑建立它自己的 USB 调试信任，仍需手机上的系统确认。 |
-| Android 提示保活待完善 | 打开手机端「设置 → 增强保活」查看缺项。ADB、Shizuku 或 Root 授权成功后默认开启，可随时关闭。请在系统设置中允许通知、电池不受限制和后台运行。开机启动需要正常重启验证。突然断电或未收到关机通知后请手动打开应用。若调试助手未恢复，还须恢复对应授权通道。 |
+| Android 提示保活待完善 | 打开手机端「设置 → 增强保活」查看缺项。ADB、Shizuku 或 Root 授权成功后默认开启，可随时关闭。请在系统设置中允许通知和后台运行，将电池使用设为「不受限制」。保活检查无需重启手机。若调试助手未恢复，还须恢复对应授权通道。 |
 | Android 后台剪贴板不更新 | 检查 ADB 或以 Shell 身份启动的 Shizuku。只有 Root 通道时，打开 LanLink 在前台同步。 |
 | 有控制连接却没有画面 | 分别检查屏幕许可、采集是否就绪、FFmpeg / 编解码能力和媒体端口。能输入不等于已获屏幕权限。 |
 | 文件发送后没有出现在目标剪贴板 | “发送文件”进入独立暂存区；到“暂存文件”或 Android“控制中心”查看与保存。 |
@@ -415,7 +411,7 @@ lanlink/
 
 - **网络与平台：** 面向可互通的 IPv4 局域网，没有公网中继、跨互联网 NAT 穿透或云端账号。USB 辅助仍需局域网在线，普通电脑间 USB 线只有在系统提供 IP 接口时才能作为网络路径使用。
 - **控制拓扑：** 跨屏布局围绕主设备四个方向；桌面以主显示器为工作屏幕，未实现多显示器任意拼接。一台目标同时只允许一个输入来源；设备不能一边受控 / 被查看，一边反向控制第三台设备。
-- **远控媒体：** 已实现 H.264 / JPEG 和自适应码率。Android 12+ 被控时，已授权的 ADB 助手可以把系统媒体声音转到控制端。转发期间手机停止本地媒体播放，结束后恢复。铃声、闹钟和通知按安卓规则继续在手机播放。尚无 HDR、FEC 或全程零拷贝；不兼容 Moonlight / Sunshine 协议，不承诺固定帧率或游戏级延迟。
+- **远控媒体：** 已实现 H.264 / JPEG 和自适应码率。Android 向桌面发送 QUIC H.264 画面时，支持[单片前向纠错](docs/QUIC.md#android-串流至桌面)。Android 12+ 被控时，已授权的 ADB 助手可以把系统媒体声音转到控制端。转发期间手机停止本地媒体播放，结束后恢复。铃声、闹钟和通知按安卓规则继续在手机播放。尚无 HDR 或全程零拷贝。不兼容 Moonlight / Sunshine 协议，不承诺固定帧率或游戏级延迟。
 - **文件：** 暂存区一次最多分享 100 个根项目；文件夹最多 1000 个文件与目录；收件区最多 200 项。支持保留目录层级与空目录，不支持符号链接和特殊文件。
 - **续传：** 本次传输任务可从已校验并写入的偏移有限重试，尚无跨应用重启的持久断点续传。成功保存后清理接收端暂存项，发送端原文件保留。
 - **剪贴板：** 支持文字与文件，不含 HTML 富文本、图片位图或剪切删除语义；图片可以作为文件分享。目标应用仍需支持对应的粘贴格式。

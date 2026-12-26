@@ -17,7 +17,13 @@ public final class Pairing implements AutoCloseable {
   public static final int DISCOVERY_PORT = 45833;
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final BigInteger N = new BigInteger("AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50E8083969EDB767B0CF6095179A163AB3661A05FBD5FAAAE82918A9962F0B93B855F97993EC975EEAA80D740ADBF4FF747359D041D5C33EA71D281E446B14773BCA97B43A23FB801676BD207A436C6481F1D2B9078717461A5B9D32E688F87748544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB694B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73", 16), G = BigInteger.valueOf(2);
+  public interface Admission {
+    JSONObject group();
+    void commit() throws Exception;
+  }
   public interface Members {
+    default Admission prepare(JSONObject value, boolean single) throws Exception { return null; }
+    default void preflight(JSONObject meta, JSONObject migrations) throws Exception {}
     JSONObject own();
     void admit(JSONObject m) throws Exception;
     JSONObject export();
@@ -69,11 +75,35 @@ public final class Pairing implements AutoCloseable {
   private static JSONObject decrypt(byte[] key, String body) throws Exception {
     Cipher c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, new byte[12])); c.updateAAD(bytes("lanlink-v1:0")); return new JSONObject(new String(c.doFinal(Base64.getDecoder().decode(body)), java.nio.charset.StandardCharsets.UTF_8));
   }
-  private static JSONObject read(Socket s) throws Exception {
-    ByteArrayOutputStream buffer = new ByteArrayOutputStream(); InputStream in = s.getInputStream();
-    long deadline = System.currentTimeMillis() + 6000;
-    for (int i = 0; i < 8000000; i++) { if (System.currentTimeMillis() >= deadline) throw new IOException("配对超时"); int b = in.read(); if (b < 0) throw new EOFException(); if (b == '\n') return new JSONObject(buffer.toString("UTF-8")); buffer.write(b); }
+  private static JSONObject read(InputStream in) throws Exception {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    for (int i = 0; i < 8000000; i++) {
+      if ((i & 8191) == 0 && System.nanoTime() >= deadline) throw new IOException("配对超时，请重试");
+      int b = in.read();
+      if (b < 0) throw new EOFException();
+      if (b == '\n') {
+        JSONObject message = new JSONObject(buffer.toString("UTF-8"));
+        if (message.has("error")) throw new IOException(message.getString("error"));
+        return message;
+      }
+      buffer.write(b);
+    }
     throw new IOException("配对数据过大");
+  }
+  private static void ready(Socket socket, byte[] key, JSONObject meta) throws Exception {
+    send(socket, obj("kind", "ready", "body", crypt(key, 6, obj("id", meta.getString("id"), "revision", meta.getLong("revision")))));
+  }
+  private static void confirm(InputStream in, byte[] key, Admission draft) throws Exception {
+    JSONObject m = read(in);
+    JSONObject ack = crypt(key, 6, m.getString("body"));
+    JSONObject meta = draft.group();
+    if (!m.optString("kind").equals("ready") || !meta.getString("id").equals(ack.getString("id"))
+        || meta.getLong("revision") != ack.getLong("revision")) throw new IOException("配对握手失败");
+    draft.commit();
+  }
+  private static boolean actionable(String message) {
+    return message != null && message.matches("^(组|设备公钥|每个组|当前组|该组|离线成员|对方版本|配对超时|配对数据|成员证明|尝试过于频繁).*");
   }
   private static void send(Socket s, JSONObject m) throws Exception { s.getOutputStream().write(bytes(m.toString() + "\n")); s.getOutputStream().flush(); }
   private synchronized boolean current() { return invitation != null && invitation.optLong("expiresAt") > System.currentTimeMillis() && leaseUntil > System.currentTimeMillis(); }
@@ -105,8 +135,10 @@ public final class Pairing implements AutoCloseable {
   }
   private void serve(Socket socket) {
     sockets.add(socket);
-    try (Socket s = socket) {
-      s.setSoTimeout(2500); s.setTcpNoDelay(true); long start = System.currentTimeMillis(); JSONObject hello = read(s), invite;
+    try {
+      Socket s = socket;
+      InputStream in = new BufferedInputStream(s.getInputStream(), 32768);
+      s.setSoTimeout(6000); s.setTcpNoDelay(true); long start = System.currentTimeMillis(); JSONObject hello = read(in), invite;
       synchronized (this) {
         if (!current() || !hello.optString("kind").equals("hello") || !hello.optString("id").equals(invitation.optString("id"))) return;
         long now = System.currentTimeMillis(); attempts.removeIf(t -> t <= now - 60000); if (attempts.size() >= 10) return; attempts.add(now); invite = invitation;
@@ -114,18 +146,36 @@ public final class Pairing implements AutoCloseable {
       String id = invite.getString("id"), salt = invite.getString("salt"); BigInteger a = publicValue(hello.getString("A"));
       BigInteger v = G.modPow(exponent(invite.getString("code"), salt, id), N), b = privateValue(), B = multiplier().multiply(v).add(G.modPow(b, N)).mod(N), u = integer(hash(pad(a), pad(B)));
       if (u.signum() == 0) return; Keys keys = new Keys(a.multiply(v.modPow(u, N)).mod(N).modPow(b, N), a, B, salt, id);
+      boolean prepared = hello.optBoolean("prepare") && members instanceof GroupKeys;
       boolean reverse = hello.optBoolean("retainGroup") && (members == null || !hello.optString("group").equals(members.export().optString("id")));
       if (reverse && members == null) { send(s, obj("error", "对方版本不支持保留原组，请升级或让新设备输入原组配对码")); return; }
-      send(s, obj("kind", "challenge", "id", id, "salt", salt, "B", hex(pad(B)), "retainGroup", reverse || hello.optString("group").equals(members == null ? "-" : members.export().optString("id")))); JSONObject proof = read(s);
+      send(s, obj("kind", "challenge", "id", id, "salt", salt, "B", hex(pad(B)), "prepare", prepared, "retainGroup", reverse || hello.optString("group").equals(members == null ? "-" : members.export().optString("id")))); JSONObject proof = read(in);
       synchronized (this) {
         if (System.currentTimeMillis() - start > 6000 || !current() || invitation != invite || !proof.optString("kind").equals("proof") || !equal(proof.optString("proof"), keys.client)) return;
         invitation = null;
         if (reverse) {
           Members pending = members; long pendingRevision = pending.export().getLong("revision");
           send(s, obj("kind", "joined", "proof", keys.server, "body", encrypt(keys.key, obj("token", token.get(), "port", servicePort, "reverse", true, "member", pending.own(), "group", pending.export()))));
-          JSONObject merge = read(s);
+          JSONObject preview = null;
+          if (prepared) {
+            JSONObject request = read(in);
+            if (!request.optString("kind").equals("prepare")) throw new IOException("配对握手失败");
+            JSONObject plan = crypt(keys.key, 5, request.getString("body"));
+            preview = plan.getJSONObject("group");
+            JSONObject prior = pending.export().getJSONObject("members");
+            for (Iterator<String> it = prior.keys(); it.hasNext();) {
+              String idKey = it.next();
+              if (!prior.getJSONObject(idKey).getString("key").equals(preview.getJSONObject("members").getJSONObject(idKey).getString("key")))
+                throw new IOException("组公钥信息无效");
+            }
+            pending.preflight(preview, plan.getJSONObject("migrations"));
+            ready(s, keys.key, preview);
+          }
+          JSONObject merge = read(in);
           if (!merge.optString("kind").equals("merge") || members != pending || pending.export().getLong("revision") != pendingRevision) return;
           JSONObject result = crypt(keys.key, 3, merge.getString("body"));
+          if (preview != null && (!preview.getString("id").equals(result.getJSONObject("group").getString("id"))
+              || preview.getLong("revision") != result.getJSONObject("group").getLong("revision"))) throw new IOException("组已发生变化，请重新配对");
           JSONObject prior = pending.export().getJSONObject("members"), merged = result.getJSONObject("group").getJSONObject("members");
           for (Iterator<String> it = prior.keys(); it.hasNext();) {
             String memberId = it.next();
@@ -136,9 +186,22 @@ public final class Pairing implements AutoCloseable {
           send(s, obj("kind", "merged", "body", crypt(keys.key, 4, obj("group", pending.export().getString("id"), "migrations", pending.migrations()))));
           return;
         }
-        if(members != null && proof.has("member")) members.admit(cryptMember(keys.key, proof.getString("member"))); send(s, obj("kind", "joined", "proof", keys.server, "body", encrypt(keys.key, obj("token", token.get(), "port", servicePort, "group", members == null ? JSONObject.NULL : members.export()))));
+        if (members != null && proof.has("member")) {
+          JSONObject member = cryptMember(keys.key, proof.getString("member"));
+          if (prepared) {
+            Admission draft = members.prepare(member, true);
+            send(s, obj("kind", "prepare", "proof", keys.server, "body", crypt(keys.key, 5, obj("group", draft.group()))));
+            confirm(in, keys.key, draft);
+          } else members.admit(member);
+        }
+        send(s, obj("kind", "joined", "proof", keys.server, "body", encrypt(keys.key, obj("token", token.get(), "port", servicePort, "group", members == null ? JSONObject.NULL : members.export()))));
       }
-    } catch (Exception ignored) {} finally { sockets.remove(socket); }
+    } catch (Exception error) {
+      if (actionable(error.getMessage())) try { send(socket, obj("error", error.getMessage())); } catch (Exception ignored) {}
+    } finally {
+      sockets.remove(socket);
+      try { socket.close(); } catch (IOException ignored) {}
+    }
   }
   private static JSONObject cryptMember(byte[] key, String body) throws Exception { return crypt(key, 1, body); }
   private static JSONObject crypt(byte[] key, int seq, String body) throws Exception {
@@ -153,26 +216,45 @@ public final class Pairing implements AutoCloseable {
     return exchange(host, port, id, code, member, null);
   }
   public static JSONObject exchange(String host, int port, String id, String code, JSONObject member, Members retain) throws Exception {
+    return exchange(host, port, id, code, member, retain, retain);
+  }
+  private static JSONObject exchange(String host, int port, String id, String code, JSONObject member, Members retain, Members local) throws Exception {
     if (!code.matches("[0-9]{8}") || !id.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("请输入八位数字配对码");
     BigInteger a = privateValue(), A = G.modPow(a, N);
     try (Socket s = new Socket()) {
-      s.connect(new InetSocketAddress(host, port), 2500); s.setSoTimeout(2500); s.setTcpNoDelay(true);
-      JSONObject hello = obj("kind", "hello", "id", id, "A", hex(pad(A)));
+      s.connect(new InetSocketAddress(host, port), 2500); s.setSoTimeout(6000); s.setTcpNoDelay(true);
+      InputStream in = new BufferedInputStream(s.getInputStream(), 32768);
+      JSONObject hello = obj("kind", "hello", "id", id, "A", hex(pad(A)), "prepare", local instanceof GroupKeys && member != null);
       if (retain != null) hello.put("retainGroup", true).put("group", retain.export().getString("id"));
-      send(s, hello); JSONObject m = read(s);
-      if (m.has("error")) throw new IOException(m.getString("error"));
+      send(s, hello); JSONObject m = read(in);
+      boolean prepared = m.optBoolean("prepare") && local instanceof GroupKeys;
       if (retain != null && !m.optBoolean("retainGroup")) throw new IOException("对方版本不支持保留原组，请升级或让新设备输入原组配对码");
       if (!m.optString("kind").equals("challenge") || !m.optString("id").equals(id)) throw new IOException("配对握手失败");
       String salt = m.getString("salt"); BigInteger B = publicValue(m.getString("B")), x = exponent(code, salt, id), u = integer(hash(pad(A), pad(B)));
       if (u.signum() == 0) throw new IOException("配对握手失败"); Keys keys = new Keys(B.subtract(multiplier().multiply(G.modPow(x, N))).mod(N).modPow(a.add(u.multiply(x)), N), A, B, salt, id);
-      JSONObject proofMessage=obj("kind","proof","proof",keys.client); if(member!=null) proofMessage.put("member",cryptMember(keys.key,member)); send(s, proofMessage); m = read(s);
+      JSONObject proofMessage=obj("kind","proof","proof",keys.client); if(member!=null) proofMessage.put("member",cryptMember(keys.key,member)); send(s, proofMessage); m = read(in);
+      JSONObject preview = null;
+      if (prepared && m.optString("kind").equals("prepare") && equal(m.optString("proof"), keys.server)) {
+        preview = crypt(keys.key, 5, m.getString("body")).getJSONObject("group");
+        local.preflight(preview, null);
+        if (!member.getString("key").equals(preview.getJSONObject("members").getJSONObject(member.getString("id")).getString("key"))) throw new IOException("组公钥信息无效");
+        ready(s, keys.key, preview);
+        m = read(in);
+      }
       if (!m.optString("kind").equals("joined") || !equal(m.optString("proof"), keys.server)) throw new IOException("配对验证失败");
-      JSONObject result = decrypt(keys.key, m.getString("body")); parseToken(result.getString("token")); int peerPort = result.getInt("port"); if (peerPort < 1 || peerPort > 65535) throw new IOException("端口无效"); if (result.optBoolean("reverse")) {
+      JSONObject result = decrypt(keys.key, m.getString("body")); parseToken(result.getString("token"));
+      if (preview != null && (!preview.getString("id").equals(result.getJSONObject("group").getString("id"))
+          || preview.getLong("revision") != result.getJSONObject("group").getLong("revision"))) throw new IOException("组已发生变化，请重新配对");
+      int peerPort = result.getInt("port"); if (peerPort < 1 || peerPort > 65535) throw new IOException("端口无效"); if (result.optBoolean("reverse")) {
         if (retain == null) throw new IOException("配对握手失败");
-        retain.admitGroup(result.getJSONObject("group"));
+        if (prepared) {
+          Admission draft = retain.prepare(result.getJSONObject("group"), false);
+          send(s, obj("kind", "prepare", "body", crypt(keys.key, 5, obj("group", draft.group(), "migrations", retain.migrations()))));
+          confirm(in, keys.key, draft);
+        } else retain.admitGroup(result.getJSONObject("group"));
         JSONObject merged = obj("token", retain.credential(), "group", retain.export(), "port", peerPort, "host", host, "migrations", retain.migrations());
         send(s, obj("kind", "merge", "body", crypt(keys.key, 3, merged)));
-        JSONObject ack = read(s);
+        JSONObject ack = read(in);
         JSONObject body = crypt(keys.key, 4, ack.getString("body"));
         if (!ack.optString("kind").equals("merged") || !body.getString("group").equals(retain.export().getString("id"))) throw new IOException("配对握手失败");
         retain.rememberMigrations(body.optJSONObject("migrations"));
@@ -215,8 +297,8 @@ public final class Pairing implements AutoCloseable {
     if (offers.isEmpty()) throw new IOException("未找到设备，请在同一局域网的另一台设备打开添加设备界面");
     ExecutorService clients = Executors.newFixedThreadPool(offers.size()); List<Future<JSONObject>> jobs = new ArrayList<>();
     try {
-      for (JSONObject o : offers.values()) jobs.add(clients.submit(() -> exchange(o.getString("host"), o.getInt("port"), o.getString("id"), code, members == null ? null : members.own(), members != null && members.established() ? members : null)));
-      Exception actionable = null; JSONObject result = null; for (Future<JSONObject> job : jobs) { JSONObject r; try { r = job.get(7, TimeUnit.SECONDS); } catch (Exception e) { Throwable cause = e.getCause(); if (cause != null && cause.getMessage() != null && cause.getMessage().contains("原组")) actionable = new IOException(cause.getMessage()); continue; } if (result != null && !result.getString("token").equals(r.getString("token"))) throw new IOException("配对码冲突，请扫描二维码或重试"); result = r; }
+      for (JSONObject o : offers.values()) jobs.add(clients.submit(() -> exchange(o.getString("host"), o.getInt("port"), o.getString("id"), code, members == null ? null : members.own(), members != null && members.established() ? members : null, members)));
+      Exception actionable = null; JSONObject result = null; for (Future<JSONObject> job : jobs) { JSONObject r; try { r = job.get(14, TimeUnit.SECONDS); } catch (Exception e) { Throwable cause = e.getCause(); if (e instanceof TimeoutException || cause instanceof SocketTimeoutException) actionable = new IOException("配对超时，请重试"); else if (cause != null && actionable(cause.getMessage())) actionable = new IOException(cause.getMessage()); continue; } if (result != null && !result.getString("token").equals(r.getString("token"))) throw new IOException("配对码冲突，请扫描二维码或重试"); result = r; }
       if (result == null && actionable != null) throw actionable;
       if (result == null) throw new IOException("配对码错误、已过期或尝试过于频繁，请查看最新配对码"); return result;
     } finally { clients.shutdownNow(); }

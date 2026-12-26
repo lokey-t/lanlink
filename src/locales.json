@@ -853,6 +853,12 @@
     "无法完成更新准备，请重试": {
       "en": "Could not prepare the update. Try again."
     },
+    "无法读取当前应用的签名要求，请手动安装": {
+      "en": "Could not read the current app’s signing requirement. Install manually."
+    },
+    "更新包与当前应用的签名不匹配，请手动安装": {
+      "en": "The update does not match the current app’s signing identity. Install manually."
+    },
     "更新已准备好，请退出软件以完成安装": {
       "en": "Update ready. Exit LanLink to finish installing."
     },
@@ -972,6 +978,9 @@
     },
     "更新包无效": {
       "en": "Invalid update package"
+    },
+    "更新包缺少可用的主界面或图标，已取消安装": {
+      "en": "Installation canceled. The update lacks a usable main activity or app icon."
     },
     "此更新与当前版本或设备不兼容": {
       "en": "This update is incompatible with the current version or device"
@@ -5984,9 +5993,6 @@
     "授权成功后自动开启，可随时关闭": {
       "en": "Turns on after authorization. You can turn it off at any time."
     },
-    "开机自动启动": {
-      "en": "Start after reboot"
-    },
     "异常退出自动恢复": {
       "en": "Restart after an unexpected exit"
     },
@@ -6005,9 +6011,6 @@
     "后台运行无限制": {
       "en": "Unrestricted background activity"
     },
-    "开机自动启动（待重启验证）": {
-      "en": "Start after reboot (verification pending)"
-    },
     "等待授权通道连接": {
       "en": "Waiting for an authorized helper"
     },
@@ -6019,9 +6022,6 @@
     },
     "请重新打开应用以更新后台运行设置": {
       "en": "Reopen the app to update background settings"
-    },
-    "后台运行与自启动": {
-      "en": "Background activity and auto-start"
     },
     "设置省电白名单，减少后台连接中断": {
       "en": "Adjust battery settings to reduce background disconnections"
@@ -6038,50 +6038,44 @@
     "后台运行：未检测到系统限制": {
       "en": "Background activity: no system restriction detected"
     },
-    "自启动：请在系统设置中确认": {
-      "en": "Auto-start: check in system settings"
+    "上次 LanLink 停止时，系统限制了后台运行。请按下方说明将电池使用设为「不受限制」。": {
+      "en": "Android was restricting background activity when LanLink stopped. Follow the steps below to set battery use to Unrestricted."
     },
-    "LanLink 上次在后台停止，当时系统限制了后台运行。请按下方说明将电池设为「不受限制」，并允许自启动。": {
-      "en": "LanLink stopped in the background while the system was restricting background activity. Follow the instructions below to set battery use to Unrestricted and allow auto-start."
+    "LanLink 上次在后台意外停止，系统未提供明确原因。请按下方说明检查电池和后台运行限制。": {
+      "en": "LanLink stopped unexpectedly in the background. Android did not report a clear cause. Follow the steps below to check battery and background restrictions."
     },
-    "LanLink 上次在后台意外停止，系统未提供明确原因。请按下方说明检查电池限制和自启动设置。": {
-      "en": "LanLink stopped unexpectedly in the background. Android did not report a clear cause. Follow the instructions below to check battery restrictions and auto-start."
-    },
-    "系统因内存不足停止了后台运行的 LanLink。你可以在下方检查电池限制和自启动设置。": {
-      "en": "Android stopped LanLink in the background because memory was low. You can check battery restrictions and auto-start below."
+    "系统因内存不足停止了后台运行的 LanLink。你可以在下方检查电池和后台运行限制。": {
+      "en": "Android stopped LanLink in the background because memory was low. You can check battery and background restrictions below."
     },
     "设置电池使用限制": {
       "en": "Manage battery restrictions"
     },
-    "设置自启动与后台运行": {
-      "en": "Set auto-start and background activity"
-    },
     "无法打开系统设置，请手动进入 LanLink 应用信息进行设置": {
       "en": "Unable to open system settings. Open LanLink's app information in Settings to adjust these options."
     },
-    "若打开的是应用信息页，请按上方机型说明进入电池或自启动选项。设置后返回即可；这些设置无法保证系统永不清理后台。": {
-      "en": "If the app information screen opens, follow the instructions above to find battery or auto-start options. Return here when finished. These settings cannot guarantee that the system will never stop the app."
+    "设置后返回即可。系统仍可能停止后台应用。": {
+      "en": "Return here when finished. Android may still stop background apps."
     },
     "完成 / 稍后设置": {
       "en": "Done / Set up later"
     },
-    "小米 / Redmi / POCO：在应用信息的省电策略中选择「无限制」，并在权限或手机管家中允许 LanLink 自启动。菜单名称可能因 MIUI / HyperOS 版本不同而变化。": {
-      "en": "Xiaomi / Redmi / POCO: select No restrictions in the app's battery settings, and allow LanLink to auto-start in Permissions or Security. Menu names vary by MIUI / HyperOS version."
+    "小米 / Redmi / POCO：在应用信息的省电策略中选择「无限制」。菜单名称可能因 MIUI / HyperOS 版本不同而变化。": {
+      "en": "Xiaomi / Redmi / POCO: select No restrictions in the app's battery settings. Menu names vary by MIUI / HyperOS version."
     },
-    "华为 / 荣耀：在应用启动管理中找到 LanLink，关闭自动管理，并允许自启动、关联启动和后台活动。部分机型在电池设置中提供这些选项。": {
-      "en": "Huawei / Honor: find LanLink in App launch, turn off automatic management, and allow auto-launch, secondary launch, and background activity. Some models list these options under Battery."
+    "华为 / 荣耀：在应用启动管理中找到 LanLink，允许后台活动。部分机型在电池设置中提供此选项。": {
+      "en": "Huawei / Honor: find LanLink in App launch and allow background activity. Some models list this option under Battery."
     },
-    "OPPO / realme / 一加：在应用信息的电池管理中允许后台活动，并在自启动管理中允许 LanLink 自启动。菜单名称可能因系统版本不同而变化。": {
-      "en": "OPPO / realme / OnePlus: allow background activity in the app's battery settings and enable LanLink in auto-start management. Menu names vary by system version."
+    "OPPO / realme / 一加：在应用信息的电池管理中允许后台活动。菜单名称可能因系统版本不同而变化。": {
+      "en": "OPPO / realme / OnePlus: allow background activity in the app's battery settings. Menu names vary by system version."
     },
-    "vivo / iQOO：在电池后台耗电管理中允许 LanLink 后台高耗电，并在权限管理中允许自启动。": {
-      "en": "vivo / iQOO: allow high background power consumption for LanLink in battery settings and enable auto-start in permission management."
+    "vivo / iQOO：在电池后台耗电管理中允许 LanLink 后台高耗电。": {
+      "en": "vivo / iQOO: allow high background power consumption for LanLink in battery settings."
     },
-    "三星：在应用信息的电池选项中选择「不受限制」，并将 LanLink 加入「从不休眠的应用」。如系统没有自启动开关，无需另行设置。": {
-      "en": "Samsung: select Unrestricted in the app's battery settings and add LanLink to Never sleeping apps. If there is no auto-start option, no additional auto-start setting is needed."
+    "三星：在应用信息的电池选项中选择「不受限制」，并将 LanLink 加入「从不休眠的应用」。": {
+      "en": "Samsung: select Unrestricted in the app's battery settings and add LanLink to Never sleeping apps."
     },
-    "在应用信息的电池设置中允许后台运行或选择「不受限制」。如手机提供自启动管理，请允许 LanLink 自启动；没有此选项时可跳过。": {
-      "en": "Allow background activity or select Unrestricted in the app's battery settings. If your phone has auto-start management, enable it for LanLink; otherwise, skip that step."
+    "在应用信息的电池设置中允许后台运行或选择「不受限制」。": {
+      "en": "Allow background activity or select Unrestricted in the app's battery settings."
     },
     "已检测到这台组内手机，请解锁手机，允许 USB 调试并勾选始终允许此电脑": {
       "en": "This phone in your group was detected. Unlock it, allow USB debugging, and select Always allow from this computer."
@@ -6934,6 +6928,14 @@
     "已取消切换主设备，设置尚未保存。": {
       "en": "Master switch cancelled; settings were not saved.",
       "zh-Hant": "已取消切換主裝置，設定尚未儲存。"
+    },
+    "上次在线": {
+      "en": "Last online",
+      "zh-Hant": "上次在線"
+    },
+    "暂无记录": {
+      "en": "No record yet",
+      "zh-Hant": "暫無記錄"
     },
     "不在线设备": {
       "en": "Offline devices",

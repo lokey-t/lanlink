@@ -270,25 +270,27 @@ function uniqueAssets(releases) {
 const run = promisify(execFile);
 const decompress = promisify(gunzip);
 
-export function macUpdateRequirement(details) {
+export function macUpdateRequirement(details, requirements = '') {
  // Only legacy ad-hoc builds lack a persistent signing identity.
  if (/^Signature=adhoc$/m.test(details)) return null;
- const requirement = /^designated => (.+)$/m.exec(details)?.[1];
- if (!requirement) throw Error('Unable to read the installed signing requirement');
+ // codesign -r- writes requirements to stdout, while -dvv diagnostics go to stderr.
+ const requirement = /^designated => (.+)$/m.exec(requirements+'\n'+details)?.[1]?.trim();
+ if (!requirement) throw new UpdateError('无法读取当前应用的签名要求，请手动安装');
  return requirement;
 }
 
-export async function verifyMacUpdate(installed, staged) {
+export async function verifyMacUpdate(installed, staged, codesign = run) {
  const bridge = 'Contents/Resources/native/macos/LanLinkBridge';
- await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R=identifier "com.lanlink.native"', staged]);
+ await codesign('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R=identifier "com.lanlink.native"', staged]);
  for (const relative of ['', bridge]) {
   const previous = path.join(installed, relative);
   const next = path.join(staged, relative);
-  await run('/usr/bin/codesign', ['--verify', '--strict', '-R=identifier "'+(relative ? 'com.lanlink.native.bridge' : 'com.lanlink.native')+'"', next]);
-  const {stderr} = await run('/usr/bin/codesign', ['-dvv', '-r-', previous]);
-  const requirement = macUpdateRequirement(stderr);
+  await codesign('/usr/bin/codesign', ['--verify', '--strict', '-R=identifier "'+(relative ? 'com.lanlink.native.bridge' : 'com.lanlink.native')+'"', next]);
+  const {stdout,stderr} = await codesign('/usr/bin/codesign', ['-dvv', '-r-', previous]);
+  const requirement = macUpdateRequirement(stderr,stdout);
   if (requirement === null) continue;
-  await run('/usr/bin/codesign', ['--verify', '--strict', '-R='+requirement, next]);
+  try { await codesign('/usr/bin/codesign', ['--verify', '--strict', '-R='+requirement, next]); }
+  catch (cause) { throw new UpdateError('更新包与当前应用的签名不匹配，请手动安装', {cause}); }
  }
 }
 

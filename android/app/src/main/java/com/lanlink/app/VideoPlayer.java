@@ -32,10 +32,34 @@ final class VideoPlayer implements AutoCloseable {
   private volatile boolean audioPermissionNeeded;
   volatile int width, height;
   volatile long renderedFrames;
+  volatile long submittedFrames, decodedFrames;
   MediaCodec decoder;
   private final Object codecLock = new Object();
+  private final MediaCodec.BufferInfo outputInfo = new MediaCodec.BufferInfo();
   private Thread outputThread;
+  private volatile long renderedPointer;
+  private final android.util.LongSparseArray<Long> pointers = new android.util.LongSparseArray<>();
+  private final Samples arrivalToCodec = new Samples(), decodeTime = new Samples();
+
+  private static final class Samples {
+    final long[] values = new long[256];
+    int size;
+    synchronized void add(long us) {
+      if (size < values.length && us >= 0) values[size++] = us;
+    }
+    synchronized long p95() {
+      if (size == 0) return 0;
+      java.util.Arrays.sort(values,0,size);
+      long result = values[(size*95-1)/100];
+      size = 0;
+      return result;
+    }
+  }
   int decoderWidth, decoderHeight;
+  private boolean adaptiveAvc, disableAdaptiveAvc, decoderHevc;
+  private volatile boolean tryHevc;
+  private int displayHz;
+  volatile long decoderStarts, adaptiveResizes, inputTimeouts;
   volatile boolean needKey = true;
   volatile boolean receivingH264;
   volatile String session;
@@ -67,6 +91,10 @@ final class VideoPlayer implements AutoCloseable {
           }
 
           public void onSurfaceTextureUpdated(SurfaceTexture t) {
+            if (!closed && viewport != null) {
+              LinkService service = LinkService.instance;
+              viewport.displayPointer(service != null && peerId.equals(service.active) ? renderedPointer : 0);
+            }
             renderedFrames++;
           }
         });
@@ -75,6 +103,8 @@ final class VideoPlayer implements AutoCloseable {
   }
 
   void start() {
+    Display display = texture.getDisplay();
+    displayHz = display == null ? 60 : Math.round(display.getRefreshRate());
     main.post(metrics);
     new Thread(this::run, "lanlink-video-player").start();
   }
@@ -87,9 +117,16 @@ final class VideoPlayer implements AutoCloseable {
       while (!closed) {
         synchronized (codecLock) {
           try { if (decoder != null) drainOutput(); }
-          catch (RuntimeException failure) { stopDecoder(); }
+          catch (RuntimeException failure) {
+            if (adaptiveAvc) disableAdaptiveAvc = true;
+            stopDecoder();
+          }
+          try {
+            // No pending PTS means there is nothing to drain. The next
+            // submission wakes us immediately, even on a static desktop.
+            if (!closed) codecLock.wait(pointers.size() == 0 ? 250 : 4);
+          } catch (InterruptedException stopped) { return; }
         }
-        try { Thread.sleep(4); } catch (InterruptedException stopped) { return; }
       }
     }, "lanlink-video-output");
     outputThread.start();
@@ -109,7 +146,46 @@ final class VideoPlayer implements AutoCloseable {
   }
 
   void render(VideoWire.Frame frame) throws Exception {
-    synchronized (codecLock) { renderLocked(frame); }
+    synchronized (codecLock) {
+      try {
+        renderLocked(frame);
+      } catch (MediaCodec.CodecException failure) {
+        if (!adaptiveAvc || !frame.key || frame.heartbeat) throw failure;
+        // A device can advertise adaptive playback but reject a new SPS.
+        // Retry the same independent frame with a fixed-size decoder.
+        disableAdaptiveAvc = true;
+        stopDecoderLocked();
+        renderLocked(frame);
+      }
+    }
+  }
+
+  private void startDecoder(Surface target, boolean tryAdaptive) throws IOException {
+    String mime = decoderHevc ? "video/hevc" : "video/avc";
+    MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
+    format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, VideoWire.MAX);
+    if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+    format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+    decoder = MediaCodec.createDecoderByType(mime);
+    try {
+      if (tryAdaptive) {
+        MediaCodecInfo.CodecCapabilities caps = decoder.getCodecInfo().getCapabilitiesForType(mime);
+        if (caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+            && caps.getVideoCapabilities().isSizeSupported(1920,1080)) {
+          format.setInteger(MediaFormat.KEY_MAX_WIDTH,1920);
+          format.setInteger(MediaFormat.KEY_MAX_HEIGHT,1080);
+          adaptiveAvc = true;
+        }
+      }
+      decoder.configure(format, target, null, 0);
+      decoder.start();
+      decoderStarts++;
+    } catch (RuntimeException failure) {
+      stopDecoderLocked();
+      if (!tryAdaptive) throw failure;
+      disableAdaptiveAvc = true;
+      startDecoder(target,false);
+    }
   }
 
   private void renderLocked(VideoWire.Frame frame) throws Exception {
@@ -125,7 +201,7 @@ final class VideoPlayer implements AutoCloseable {
       stopDecoder();
       needKey = false;
       if (!painting.compareAndSet(false, true)) return;
-      Bitmap bitmap = BitmapFactory.decodeByteArray(frame.data, 0, frame.data.length);
+      Bitmap bitmap = BitmapFactory.decodeByteArray(frame.data, frame.offset, frame.length);
       main.post(
           () -> {
             try {
@@ -144,16 +220,26 @@ final class VideoPlayer implements AutoCloseable {
     receivingH264 = true;
     Surface target = surface;
     if (target == null) return;
-    if (decoder != null && (decoderWidth != width || decoderHeight != height)) stopDecoder();
+    if (frame.hevc && !tryHevc) throw new IOException("未协商的 HEVC 画面");
+    if (frame.hevc != decoderHevc) {
+      if (!frame.key) { needKey = true; return; }
+      stopDecoderLocked();
+      decoderHevc = frame.hevc;
+    }
+    if (decoder != null && (decoderWidth != width || decoderHeight != height)) {
+      // The Windows encoder includes SPS/PPS and IDR in a single access unit.
+      // Avoid stopping input long enough for the 150 ms QUIC queue to expire.
+      if (adaptiveAvc && frame.key && width <= 1920 && height <= 1080) {
+        decoderWidth = width;
+        decoderHeight = height;
+        adaptiveResizes++;
+        main.post(() -> { if (!closed) fit(); });
+      } else stopDecoderLocked();
+    }
     if (decoder == null) {
       if (!frame.key) return;
-      MediaFormat format = MediaFormat.createVideoFormat("video/avc", width, height);
-      format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, VideoWire.MAX);
-      if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-      format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-      decoder = MediaCodec.createDecoderByType("video/avc");
-      decoder.configure(format, target, null, 0);
-      decoder.start();
+      startDecoder(target, !disableAdaptiveAvc && rtc instanceof QuicVideo &&
+          "win32".equals(peer.info.optString("platform")) && width <= 1920 && height <= 1080);
       startOutput();
       decoderWidth = width;
       decoderHeight = height;
@@ -166,8 +252,8 @@ final class VideoPlayer implements AutoCloseable {
             }
           });
     }
-    if (needKey && !frame.key) return;
     drainOutput();
+    if (needKey && !frame.key) return;
     // A short Surface stall can fill the output queue. Drain while waiting
     // instead of resetting the decoder (and losing its references) after 10 ms.
     int index;
@@ -177,29 +263,57 @@ final class VideoPlayer implements AutoCloseable {
       if(SystemClock.elapsedRealtime()>=deadline)break;
     }
     if (index < 0) {
-      stopDecoder();
+      inputTimeouts++;
+      VideoTransport transport = rtc;
+      if (adaptiveAvc && transport instanceof QuicVideo) {
+        // A short Surface backlog lost this reference. Stopping MediaCodec
+        // here can block the player and its output lock for seconds. Resume
+        // on an independent access unit. The Windows watchdog still rebuilds
+        // the decoder if input arrives but output does not recover.
+        needKey = true;
+        Runnable request = ((QuicVideo)transport).onNeedKey;
+        if (request != null) request.run();
+      } else stopDecoderLocked();
       return;
     }
     ByteBuffer input = decoder.getInputBuffer(index);
-    if (input == null || input.capacity() < frame.data.length) throw new IOException("视频帧超出解码器容量");
+    if (input == null || input.capacity() < frame.length) throw new IOException("视频帧超出解码器容量");
     input.clear();
-    input.put(frame.data);
-    decoder.queueInputBuffer(index, 0, frame.data.length, System.nanoTime() / 1000, 0);
+    input.put(frame.data, frame.offset, frame.length);
+    long pts = System.nanoTime()/1000;
+    if (frame.queuedAt > 0) arrivalToCodec.add((SystemClock.elapsedRealtime()-frame.queuedAt)*1000);
+    if (pointers.size() >= 32) pointers.removeAt(0);
+    pointers.put(pts,frame.pointer);
+    decoder.queueInputBuffer(index, 0, frame.length, pts, 0);
+    submittedFrames++;
     needKey = false;
     drainOutput();
+    if (pointers.size() != 0) codecLock.notifyAll();
   }
 
   void drainOutput() {
-    MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    MediaCodec.BufferInfo info = outputInfo;
     int latest = -1;
+    long pointer = 0;
     for (; ; ) {
       int output = decoder.dequeueOutputBuffer(info, 0);
       if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue;
       if (output < 0) break;
       if (latest >= 0) decoder.releaseOutputBuffer(latest, false);
       latest = output;
+      long pts = info.presentationTimeUs;
+      int position = pointers.indexOfKey(pts);
+      pointer = position < 0 ? 0 : pointers.valueAt(position);
+      if (position >= 0) {
+        decodeTime.add(System.nanoTime()/1000-pts);
+        pointers.removeAt(position);
+      }
     }
-    if (latest >= 0) decoder.releaseOutputBuffer(latest, true);
+    if (latest >= 0) {
+      renderedPointer = pointer;
+      decoder.releaseOutputBuffer(latest, true);
+      decodedFrames++;
+    }
   }
 
   void stopDecoder() {
@@ -207,6 +321,10 @@ final class VideoPlayer implements AutoCloseable {
   }
 
   private void stopDecoderLocked() {
+    pointers.clear();
+    renderedPointer = 0;
+    if (viewport != null) main.post(() -> { if (renderedPointer == 0) viewport.displayPointer(0); });
+    adaptiveAvc = false;
     if (decoder == null) return;
     try {
       decoder.stop();
@@ -229,15 +347,17 @@ final class VideoPlayer implements AutoCloseable {
     if (transport != null) transport.close();
   }
 
-  private static boolean supportsFastAvc() {
+  private static boolean supportsFastAvc() { return hardwareDecoder("video/avc",60); }
+  private static boolean hardwareDecoder(String mime,int fps) {
     try {
-      MediaFormat format = MediaFormat.createVideoFormat("video/avc", 1920, 1080);
-      format.setInteger(MediaFormat.KEY_FRAME_RATE, 60);
+      MediaFormat format = MediaFormat.createVideoFormat(mime, 1920, 1080);
+      format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
       MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
       String name = list.findDecoderForFormat(format);
       if (name == null) return false;
       for (MediaCodecInfo info : list.getCodecInfos()) {
-        if (info.getName().equals(name)) return info.isHardwareAccelerated();
+        if (info.getName().equals(name)) return info.isHardwareAccelerated() &&
+            info.getCapabilitiesForType(mime).getVideoCapabilities().areSizeAndRateSupported(1920,1080,fps);
       }
     } catch (RuntimeException ignored) {}
     return false;
@@ -246,10 +366,21 @@ final class VideoPlayer implements AutoCloseable {
   void run() {
     boolean jpegOnly = false, legacy = false, h264Only = false;
     boolean fastAvc = supportsFastAvc();
+    boolean advanced = true;
+    int failedRepairs = 0;
+    long lastRepair = 0;
+    boolean retryQuic = false;
     try {
       while (!closed) {
+        if (retryQuic && failedRepairs > 2) {
+          Thread.sleep(1500);
+          if (closed) break;
+        }
         final AtomicBoolean startupTimedOut = new AtomicBoolean();
-        final AtomicBoolean switchToTcp = new AtomicBoolean();
+        final AtomicBoolean reopenVideo = new AtomicBoolean();
+        final AtomicBoolean resetDecoder = new AtomicBoolean();
+        final AtomicBoolean requestingKey = new AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicLong keyAt = new java.util.concurrent.atomic.AtomicLong(-1000);
         try {
           LinkService service = LinkService.instance;
           if (requireControl) {
@@ -266,9 +397,45 @@ final class VideoPlayer implements AutoCloseable {
             int maxFps = !jpegOnly && fastAvc && !recoveringVideo ? 60 : 30;
             // A hardware decoder that reaches 60 fps also takes the wider bitrate range.
             JSONObject media = Wire.obj("h264", !jpegOnly, "audio", 1, "audioRouting", 1, "maxFps", maxFps, "maxBitrate", maxFps == 60 ? 20_000_000 : AdaptiveVideo.LEGACY_RATE);
+            if (retryQuic) media.put("resumeBitrate", Math.min(bitrate, AdaptiveVideo.LEGACY_RATE));
             if(peer.fastPath==null&&peer.quicConn!=0&&System.currentTimeMillis()>rtcCooldown){
-              try{long channel=new java.security.SecureRandom().nextInt()&0xffffffffL;if(channel==0)channel=1;rtc=LinkService.instance.quic.video(peer,channel);info=peer.request("videoOpen",new JSONObject(media.toString()).put("quic",channel));session=info.getString("id");if(info.optLong("quic")!=channel)throw new IOException("QUIC 串流协商失败");rtc.ready();}
-              catch(Exception unavailable){if(rtc!=null)rtc.close();rtc=null;rtcCooldown=System.currentTimeMillis()+30000;if(session!=null){try{peer.request("videoStop",Wire.obj("id",session));}catch(Exception ignored){}session=null;}}
+              try {
+                long channel = new java.security.SecureRandom().nextInt() & 0xffffffffL;
+                if (channel == 0) channel = 1;
+                rtc = peer.quic.video(peer,channel);
+                JSONObject offer = new JSONObject(media.toString()).put("quic",channel);
+                boolean macHost = "darwin".equals(peer.info.optString("platform"));
+                if ((macHost || "win32".equals(peer.info.optString("platform"))) && !jpegOnly) {
+                  if (macHost) offer.put("macFrames",1);
+                  else offer.put("adaptiveIdle",1);
+                  tryHevc = advanced && fastAvc && !recoveringVideo && hardwareDecoder("video/hevc",60);
+                  if (tryHevc) offer.put("hevc",1);
+                  if (advanced && maxFps==60) {
+                    for (int hz : new int[]{120,90}) {
+                      if (displayHz>=hz && hardwareDecoder("video/avc",hz) &&
+                          (!tryHevc || hardwareDecoder("video/hevc",hz))) {
+                        offer.put("fastHz",hz);
+                        break;
+                      }
+                    }
+                  }
+                  if (viewport != null && requireControl) offer.put("localCursor",1);
+                  if (peer.quic.info != null && peer.quic.info.optInt("videoRepair")==1) offer.put("videoRepair",1);
+                }
+                info = peer.request("videoOpen",offer);
+                session = info.getString("id");
+                if (info.optLong("quic") != channel) throw new IOException("QUIC 串流协商失败");
+                rtc.ready();
+              } catch (Exception unavailable) {
+                if (rtc != null) rtc.close();
+                rtc = null;
+                if (retryQuic) throw unavailable;
+                rtcCooldown = System.currentTimeMillis()+30000;
+                if (session != null) {
+                  try { peer.request("videoStop", Wire.obj("id",session)); } catch (Exception ignored) {}
+                  session = null;
+                }
+              }
             }
             if(rtc==null && peer.fastPath==null && peer.info.optJSONObject("capabilities")!=null && peer.info.optJSONObject("capabilities").optInt("rtcVideo")==1 && System.currentTimeMillis()>rtcCooldown){
               try{RtcVideo stream=new RtcVideo(LinkService.instance);rtc=stream;info=peer.request("videoOpen",new JSONObject(media.toString()).put("rtc",stream.offer()));session=info.getString("id");stream.accept(info.getString("rtc"));rtc.ready();if(closed)throw new IOException("CONTROL_ENDED: 画面请求已取消");}
@@ -277,6 +444,7 @@ final class VideoPlayer implements AutoCloseable {
             if(rtc==null)info = peer.request("videoOpen", media);
             h264Only = info.optBoolean("h264Only");
             session = info.getString("id");
+            retryQuic = false;
             if(rtc!=null) {
               final Wire videoPeer = peer;
               final String videoSession = session;
@@ -284,9 +452,13 @@ final class VideoPlayer implements AutoCloseable {
               transport.keyCallback(() -> {
                 LinkService currentService = LinkService.instance;
                 if (currentService != null) currentService.jobs.execute(() -> {
-                  if (closed || rtc != transport) return;
+                  if (closed || rtc != transport || !requestingKey.compareAndSet(false,true)) return;
+                  long now = SystemClock.elapsedRealtime();
+                  if (now - keyAt.get() < 750) { requestingKey.set(false); return; }
+                  keyAt.set(now);
                   try { videoPeer.request("videoKey", Wire.obj("id", videoSession)); }
                   catch (Exception ignored) {}
+                  finally { requestingKey.set(false); }
                 });
               });
             }
@@ -304,10 +476,36 @@ final class VideoPlayer implements AutoCloseable {
             updateAudio(peer, session, info);
           }
           feedback.reset();
-          final java.util.concurrent.ScheduledExecutorService keeper=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
           final String keepSession=session;final Wire keepPeer=peer;final VideoWire keepConnection=connection;final VideoTransport keepRtc=rtc;
           final long connectedAt=SystemClock.elapsedRealtime(), initialFrames=renderedFrames;
+          final QuicVideo quic = keepRtc instanceof QuicVideo ? (QuicVideo)keepRtc : null;
+          final boolean windows = quic != null && "win32".equals(keepPeer.info.optString("platform"));
+          final java.util.concurrent.ScheduledExecutorService keeper=java.util.concurrent.Executors.newScheduledThreadPool(windows ? 2 : 1);
+          if (windows) {
+            WindowsVideoRecovery recovery = new WindowsVideoRecovery(connectedAt,decodedFrames,initialFrames);
+            keeper.scheduleWithFixedDelay(() -> {
+              if (closed || quic.closed || rtc != quic || !keepSession.equals(session) ||
+                  !quic.sawAvc || surface == null) return;
+              switch (recovery.poll(SystemClock.elapsedRealtime(),quic.acceptedAvc,decodedFrames,renderedFrames)) {
+                case DECODER:
+                  // The player thread owns input, so the watchdog never
+                  // blocks on MediaCodec while checking presentation.
+                  resetDecoder.set(true);
+                  break;
+                case KEY:
+                  if (quic.onNeedKey != null) quic.onNeedKey.run();
+                  break;
+                case REOPEN:
+                  reopenVideo.set(true);
+                  quic.close();
+                  break;
+                default: break;
+              }
+            },500,500,java.util.concurrent.TimeUnit.MILLISECONDS);
+          }
           final java.util.concurrent.atomic.AtomicLong presentedAtPoll = new java.util.concurrent.atomic.AtomicLong(initialFrames);
+          final java.util.concurrent.atomic.AtomicLong submittedAtPoll = new java.util.concurrent.atomic.AtomicLong(submittedFrames);
+          final java.util.concurrent.atomic.AtomicLong decodedAtPoll = new java.util.concurrent.atomic.AtomicLong(decodedFrames);
           final boolean allowJpegFallback=!jpegOnly&&!h264Only;
           keeper.scheduleWithFixedDelay(()->{
             if(closed||keepSession==null||!keepSession.equals(session))return;
@@ -319,16 +517,31 @@ final class VideoPlayer implements AutoCloseable {
               long count=presented-presentedAtPoll.getAndSet(presented);
               // A lost first IDR means no frame has reached render() yet.
               // Distinguish rejected AVC deltas from a quiet encoder startup.
-              QuicVideo quic = keepRtc instanceof QuicVideo ? (QuicVideo)keepRtc : null;
+              if (windows) {
+                long inputs = submittedFrames, outputs = decodedFrames;
+                report.put("presented",count)
+                    .put("submitted",inputs-submittedAtPoll.getAndSet(inputs))
+                    .put("decoded",outputs-decodedAtPoll.getAndSet(outputs))
+                    .put("decoderStarts",decoderStarts).put("adaptiveResizes",adaptiveResizes)
+                    .put("acceptedAvc",quic.acceptedAvc).put("inputTimeouts",inputTimeouts)
+                    .put("arrivalToCodecP95Us",arrivalToCodec.p95()).put("decodeP95Us",decodeTime.p95())
+                    .put("reordered",quic.reordered).put("gapTimeouts",quic.gapTimeouts);
+              }
+              int received = report.optInt("frames");
               if(quic!=null && quic.sawAvc && surface!=null &&
-                  quic.stalled(count,report.optInt("frames"),waiting || quic.needsKey())){
-                // Keep control on QUIC. Reopen only the media stream on the
-                // authenticated TCP path, without falling back to screenshots.
-                switchToTcp.set(true);
+                  quic.stalled(count,received,waiting || quic.needsKey()) &&
+                  (!windows || received >= 6 && count >= 6)){
+                // Preserve recovery for alternating sequence gaps at moderate
+                // FPS. The independent monitor handles sparse Windows output.
+                reopenVideo.set(true);
                 keepRtc.close();
                 return;
               }
               long sent=SystemClock.elapsedRealtime();
+              if (windows && (requestingKey.get() || sent-keyAt.get()<750)) {
+                report.put("recovering",true);
+                waiting=false;
+              }
               JSONObject result=keepPeer.request("videoKeep",Wire.obj("id",keepSession,"feedback",report.put("needKey",waiting)));
               if(keepSession.equals(session)){
                 feedback.rtt=SystemClock.elapsedRealtime()-sent;
@@ -361,8 +574,15 @@ final class VideoPlayer implements AutoCloseable {
               render(frame);
               continue;
             }
-            codecLabel=frame.h264?(rtc instanceof QuicVideo?"H.264 · QUIC":rtc!=null?"H.264 · WebRTC":"H.264 · TCP"):legacy?"截图兼容模式":"兼容串流";
-            if (frame.h264 && surface != null) {
+            codecLabel=frame.h264?(rtc instanceof QuicVideo?(frame.hevc?"HEVC · QUIC":"H.264 · QUIC"):rtc!=null?"H.264 · WebRTC":"H.264 · TCP"):legacy?"截图兼容模式":"兼容串流";
+            if (frame.h264 && windows && resetDecoder.getAndSet(false)) {
+              synchronized (codecLock) {
+                if (adaptiveAvc) disableAdaptiveAvc = true;
+                stopDecoderLocked();
+              }
+              if (!frame.key && quic.onNeedKey != null) quic.onNeedKey.run();
+            }
+            if (frame.h264 && surface != null && !windows) {
               long now = SystemClock.elapsedRealtime(), presented = renderedFrames;
               if (presented != lastPresented || now - lastH264At >= 1500) undecodedSince = now;
               lastPresented = presented;
@@ -376,9 +596,35 @@ final class VideoPlayer implements AutoCloseable {
           }
           } finally {keeper.shutdownNow();}
         } catch (Exception error) {
-          if(switchToTcp.get()){
-            rtcCooldown=System.currentTimeMillis()+30000;
-            continue; // finally closes the old session; no reconnect backoff.
+          // Permission and ownership errors must stop playback, including during a codec change.
+          String failureMessage=error.getMessage();
+          if (failureMessage!=null && (failureMessage.startsWith("CONSENT_DENIED:") ||
+              failureMessage.startsWith("CONTROL_ENDED:") || failureMessage.startsWith("CONTROL_CONFLICT:"))) {
+            final String message=failureMessage.substring(failureMessage.indexOf(':')+1).trim();
+            main.post(()->status.setText(message));
+            closed=true;
+            break;
+          }
+          if (advanced && tryHevc && rtc instanceof QuicVideo &&
+              (decoderHevc || startupTimedOut.get()) &&
+              (error instanceof MediaCodec.CodecException || error instanceof IOException ||
+               startupTimedOut.get() || reopenVideo.get())) {
+            advanced=false;
+            tryHevc=false;
+            retryQuic=true;
+            continue;
+          }
+          if(reopenVideo.get() || rtc instanceof QuicVideo && peer.quicConn != 0 &&
+              "win32".equals(peer.info.optString("platform")) && error instanceof java.net.SocketTimeoutException){
+            // Change only the media channel. The existing control lease and
+            // negotiated QUIC connection remain in place.
+            long now = SystemClock.elapsedRealtime();
+            failedRepairs = now-lastRepair > 30000 ? 1 : failedRepairs+1;
+            lastRepair = now;
+            retryQuic = true;
+            if (failedRepairs <= 2) continue;
+            main.post(() -> {if (!closed) status.setText(Language.t("画面已中断，正在重新连接"));});
+            continue;
           }
           boolean retryStandardAvc = fastAvc
               && (startupTimedOut.get() || error instanceof MediaCodec.CodecException);

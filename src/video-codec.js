@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { decoderSlots } from './video-slots.js';
+import { decoderSlots, textureSlots } from './video-slots.js';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -185,10 +185,46 @@ class RawFrameParser {
     }
   }
 }
+function directDecoder(raw,onFrame,onError){
+  let stopped=false, diagnostic='', ready=false, needKey=true;
+  const slots=textureSlots(frame=>{
+    ready=true;
+    clearTimeout(timer);
+    onFrame(frame);
+  });
+  if(!slots)return;
+  const child=spawn(slots.exe,['--direct',slots.id,String(raw.width),String(raw.height)],
+    {windowsHide:true,stdio:['pipe','pipe','pipe']});
+  let timer;
+  const fail=error=>{if(!stopped){stopped=true;clearTimeout(timer);slots.close();onError(error);}};
+  child.on('error',fail);
+  child.on('close',code=>fail(Error('DXVA '+code+' '+diagnostic)));
+  child.stderr.on('data',data=>{diagnostic=(diagnostic+data).slice(-512);});
+  child.stdin.on('error',()=>{}); // Diagnostic arrives with the worker close event.
+  child.stdout.on('data',data=>{try{slots.push(data);}catch(error){fail(error);}});
+  return {native:true,hardware:true,direct:true,pid:child.pid,
+    push(frame){
+      if(stopped || !child.stdin.writable || needKey && !frame.key)return false;
+      if(child.stdin.writableLength>2*1024*1024){fail(Error('DXVA backlog'));return false;}
+      needKey=false;
+      if(!ready && !timer)timer=setTimeout(()=>fail(Error('DXVA startup timeout')),1200);
+      const size=Buffer.allocUnsafe(4);
+      size.writeUInt32LE(frame.data.length);
+      child.stdin.write(Buffer.concat([size,frame.data]));
+      return true;
+    },
+    close(){stopped=true;clearTimeout(timer);slots.close();return stopVideoProcess(child);}
+  };
+}
+
 export function createDecoder(exe, onFrame, onError, raw) {
   if (raw && (!Number.isInteger(raw.width) || !Number.isInteger(raw.height) ||
       raw.width < 1 || raw.height < 1 || raw.width > 4096 || raw.height > 4096 ||
       raw.width * raw.height > 4096 * 2048)) throw Error('VIDEO_SURFACE_FAILED: 视频尺寸超出显示缓冲');
+  if(raw?.direct && raw.borrow){
+    const direct=directDecoder(raw,onFrame,onError);
+    if(direct)return direct;
+  }
   const output = raw
     ? ['-vf', `scale=${raw.width}:${raw.height}:flags=fast_bilinear`, '-pix_fmt', 'bgra', '-c:v', 'rawvideo', '-threads:v', '1', '-f', 'rawvideo']
     : ['-c:v', 'mjpeg', '-threads:v', '1', '-q:v', '3', '-f', 'image2pipe'];

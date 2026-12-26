@@ -24,7 +24,7 @@ $license = @((Join-Path $runtime 'NODE-LICENSE'), (Join-Path $runtime 'LICENSE')
 if (-not $license) { throw 'Node license missing: use a complete official runtime directory.' }
 New-Item -ItemType Directory -Force (Join-Path $output 'runtime') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'native/audio-engine/target/release/lanlink_audio.dll') -Destination (Join-Path $output 'runtime/lanlink_audio.dll')
-foreach ($name in @('lanlink_core.dll','lanlink-video.exe')) {
+foreach ($name in @('lanlink_core.dll','lanlink-video.exe','lanlink-capture.exe')) {
     Copy-Item -LiteralPath (Join-Path $root "native/core/target/release/$name") -Destination (Join-Path $output "runtime/$name")
 }
 Copy-Item -LiteralPath (Join-Path $runtime 'node.exe') -Destination (Join-Path $output 'runtime/node.exe')

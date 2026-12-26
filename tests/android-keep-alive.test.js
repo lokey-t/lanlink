@@ -7,7 +7,7 @@ import path from 'node:path';
 import {keepAliveChecks} from '../src/permission-policy.js';
 
 const tool=name=>process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,'bin',name+(process.platform==='win32'?'.exe':'')):name;
-test('Android generated background contract, opt-out, boot proof and restart policy',
+test('Android generated background contract, legacy boot opt-out and restart policy',
   {skip:spawnSync(tool('javac'),['-version']).status!==0},async()=>{
     const dir=await mkdtemp(path.join(os.tmpdir(),'lanlink-keepalive-'));
     const base='android/app/src/main/java/com/lanlink/app/';
@@ -21,6 +21,9 @@ class Check {
    assert !Arrays.asList(PermissionPolicy.ALL).contains("keepAlive");
    Map<String,Object> checks=new HashMap<>();
    for(String key:args)checks.put(key,true);
+   assert !checks.containsKey("boot");
+   assert KeepAlivePolicy.status("android",checks).equals("保活正常");
+   checks.put("boot",false);
    assert KeepAlivePolicy.status("android",checks).equals("保活正常");
    for(String key:args){
      checks.put(key,"true");assert !PermissionPolicy.keepAliveReady(checks);
@@ -47,10 +50,6 @@ class Check {
    assert !KeepAlivePolicy.previousShutdown(1,3);
    assert !KeepAlivePolicy.previousShutdown(2,2);
    assert KeepAlivePolicy.previousShutdown(1,2);
-   assert !KeepAlivePolicy.bootVerified(true,-1,-1);
-   assert !KeepAlivePolicy.bootVerified(true,1,2);
-   assert !KeepAlivePolicy.bootVerified(false,2,2);
-   assert KeepAlivePolicy.bootVerified(true,2,2);
  }
 }`);
       const compile=spawnSync(tool('javac'),['-encoding','UTF-8','-d',dir,runner,base+'PermissionPolicy.java',base+'KeepAlivePolicy.java',base+'ShellIdentity.java'],{encoding:'utf8'});

@@ -244,6 +244,14 @@ namespace LanLink.Desktop {
         throw new Exception("Navigation not centered");
     }
     internal async Task VerifyDockAndTimeout(){
+      WindowState=WindowState.Minimized;
+      await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+      if(WindowState!=WindowState.Minimized||titleBar.Visible||keyBar.Visible)throw new Exception("Minimizing must retract both bars");
+      WindowState=WindowState.Normal;
+      await Dispatcher.InvokeAsync(UpdateLayout,System.Windows.Threading.DispatcherPriority.Render);
+      Edges(new Point(90,12));
+      Edges(new Point(90,ActualHeight-BarHeight-12));
+      VerifyExternalBars();
       var area=CurrentWorkArea();
       double x=Left,y=Top;
       Left=area.Left;Top=area.Top;
@@ -685,6 +693,22 @@ namespace LanLink.Desktop {
       }
       sidebarTimer.Tick+=delegate{double t=Math.Min(1,sidebarClock.Elapsed.TotalMilliseconds/220);double eased=t*t*(3-2*t);ApplySidebarExtent(Math.Round(sidebarFrom+((SidebarCollapsed?0:64)-sidebarFrom)*eased));if(sidebarAnimationProbe!=null)sidebarAnimationProbe();if(t>=1){sidebarTimer.Stop();if(SidebarCollapsed)SetSideWidth(0);WindowSize.SaveRemote(this,WindowSize.RemoteFile(MainWindow.DataDir,device.Id));}};
     }
+    // Mac sends a normalized hot spot when the cursor is not baked into the image.
+    // Predict only on the controlling window. Never synthesize an input event here.
+    System.Windows.Shapes.Path macCursor;
+    readonly System.Diagnostics.Stopwatch cursorMotion = new System.Diagnostics.Stopwatch();
+    void DrawMacCursor(Point p) {
+      Canvas.SetLeft(macCursor,p.X);Canvas.SetTop(macCursor,p.Y);
+    }
+    void UpdateMacCursor(object frameData) {
+      if(macCursor==null)return;
+      double x=Json.Number(frameData,"cursorX",-1), y=Json.Number(frameData,"cursorY",-1);
+      bool visible=x>=0&&x<=1&&y>=0&&y<=1;
+      macCursor.Visibility=visible ? Visibility.Visible : Visibility.Collapsed;
+      image.Cursor=visible && controlling && IsActive ? Cursors.None : null;
+      if(visible && (!cursorMotion.IsRunning || cursorMotion.ElapsedMilliseconds>=65 || !controlling))
+        DrawMacCursor(new Point(x*image.ActualWidth,y*image.ActualHeight));
+    }
     public RemoteWindow(MainWindow owner, Device d) {
       CompositionTarget.Rendering+=PicturePresented;fpsTimer.Tick+=delegate{UpdateFPS();};fpsTimer.Start();Closed+=delegate{fpsTimer.Stop();CompositionTarget.Rendering-=PicturePresented;};
       SidebarCollapsed=true;main = owner; device = d; ShowInTaskbar = true; Title = Locale.T("桌面控制 · ") + d.Name; MinWidth = d.Platform=="android"?270:320; MinHeight = 360+BarHeight; Resources = owner.Resources; FontFamily = owner.FontFamily; Background = VideoBrush("#F5F8FE"); WindowStartupLocation = WindowStartupLocation.CenterScreen; FitScreen(d.Width, d.Height);
@@ -747,7 +771,18 @@ namespace LanLink.Desktop {
       SourceInitialized += delegate { HwndSource.FromHwnd(new WindowInteropHelper(this).Handle).AddHook(ConstrainSize); };
       StateChanged += delegate { if (WindowState == WindowState.Maximized) { WindowState = WindowState.Normal; ToggleRemoteZoom(); } };
       var frame = new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(phone ? 6 : 12), Child = image, ClipToBounds = true }; screenFrame=frame; screen.Children.Add(frame); dock.Children.Add(screen);
-      if(MacTarget)frame.Padding=new Thickness(MacInset);
+      if(MacTarget) {
+        frame.Padding=new Thickness(MacInset);
+        var pointers=new Canvas { Margin=new Thickness(MacInset), ClipToBounds=true, IsHitTestVisible=false };
+        macCursor=new System.Windows.Shapes.Path { Data=Geometry.Parse("M0,0 L0,18 L5,13 L9,21 L12,19 L8,12 L15,12 Z"),
+          Stroke=Brushes.Black, Fill=Brushes.White, StrokeThickness=1.2, Visibility=Visibility.Collapsed };
+        pointers.Children.Add(macCursor);screen.Children.Add(pointers);
+        image.MouseMove+=delegate(object sender,MouseEventArgs e) {
+          if(!controlling || !IsActive || macCursor.Visibility!=Visibility.Visible)return;
+          cursorMotion.Restart();DrawMacCursor(e.GetPosition(image));
+        };
+        Deactivated+=delegate{image.Cursor=null;};
+      }
       if (phone) {
         screen.Children.Add(CreateDisplayOverlay());
         displayTimer.Tick += async delegate { await RefreshPhoneDisplay(); };
@@ -1093,6 +1128,8 @@ namespace LanLink.Desktop {
       [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr OpenFn(IntPtr window,IntPtr pixels,int width,int height);
       [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr UploadFn(IntPtr handle);
       [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void CloseFn(IntPtr handle);
+      [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate IntPtr SharedFn(IntPtr handle,uint token);
+      internal static readonly SharedFn Shared;
       internal static readonly OpenFn Open;
       internal static readonly UploadFn Upload;
       internal static readonly CloseFn Close;
@@ -1101,6 +1138,8 @@ namespace LanLink.Desktop {
         var module=LoadLibraryEx(file,IntPtr.Zero,0x900);
         if(module==IntPtr.Zero)throw new DllNotFoundException(file);
         Open=(OpenFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_open"),typeof(OpenFn));
+        var shared=GetProcAddress(module,"ll_surface_shared");
+        if(shared!=IntPtr.Zero)Shared=(SharedFn)Marshal.GetDelegateForFunctionPointer(shared,typeof(SharedFn));
         Upload=(UploadFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_upload"),typeof(UploadFn));
         Close=(CloseFn)Marshal.GetDelegateForFunctionPointer(GetProcAddress(module,"ll_surface_close"),typeof(CloseFn));
       }
@@ -1140,7 +1179,7 @@ namespace LanLink.Desktop {
           finally {texture.Unlock();}
         } finally {GpuApi.Close(adapter);adapter=IntPtr.Zero;texture=null;}
       }
-      ImageSource Upload(int width,int height) {
+      ImageSource Upload(int width,int height,uint token=0) {
         if(texture!=null && (texture.PixelWidth!=width || texture.PixelHeight!=height))Detach();
         if(adapter==IntPtr.Zero) {
           texture=new VideoTexture();
@@ -1150,7 +1189,7 @@ namespace LanLink.Desktop {
         if(!texture.IsFrontBufferAvailable)throw new InvalidOperationException("Direct3D surface unavailable");
         texture.Lock();
         try {
-          IntPtr target=GpuApi.Upload(adapter);
+          IntPtr target=token==0 ? GpuApi.Upload(adapter) : GpuApi.Shared==null ? IntPtr.Zero : GpuApi.Shared(adapter,token);
           if(target==IntPtr.Zero)throw new InvalidOperationException("Direct3D upload failed");
           texture.SetBackBuffer(D3DResourceType.IDirect3DSurface9,target);
           texture.AddDirtyRect(new Int32Rect(0,0,width,height));
@@ -1161,6 +1200,9 @@ namespace LanLink.Desktop {
         int width = (int)Json.Number(frame,"width",0), height = (int)Json.Number(frame,"height",0);
         if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long)width * height * 4 > Capacity)
           throw new InvalidOperationException("Invalid shared video frame dimensions");
+        uint shared=(uint)Json.Number(frame,"texture",0);
+        if(shared!=0)return Upload(width,height,shared);
+        if(texture!=null && !gpu)Detach();
         if(gpu) {
           try {return Upload(width,height);}
           catch(Exception error) {gpu=false;Detach();Client.RecordDiagnostic("Video texture",error.Message);}
@@ -1210,7 +1252,7 @@ namespace LanLink.Desktop {
         if (restarting || conflict || !prepared || (wantsControl && !controlling)) { await Task.Delay(500); continue; }
         bool retry = false, mediaOnly = false;int version=sessionVersion;
         try {
-          if (!legacy && !streaming) { var opened=await main.Client.Call("stream-open", new { id = device.Id, jpegOnly = jpegOnly, surface = useSurface ? surface.Name : null, audio = true }); h264Only=Json.Flag(opened,"h264Only"); streaming = true; }
+          if (!legacy && !streaming) { var opened=await main.Client.Call("stream-open", new { id = device.Id, jpegOnly = jpegOnly, surface = useSurface ? surface.Name : null, audio = true, localCursor = MacTarget && controlling }); h264Only=Json.Flag(opened,"h264Only"); streaming = true; }
           if (closed) { await main.Client.Call("stream-close", new { id = device.Id }); break; }
           if(version!=sessionVersion)continue;
           // Leave the dispatcher available for native move/resize messages
@@ -1232,6 +1274,7 @@ namespace LanLink.Desktop {
           }
           if (!closed && version==sessionVersion) {
             if(!Json.Flag(frame,"unchanged") || image.Source!=bitmap){image.Source = bitmap;picturePending=bitmap!=null;}
+            UpdateMacCursor(frame);
             if (!dragging && bitmap != null) {
               int pw=FrameWidth(bitmap),ph=FrameHeight(bitmap);
               bool ratioChanged=Math.Abs(screenRatio-(double)pw/ph)>.0001;

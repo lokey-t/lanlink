@@ -13,36 +13,32 @@ Use one keyboard and mouse across computers and Android phones on the same LAN. 
 
 No account is required, and everyday collaboration works without cloud services or internet access. Devices join a group through a temporary numeric code or QR code, then exchange data over encrypted direct connections. Desktop clients use native windows and ship with their runtime.
 
-## What’s new in v0.94.0
+## What’s new in v0.94.1 Beta
 
-- **Keep several screens in view.** Windows and Mac open one remote window per device. Click a window to move the keyboard and mouse there while the others keep streaming. Android controls one device at a time.
-- **Choose where sound plays.** In Audio Sharing, drag your phone’s output to your computer to listen through its headphones. Everyday use and remote desktop remember separate destinations. Ending a session restores your everyday choice.
-- **Switch between typing and touch.** Android pointer movement now accounts for acceleration and discards stale motion when crossing screens. Typing from a computer hides the on-screen keyboard. Tapping a text field on the phone brings it back. Restart the phone’s input helper after upgrading.
-- **Add devices without installing LanLink on them.** Use Add device → Other devices on a compatible Windows or Mac host to pair a Bluetooth keyboard and mouse target. These devices receive input only. Game mode pauses edge switching when it detects a game.
-- **Find recent text and files.** Clipboard and staged file histories use chat bubbles to distinguish incoming and outgoing items. Transfers no longer stay queued after a disconnect or show as sending after delivery when an acknowledgment is lost.
+- **Control Windows from Android.** Compatible PCs can capture the desktop with DXGI and encode it with NVENC. Android draws pointer movement locally, then corrects the position using the remote coordinates. FFmpeg remains available as a fallback.
+- **Recover from stalled video.** Android can send parity data to recover one lost fragment when streaming H.264 over QUIC to a desktop. Android viewers of Windows and Mac viewers of remote desktops can reopen just the video channel after a persistent stall.
+- **Pairing and background activity.** Group merges recheck membership before saving to reduce inconsistencies after an interrupted pairing. Android can check background readiness without a reboot and verifies the launcher entry and icon before installing an update.
 
-[Full release notes](RELEASE_NOTES.md) · [Version history](CHANGELOG.md) · [Validation](#validation)
+[Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Client updates](docs/updates.md)
 
 <a id="downloads"></a>
-## v0.94.0 downloads and updates
+## v0.94.1 Beta downloads and updates
 
-**Update all group members before adding Bluetooth devices.** Older clients cannot read layouts containing these devices.
+Select **Beta** under **Settings → Update channel**, then check for updates. The stable channel still offers [v0.94.0](https://github.com/lokey-t/lanlink/releases/tag/v0.94.0). Switching back to Stable does not downgrade the app.
 
 | Device / installation | GitHub download | Gitee release |
 | --- | --- | --- |
-| Windows 10/11 x64 · portable | [LanLink-0.94.0-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| Windows 10/11 x64 · installer | [LanLink-0.94.0-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-windows-x64-setup.exe) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.0-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.dmg) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.0-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-macos-arm64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
-| Android 10+ · production-signed | [LanLink-0.94.0-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.0/LanLink-0.94.0-android.apk) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.0) |
+| Windows 10/11 x64 · portable | [LanLink-0.94.1-windows-x64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-windows-x64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| Windows 10/11 x64 · installer | [LanLink-0.94.1-windows-x64-setup.exe](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-windows-x64-setup.exe) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| macOS 14+ · Apple Silicon DMG | [LanLink-0.94.1-macos-arm64.dmg](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-macos-arm64.dmg) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| macOS 14+ · Apple Silicon ZIP | [LanLink-0.94.1-macos-arm64.zip](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-macos-arm64.zip) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
+| Android 10+ · production-signed | [LanLink-0.94.1-android.apk](https://github.com/lokey-t/lanlink/releases/download/v0.94.1/LanLink-0.94.1-android.apk) | [Release](https://gitee.com/lokey-t/lanlink/releases/tag/v0.94.1) |
 
-- **Windows x64** users can extract the portable ZIP or use the installer for shortcuts and an uninstall entry.
-- **macOS 14+ (Apple Silicon)** users can drag LanLink from the DMG into Applications. Moving from the ad-hoc signature in v0.93.0 to a persistent self-signed identity may require granting Accessibility, Input Monitoring and Screen Recording again. Apple has not notarized the app, so Gatekeeper may block it.
-- **Android 10+** keeps the v0.93.0 production signing key and increases the version code from 96 to 97. Confirm the update in the system installer. Test builds signed with a different key cannot be upgraded in place.
+Windows x64, macOS arm64 and Android each have a separate delta from v0.94.0. Other versions and failed patch checks trigger a full download for the platform.
 
-Windows x64, macOS arm64 and Android each have a separate delta based on the corrected v0.93.0 release. Other versions, mismatched base files or a failed patch check trigger a full download for the platform.
-
-The app checks for stable releases by default. In Settings, switch to beta, turn off automatic checks or check manually. See [client updates](docs/updates.md).
+- **Windows 10/11 x64** users can extract the portable ZIP or run Setup. The executables are unsigned.
+- **macOS 14+ (Apple Silicon)** keeps the existing self-signed identity without Apple notarization. If the older updater cannot verify the signature, replace LanLink in Applications using the DMG, keep your user data and check Accessibility, Input Monitoring and Screen Recording permissions.
+- **Android 10+** keeps the v0.94.0 production certificate and increases the version code from 97 to 98. Confirm the update in the system installer.
 
 On Android, Settings → About brings together version information, update controls, and log export. On systems that support predictive back, the back gesture previews the parent settings page.
 
@@ -186,7 +182,7 @@ npm run build:core
 npm start
 ```
 
-Output: `dist/LanLink-0.94.0-windows-x64/` and a `.zip` with the same name. `-VideoRuntime` is optional, but without FFmpeg the desktop is limited to the JPEG fallback and cannot view phone screens that provide H.264 only. Build the native QUIC library before running the packaging script.
+Output: `dist/LanLink-0.94.1-windows-x64/` and a `.zip` with the same name. `-VideoRuntime` is optional, but without FFmpeg the desktop is limited to the JPEG fallback and cannot view phone screens that provide H.264 only. Build the native QUIC library before running the packaging script.
 
 </details>
 
@@ -203,7 +199,7 @@ npm start
 
 The script builds the Swift UI, system bridge, and Rust QUIC library. By default, it also builds and bundles FFmpeg from a pinned source release. Set `LANLINK_FFMPEG_DIST` to use an existing video runtime directory containing `bin/ffmpeg` and `LICENSE.txt`.
 
-Apple Silicon output: `dist/LanLink-0.94.0-macos-arm64/LanLink.app` and `dist/LanLink-0.94.0-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. Builds default to a persistent self-signed identity without notarization. Before the first build, run `sh scripts/setup-macos-signing.sh` once on the Mac. Back up the certificate with its private key and the fingerprint in `~/Library/Application Support/LanLink Signing/identity`.
+Apple Silicon output: `dist/LanLink-0.94.1-macos-arm64/LanLink.app` and `dist/LanLink-0.94.1-macos-arm64.zip`. The Intel path uses `macos-x64` and still needs validation. Builds default to a persistent self-signed identity without notarization. Before the first build, run `sh scripts/setup-macos-signing.sh` once on the Mac. Back up the certificate with its private key and the fingerprint in `~/Library/Application Support/LanLink Signing/identity`.
 
 </details>
 
@@ -404,7 +400,7 @@ Development services also accept `--port`, `--no-discovery`, and `--simulate`. T
 | Devices are missing or pairing fails | Keep both clients online and the invitation window open, and use the current code. Check the firewall, broadcasts, and network isolation. A known address can be connected manually, but authentication still applies. |
 | Android is no longer controllable after reboot | Reconnect a trusted debugging computer to recover the helper, or restore the Root helper on a rooted phone. Saved desktop records do not replace Android's current system authorization. |
 | Does another computer need USB if the helper is already ready? | A group computer can reuse the running helper over its encrypted connection. Establishing that computer's own USB debugging trust still requires confirmation on the phone. |
-| Android reports incomplete background setup | Open Settings → Enhanced background activity. A successful ADB, Shizuku, or Root connection enables the defaults unless you previously opted out. Check notifications, battery optimization and background restrictions. Restart normally to verify startup. After power loss or a missed shutdown notification, open LanLink manually. Restore the authorized helper if needed. |
+| Android reports incomplete background setup | Open Settings → Enhanced background activity. A successful ADB, Shizuku, or Root connection enables the defaults unless you previously opted out. Check notifications, battery optimization and background restrictions. No reboot is needed for this check. Restore the authorized helper if needed. |
 | Android's clipboard stops updating in the background | Check ADB or Shizuku running as Shell. If only a Root connection is available, bring LanLink to the foreground to sync. |
 | Control connects but no video appears | Check screen permission, capture readiness, FFmpeg / codec availability, and media ports separately. Input access does not imply screen access. |
 | Sent files do not appear in the recipient's clipboard | Send files uses the separate staging area. Open the desktop staging page or Android Control Center to view and save them. |
@@ -415,7 +411,7 @@ Development services also accept `--port`, `--no-discovery`, and `--simulate`. T
 
 - **Networking and platforms:** designed for directly reachable IPv4 LAN peers, with no public relay, internet NAT traversal, or cloud account. USB assistance still requires the LAN connection. An ordinary cable between computers is usable only if the operating system exposes an IP network interface.
 - **Control topology:** edge layouts use four directions around a primary device. Desktop operation uses the primary display, without arbitrary multi-monitor stitching. A target accepts one input owner at a time; a device cannot control a third device while it is being controlled or viewed.
-- **Remote media** supports adaptive H.264 and JPEG. Android media forwarding leaves alarms, ringtones and notifications on the phone. HDR, FEC and fully zero-copy processing are unavailable. Frame rate and latency vary by device and network.
+- **Remote media** supports adaptive H.264 and JPEG. Android media forwarding leaves alarms, ringtones and notifications on the phone. Android can send parity data to desktop viewers to recover one missing H.264 fragment over QUIC. HDR and fully zero-copy processing are unavailable. Frame rate and latency vary by device and network.
 - **Files:** staging supports up to 100 top-level items per share, 1,000 files and directories per folder item, and 200 received items. Directory structure and empty folders are preserved; symbolic links and special files are unsupported.
 - **Transfer recovery:** bounded retries can resume from verified, written offsets within the current task. Persistent resume across application restarts is not implemented. Saving successfully removes the received staging item while preserving the sender's original files.
 - **Clipboard:** text and files are supported; HTML rich text, bitmap clipboard data, and cut/delete semantics are not. Images can be shared as files. The destination application must support the relevant paste format.

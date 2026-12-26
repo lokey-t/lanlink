@@ -62,6 +62,20 @@ test('native QUIC carries mouse Datagram and a reliable click position barrier',
       assert.equal(event.sequence,0);
       assert.deepEqual(event.data,original);
       assert.deepEqual(received.data,frame);
+      if(a.info.videoRepair && b.info.videoRepair){
+        // A lost out-of-band heartbeat cannot leave a hole in the AVC sequence.
+        const ping=Buffer.alloc(16);
+        ping[0]=3;ping[6]=2;
+        const idr=Buffer.alloc(16384);
+        idr[0]=2;idr[1]=1;idr[7]=3;
+        for(const [data,seq] of [[idr,0],[ping,0xffffffff],[idr,1]]){
+          const picture=once(b,'video',{signal:AbortSignal.timeout(3000)});
+          await a.call('video',{conn:link.conn,channel:18,data});
+          const [got]=await picture;
+          assert.equal(got.sequence,seq);
+          assert.deepEqual(got.data,data);
+        }
+      }
       await assert.rejects(a.call('video',{conn:link.conn,channel:1,data:Buffer.alloc(15)}));
       assert.equal(a.pending.size,0);
     }

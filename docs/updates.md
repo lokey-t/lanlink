@@ -65,6 +65,12 @@ Use the exact previous release as the delta base and the final signed builds as 
 
 Android 以已安装的 APK 为基础重建新 APK，按全量包的大小和 SHA-256 校验产物。增量重建与全量下载共用系统安装流程。校验完成后选择「立即安装」，若未授权则先前往系统设置允许 LanLink「安装未知应用」，返回后打开系统安装确认。取消安装后可继续使用已下载的 APK。
 
+### 本地构建升级与桌面入口排查
+
+- macOS 本地构建即使版本号与上一发行版相同，也可能因文件不同而回退全量。新包仍须通过主程序和 LanLinkBridge 的签名校验。`codesign -dvv -r-` 的签名要求可写入标准输出，签名详情则写入标准错误。测试时应从固定证书签名的本地构建升级，分别验证同证书通过、不同证书拒绝。旧客户端若在下载完毕后、显示「安装并重启」前失败，需退出后用官方 DMG 手动覆盖原应用一次。不要删除用户数据目录。
+- Android 发布前用 `aapt dump badging` 确认新 APK 保留 `com.lanlink.app.MainActivity` 桌面入口和应用图标。安装前客户端检查主界面可用性和图标，系统覆盖安装后通过 `MY_PACKAGE_REPLACED` 刷新桌面入口。验证时从旧客户端确认安装，检查应用列表只有一个 LanLink，点击可启动，并核对原配对和设置。
+- 如果系统应用管理仍有 LanLink，先检查应用是否停用或被桌面隐藏。可从应用信息页打开，或用相同签名、版本码不低于当前版本的 APK 直接覆盖。不要卸载或清除数据。桌面快捷方式和应用列表是两个位置，如果应用列表中可见，可从列表重新拖到桌面。
+
 GitHub 发布的 Android 0.91.0 和 0.91.1 使用不同签名，升级时需要先保留加入原组的方式，再卸载旧版、安装新版并重新加入原组。后续发行版沿用 0.91.1 的发布签名，以支持覆盖安装。
 
 All three clients fall back to a full download if the base is incompatible or the delta cannot be used. Desktop replacement occurs after both processes exit, with directory rollback on replacement errors and a retained backup. Android uses the system installer after permission is granted and keeps the verified APK available if installation is canceled. Test upgrades from the exact previous release and full fallback on all three platforms before publishing.
